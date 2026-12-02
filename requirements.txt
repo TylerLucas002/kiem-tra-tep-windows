@@ -1,0 +1,2 @@
+streamlit==1.68.0
+pefile==2024.8.26

@@ -1,0 +1,26 @@
+{
+  "hello.exe": {
+    "model": "qwen2.5-coder:3b",
+    "assessment": "no_indicators_in_scope",
+    "observation": "Không thấy dấu hiệu bất thường trong các import được liệt kê.",
+    "evidence": [
+      "Import khai báo API-MS-WIN-CRT-ENVIRONMENT-L1-1-0.DLL!__p__environ",
+      "Import khai báo API-MS-WIN-CRT-HEAP-L1-1-0.DLL!_set_new_mode",
+      "Import khai báo API-MS-WIN-CRT-HEAP-L1-1-0.DLL!malloc",
+      "Import khai báo API-MS-WIN-CRT-LOCALE-L1-1-0.DLL!_configthreadlocale"
+    ],
+    "scope": "Lời gọi và chuỗi giới hạn ở hàm main. Điểm vào và bảng import thuộc toàn tệp PE. LLM nhận 34/34 mục import."
+  },
+  "entry_import_demo.exe": {
+    "model": "qwen2.5-coder:3b",
+    "assessment": "no_indicators_in_scope",
+    "observation": "Không thấy dấu hiệu bất thường trong hàm demo_entry.",
+    "evidence": [
+      "Điểm vào theo PE 0x14000101c (RVA 0x101c), trong hàm demo_entry",
+      "Hàm đang xem demo_entry tại 0x14000101c",
+      "Lời gọi ExitProcess",
+      "Lời gọi demo_screen_width"
+    ],
+    "scope": "Lời gọi và chuỗi giới hạn ở hàm demo_entry. Điểm vào và bảng import thuộc toàn tệp PE. LLM nhận 2/2 mục import."
+  }
+}
