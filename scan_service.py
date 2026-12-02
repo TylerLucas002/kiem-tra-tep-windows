@@ -16,7 +16,7 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from mcp.types import TextContent
 
-from behaviors import observations
+from behaviors import observations, warning_reasons
 from cloud_model import MODEL_NAME, select_evidence
 from pe_scan import MAX_FILE_SIZE
 from storage import DB_PATH, lookup_signature, prepare_store
@@ -55,7 +55,7 @@ async def call_ghidra_mcp(sample):
 
 def read_ghidra(data):
     if not ghidra_slot.acquire(timeout=3):
-        return None, "Ghidra đang xử lý một lượt khác. Em có thể quét lại sau."
+        return None, "Ghidra đang xử lý một lượt khác. Có thể thử lại sau."
     try:
         with tempfile.TemporaryDirectory(prefix="pe-upload-") as temporary:
             sample = Path(temporary) / "sample.exe"
@@ -76,20 +76,25 @@ def report_schema(evidence):
     return {"type": "object", "properties": properties, "required": list(properties), "additionalProperties": False}
 
 
+def recommended_action(result):
+    signature = result["signature"]
+    if signature and signature["simulated"]:
+        return "Thử một tệp mẫu khác để xem kết quả khi danh sách chưa có tệp trùng."
+    if signature:
+        return "Để riêng tệp và xem cảnh báo của CISA trước khi xử lý."
+    return "Nếu chưa rõ nguồn gốc, hãy xác nhận người gửi hoặc nơi tải trước khi mở tệp."
+
+
 def grounded_assessment(result, evidence_ids):
     signature = result["signature"]
     if signature and signature["simulated"]:
         assessment = "Web đã nhận ra một tệp lành dùng để thử chức năng nhận diện."
-        next_step = "Thử một tệp mẫu khác để xem kết quả khi danh sách chưa có tệp trùng."
     elif signature:
         assessment = f"SHA-256 khớp mẫu {signature['family']} đã được công bố ({signature['type']})."
-        next_step = "Cô lập tệp và kiểm tra cảnh báo gốc trước khi xử lý."
     elif result["indicators"]:
         assessment = "Có dấu hiệu cần kiểm tra thêm. Chưa thể kết luận tệp có mã độc."
-        next_step = "Nếu em chưa biết tệp đến từ đâu, hãy kiểm tra lại người gửi hoặc nơi tải trước khi mở."
     else:
         assessment = "Chưa thấy dấu hiệu trong lần kiểm tra này. Kết quả chưa xác nhận tệp an toàn."
-        next_step = "Kiểm tra người gửi hoặc nơi tải nếu em chưa rõ nguồn của tệp."
 
     selected = [
         item for item in result["evidence"]
@@ -101,7 +106,7 @@ def grounded_assessment(result, evidence_ids):
         actions = "Cảnh báo CISA mô tả Akira là ransomware có thể mã hóa dữ liệu. Chữ ký xác định mẫu, còn lượt quét này chỉ đọc tĩnh."
     else:
         actions = "Bằng chứng đọc được chưa đủ để nêu một hành vi cụ thể."
-    return assessment, actions, next_step
+    return assessment, actions
 
 
 def generate_report(result, api_key, ollama_url=""):
@@ -141,9 +146,10 @@ def generate_report(result, api_key, ollama_url=""):
         if not isinstance(codes, list) or not codes or any(not isinstance(code, str) or code not in allowed_ids for code in codes):
             raise ValueError("Report must cite input evidence IDs")
         codes = list(dict.fromkeys(codes))[:6]
-        assessment, actions, next_step = grounded_assessment(result, codes)
+        assessment, actions = grounded_assessment(result, codes)
         return {
-            "model": model, "assessment": assessment, "possible_actions": actions, "next_step": next_step,
+            "model": model, "assessment": assessment, "possible_actions": actions,
+            "next_step": recommended_action(result),
             "evidence_ids": codes,
         }, None
     except (OSError, RuntimeError, subprocess.SubprocessError, KeyError, IndexError, AttributeError, TypeError, ValueError) as error:
@@ -194,6 +200,7 @@ def check_upload(data, api_key="", ollama_url="", db_path=DB_PATH, progress=None
         progress("Đang đọc chi tiết chương trình bằng Ghidra qua MCP…")
     ghidra, ghidra_notice = read_ghidra(data)
     result.update(status="match" if signature else "no_match", signature=signature, ghidra=ghidra, ghidra_notice=ghidra_notice)
+    result["warning_reasons"] = warning_reasons(result)
     result["evidence"] = observations(result, ghidra, signature)
     if progress:
         progress("Đang dùng AI để chọn chi tiết giải thích…")

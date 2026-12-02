@@ -23,14 +23,20 @@ PROCESS_INDICATOR = "Cùng khai báo WriteProcessMemory và CreateRemoteThread. 
 SECTION_INDICATOR = "Có vùng trong tệp vừa cho phép ghi, vừa cho phép thực thi."
 PLAIN_INDICATORS = {
     PROCESS_INDICATOR: (
-        "Tệp có sẵn hai chức năng Windows có thể phối hợp để sửa một chương trình khác "
-        "đang chạy và yêu cầu nó chạy thêm lệnh."
+        "Tệp có hai chức năng Windows có thể phối hợp để sửa bộ nhớ của một chương trình khác "
+        "đang chạy và yêu cầu chương trình đó chạy thêm lệnh."
     ),
     SECTION_INDICATOR: (
         "Một phần của tệp vừa cho phép sửa nội dung, vừa cho phép máy tính chạy nội dung ở đó. "
         "Quyền này có thể bị lạm dụng để chạy lệnh đã bị sửa."
     ),
 }
+
+
+def warning_reasons(result):
+    if result["signature"]:
+        return []
+    return [PLAIN_INDICATORS.get(indicator, indicator) for indicator in result["indicators"]]
 
 
 def observations(pe, ghidra, signature):

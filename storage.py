@@ -47,11 +47,6 @@ def prepare_store(path=DB_PATH):
                 payload TEXT NOT NULL
             );
             CREATE INDEX IF NOT EXISTS scan_record_visitor ON scan_record(visitor, id DESC);
-            CREATE TABLE IF NOT EXISTS survey_response (
-                visitor TEXT PRIMARY KEY, first_version TEXT NOT NULL,
-                answer_a TEXT NOT NULL, answer_b TEXT NOT NULL,
-                clarity_a INTEGER NOT NULL, clarity_b INTEGER NOT NULL
-            );
         """)
         db.executemany(
             "INSERT OR IGNORE INTO signature VALUES (?, ?, ?, ?, ?, ?, ?)",
@@ -89,13 +84,3 @@ def load_scan(visitor, scan_id, path=DB_PATH):
         row = db.execute("SELECT filename, payload FROM scan_record WHERE visitor = ? AND id = ?", (visitor, scan_id)).fetchone()
         if row:
             return row["filename"], json.loads(row["payload"])
-
-
-def save_survey(visitor, order, a_answer, b_answer, a_score, b_score, path=DB_PATH):
-    with database(path) as db:
-        db.execute("INSERT OR REPLACE INTO survey_response VALUES (?, ?, ?, ?, ?, ?)", (visitor, order, a_answer, b_answer, a_score, b_score))
-
-
-def survey_summary(path=DB_PATH):
-    with database(path) as db:
-        return dict(db.execute("SELECT COUNT(*) AS total, AVG(clarity_a) AS a, AVG(clarity_b) AS b FROM survey_response").fetchone())

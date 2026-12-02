@@ -18,7 +18,7 @@ Tải một tệp `.exe` tối đa 10 MB để đối chiếu chữ ký và tạ
 - Để thử cảnh báo khi chưa có chữ ký khớp, tải `samples/demo_can_kiem_tra.exe` hoặc chọn **Tệp lành có dấu hiệu cần xem thêm**. Chương trình chỉ đọc và in chiều rộng màn hình. Vùng `.lab` chỉ chứa chữ minh họa, được đặt quyền ghi và thực thi trong tệp mẫu để kích hoạt cảnh báo. Hash của tệp được để ngoài kho chữ ký.
 - **Thử hash CISA** trong cùng mục minh họa cách hiển thị họ Akira từ một SHA-256 đã được công bố. [Nguồn chữ ký, bảng 3](https://www.cisa.gov/sites/default/files/2024-04/aa24-109a-stopransomware-akira-ransomware_2.pdf#page=7)
 - Có thể suy luận một số khả năng từ import và đường gọi đã đọc. Phân tích tĩnh trong luồng này không chứng minh một hành vi đã xảy ra và không phủ được mọi hàm hoặc biến thể.
-- **Khảo sát** trình bày cùng một kết quả theo hai cách, đổi ngẫu nhiên thứ tự A/B và ghi nhận câu trả lời cùng điểm rõ ràng 1–5. Các điểm tổng hợp chỉ xuất hiện sau khi có phản hồi.
+- **Xem giải thích** nêu lý do cảnh báo từ các quy tắc đã kích hoạt. Phần thông tin do AI chọn giúp mô tả thêm các chức năng tìm thấy trong tệp.
 
 Hai tham chiếu cho giao diện gồm [giải thích chỉ dấu và trạng thái phân tích của VirusTotal](https://docs.virustotal.com/reference/analyses-object) và [quy trình Microsoft Defender gửi metadata khi cần thêm ngữ cảnh](https://learn.microsoft.com/en-us/defender-endpoint/cloud-protection-microsoft-antivirus-sample-submission). Giao diện tách trạng thái đối chiếu khỏi nhận định LLM và nêu giới hạn của kết quả chưa khớp.
 

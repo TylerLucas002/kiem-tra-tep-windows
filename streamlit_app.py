@@ -7,10 +7,10 @@ import sqlite3
 
 import streamlit as st
 
-from behaviors import PLAIN_INDICATORS
+from behaviors import warning_reasons
 from pe_scan import DEMO_HASH
-from scan_service import check_upload
-from storage import list_scans, load_scan, lookup_signature, prepare_store, save_scan, save_survey, survey_summary
+from scan_service import check_upload, recommended_action
+from storage import list_scans, load_scan, lookup_signature, prepare_store, save_scan
 
 HERE = Path(__file__).resolve().parent
 SAMPLES = {
@@ -57,6 +57,9 @@ def render_result(filename, result):
         return
 
     signature = result["signature"]
+    reasons = result.get("warning_reasons")
+    if reasons is None:
+        reasons = warning_reasons(result)
     if signature and signature["simulated"]:
         st.info(f"Đã nhận ra tệp thử · {signature['label']}")
         if signature["type"]:
@@ -67,12 +70,9 @@ def render_result(filename, result):
         st.write("Web đã tìm thấy tệp có cùng dấu vân tay trong danh sách do CISA công bố.")
         st.write(f"Loại mã độc **{signature['type']}**")
         st.link_button("Xem cảnh báo của CISA", signature["source"])
-    elif result["indicators"]:
+    elif reasons:
         st.warning("Có dấu hiệu cần kiểm tra thêm")
         st.write("Web chưa tìm thấy tệp trùng trong danh sách đã biết. Chưa thể kết luận tệp có mã độc.")
-        st.markdown("**Vì sao web lưu ý?**")
-        for indicator in result["indicators"]:
-            st.write(PLAIN_INDICATORS.get(indicator, indicator))
     else:
         st.info("Chưa thấy dấu hiệu trong lần kiểm tra này")
         st.write("Web chưa tìm thấy tệp trùng trong danh sách đã biết. Kết quả này chưa xác nhận tệp an toàn.")
@@ -80,26 +80,28 @@ def render_result(filename, result):
     if result["ghidra_notice"]:
         st.caption("Lần này công cụ đọc chi tiết tệp chưa trả kết quả. Web hiển thị những gì đã đọc được.")
 
-    with st.expander("Xem giải thích của AI", expanded=bool(result["indicators"])):
+    with st.expander("Xem giải thích", expanded=bool(reasons)):
+        if reasons:
+            st.markdown("**Vì sao web cảnh báo?**")
+            for reason in reasons:
+                st.write(reason)
         if report := result["report"]:
             abilities = [
                 item["detail"] for item in result["evidence"]
                 if item["id"] in report["evidence_ids"] and item["detail"].startswith("Có thể ")
             ]
-            st.markdown("**Tệp có thể làm gì?**")
             if abilities:
+                st.markdown("**Thông tin bổ sung do AI chọn**")
                 st.markdown("\n".join(f"- {ability}" for ability in abilities))
-                st.caption("Đây là những việc tệp có thể làm dựa trên mã đã đọc.")
-            elif signature and not signature["simulated"]:
-                st.write("Theo cảnh báo của CISA, mã độc Akira có thể khóa dữ liệu để đòi tiền chuộc.")
-            else:
-                st.write("Chưa đủ thông tin để mô tả tệp sẽ làm gì khi mở.")
-            if not signature or not signature["simulated"]:
-                st.markdown("**Em nên làm gì tiếp?**")
-                st.write(report["next_step"])
-            st.caption(f"AI chọn thông tin từ kết quả đọc tệp · {report['model']}")
+                st.caption("Các chức năng này được tìm thấy trong phần mã đã đọc.")
+            st.caption(f"Mô hình AI · {report['model']}")
         else:
-            st.info("AI chưa trả phần giải thích cho lần kiểm tra này.")
+            st.caption("AI chưa có thông tin bổ sung cho lần kiểm tra này.")
+        if signature and not signature["simulated"]:
+            st.write("Theo cảnh báo của CISA, mã độc Akira có thể khóa dữ liệu để đòi tiền chuộc.")
+        if not signature or not signature["simulated"]:
+            st.markdown("**Nên làm gì tiếp?**")
+            st.write(recommended_action(result))
 
     with st.expander("Xem bằng chứng kỹ thuật"):
         st.caption(f"{result['type']} · {result['bits']}-bit · {result['size']:,} byte")
@@ -113,7 +115,7 @@ def render_result(filename, result):
             if ghidra.get("calls"):
                 st.text("Lời gọi trực tiếp: " + ", ".join(ghidra["calls"]))
         elif result["ghidra_notice"]:
-            st.write(result["ghidra_notice"])
+            st.write("Ghidra qua MCP chưa trả dữ liệu cho lần kiểm tra này.")
         if result["report"]:
             st.caption("Mục bằng chứng AI đã chọn")
             st.text(", ".join(result["report"]["evidence_ids"]))
@@ -196,50 +198,14 @@ def render_history(visitor):
                         st.error("Chưa mở được lịch sử.")
 
 
-def render_survey(visitor):
-    st.subheader("Kết quả nào dễ hiểu hơn?")
-    if "survey_order" not in st.session_state:
-        st.session_state["survey_order"] = "AB" if secrets.randbelow(2) == 0 else "BA"
-    order = st.session_state["survey_order"]
-    answers, scores = {}, {}
-    choices = ["Danh sách hiện tại chưa có chữ ký trùng", "Tệp đã được xác nhận an toàn", "Không hoàn tất lượt quét"]
-    with st.form("clarity_survey"):
-        for position, version in enumerate(order, 1):
-            st.markdown(f"**Cách trình bày {position}**")
-            st.info("Không có chữ ký khớp. Mã SHA‑256 của tệp chưa xuất hiện trong danh sách.")
-            if version == "B":
-                st.write("Danh sách chỉ chứa một số mẫu đã biết. Chưa khớp vẫn có thể cần xem thêm bằng chứng trước khi quyết định có mở tệp hay không.")
-            answers[version] = st.radio("Không có chữ ký khớp nghĩa là gì?", choices, index=None, key=f"meaning_{version}")
-            scores[version] = st.select_slider("Mức độ rõ ràng", options=[1, 2, 3, 4, 5], value=3, key=f"clarity_{version}")
-        if st.form_submit_button("Gửi đánh giá"):
-            if all(answers.values()):
-                try:
-                    prepare_store()
-                    save_survey(visitor, order, answers["A"], answers["B"], scores["A"], scores["B"])
-                    st.success("Đã lưu đánh giá.")
-                except (sqlite3.Error, OSError):
-                    st.error("Chưa lưu được đánh giá.")
-            else:
-                st.warning("Chọn một câu trả lời ở mỗi cách trình bày.")
-    try:
-        prepare_store()
-        summary = survey_summary()
-        if summary["total"]:
-            st.caption(f"{summary['total']} lượt phản hồi · Chỉ trạng thái và lý do {summary['a']:.1f}/5 · Có giải thích {summary['b']:.1f}/5")
-    except (sqlite3.Error, OSError):
-        pass
-
-
 st.set_page_config(page_title="Kiểm tra tệp Windows", page_icon="🛡️", layout="centered")
 st.title("Kiểm tra tệp Windows")
 if "visitor" not in st.session_state:
     st.session_state["visitor"] = secrets.token_hex(24)
 visitor = st.session_state["visitor"]
-view = st.radio("Điều hướng", ["Kiểm tra", "Lịch sử", "Khảo sát"], horizontal=True, label_visibility="collapsed")
+view = st.radio("Điều hướng", ["Kiểm tra", "Lịch sử"], horizontal=True, label_visibility="collapsed")
 if view == "Kiểm tra":
     st.write("Tải tệp `.exe` lên để kiểm tra dấu hiệu mã độc.")
     render_scan(visitor)
-elif view == "Lịch sử":
-    render_history(visitor)
 else:
-    render_survey(visitor)
+    render_history(visitor)
