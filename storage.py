@@ -10,7 +10,10 @@ from pe_scan import AKIRA_HASHES, SOURCE
 
 HERE = Path(__file__).resolve().parent
 DB_PATH = Path(os.environ.get("PE_SCAN_DB", Path.home() / ".local/share/pe-review/scans.sqlite3"))
-DEMO_LABEL = "DEMO-01"
+DEMO_SIGNATURES = (
+    ("entry_import_demo.exe", "DEMO-01", None, "SHA-256 khớp DEMO-01. Đây là chữ ký mô phỏng cho một tệp lành đọc kích thước màn hình."),
+    ("demo_trojan.exe", "DEMO-02", "Trojan", "SHA-256 khớp DEMO-02. Tệp lành này chỉ in một dòng chữ và được gắn nhãn Trojan để thử đối chiếu chữ ký."),
+)
 
 
 @contextmanager
@@ -28,7 +31,10 @@ def database(path=DB_PATH):
 
 
 def prepare_store(path=DB_PATH):
-    demo_hash = hashlib.sha256((HERE / "samples/entry_import_demo.exe").read_bytes()).hexdigest()
+    demo_entries = [
+        (hashlib.sha256((HERE / "samples" / filename).read_bytes()).hexdigest(), label, None, malware_type, description, None, 1)
+        for filename, label, malware_type, description in DEMO_SIGNATURES
+    ]
     with database(path) as db:
         db.executescript("""
             CREATE TABLE IF NOT EXISTS signature (
@@ -50,7 +56,7 @@ def prepare_store(path=DB_PATH):
         db.executemany(
             "INSERT OR IGNORE INTO signature VALUES (?, ?, ?, ?, ?, ?, ?)",
             [(digest, "Akira", "Akira", "Ransomware", "SHA-256 trùng một mẫu Windows Akira được CISA công bố.", SOURCE, 0) for digest in sorted(AKIRA_HASHES)]
-            + [(demo_hash, DEMO_LABEL, None, None, "SHA-256 khớp DEMO-01. Đây là chữ ký mô phỏng cho một tệp lành đọc kích thước màn hình.", None, 1)],
+            + demo_entries,
         )
 
 

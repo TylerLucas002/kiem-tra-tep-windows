@@ -12,7 +12,11 @@ from scan_service import check_upload
 from storage import list_scans, load_scan, lookup_signature, prepare_store, save_scan, save_survey, survey_summary
 
 HERE = Path(__file__).resolve().parent
-SAMPLES = {"In một dòng chữ": "hello.exe", "Đọc kích thước màn hình · DEMO-01": "entry_import_demo.exe"}
+SAMPLES = {
+    "In một dòng chữ": "hello.exe",
+    "Đọc kích thước màn hình · DEMO-01": "entry_import_demo.exe",
+    "Trojan mô phỏng · DEMO-02": "demo_trojan.exe",
+}
 STATUS_LABELS = {"match": "Khớp chữ ký", "no_match": "Không có chữ ký khớp", "unavailable": "Không thể quét"}
 
 
@@ -53,6 +57,8 @@ def render_result(filename, result):
     signature = result["signature"]
     if signature and signature["simulated"]:
         st.success(f"Khớp chữ ký mô phỏng · {signature['label']}")
+        if signature["type"]:
+            st.write(f"Loại mô phỏng **{signature['type']}**")
         st.write(signature["description"])
     elif signature:
         st.error(f"Khớp chữ ký mã độc · {signature['family']}")
