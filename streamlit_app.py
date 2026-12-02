@@ -8,8 +8,8 @@ import sqlite3
 import streamlit as st
 
 from behaviors import warning_reasons
-from pe_scan import DEMO_HASH
 from scan_service import check_upload, recommended_action
+from signatures import FAMILY_DEMOS, MALWARE_FAMILIES
 from storage import list_scans, load_scan, lookup_signature, prepare_store, save_scan
 
 HERE = Path(__file__).resolve().parent
@@ -18,6 +18,7 @@ SAMPLES = {
     "Đọc kích thước màn hình · DEMO-01": "entry_import_demo.exe",
     "Trojan mô phỏng · DEMO-02": "demo_trojan.exe",
     "Tệp lành có dấu hiệu cần xem thêm": "demo_can_kiem_tra.exe",
+    **{f"{family} mô phỏng · {label}": filename for family, (filename, label) in FAMILY_DEMOS.items()},
 }
 STATUS_LABELS = {"match": "Khớp chữ ký", "no_match": "Không có chữ ký khớp", "unavailable": "Không thể quét"}
 
@@ -57,19 +58,22 @@ def render_result(filename, result):
         return
 
     signature = result["signature"]
+    family = MALWARE_FAMILIES.get(signature["family"]) if signature else None
     reasons = result.get("warning_reasons")
     if reasons is None:
         reasons = warning_reasons(result)
     if signature and signature["simulated"]:
         st.info(f"Đã nhận ra tệp thử · {signature['label']}")
-        if signature["type"]:
+        if family:
+            st.write(f"Nhãn minh họa **{signature['family']} · {family.plain_type}**")
+        elif signature["type"]:
             st.write(f"Nhãn minh họa **{signature['type']}**")
         st.write("Đây là tệp lành dùng để thử chức năng nhận diện.")
     elif signature:
         st.error(f"Tệp trùng mẫu mã độc đã biết · {signature['family']}")
-        st.write("Web đã tìm thấy tệp có cùng dấu vân tay trong danh sách do CISA công bố.")
-        st.write(f"Loại mã độc **{signature['type']}**")
-        st.link_button("Xem cảnh báo của CISA", signature["source"])
+        st.write("Dấu vân tay của tệp trùng với một mẫu trong danh sách công bố.")
+        st.write(f"**{family.plain_type}** ({signature['type']})" if family else signature["type"])
+        st.link_button("Xem nguồn công bố", signature["source"])
     elif reasons:
         st.warning("Có dấu hiệu cần kiểm tra thêm")
         st.write("Web chưa tìm thấy tệp trùng trong danh sách đã biết. Chưa thể kết luận tệp có mã độc.")
@@ -97,8 +101,8 @@ def render_result(filename, result):
             st.caption(f"Mô hình AI · {report['model']}")
         else:
             st.caption("AI chưa có thông tin bổ sung cho lần kiểm tra này.")
-        if signature and not signature["simulated"]:
-            st.write("Theo cảnh báo của CISA, mã độc Akira có thể khóa dữ liệu để đòi tiền chuộc.")
+        if signature and not signature["simulated"] and family:
+            st.write(f"Theo {family.publisher}, {family.description}")
         if not signature or not signature["simulated"]:
             st.markdown("**Nên làm gì tiếp?**")
             st.write(recommended_action(result))
@@ -138,14 +142,21 @@ def render_scan(visitor):
     results = st.container()
     with st.expander("Tệp mẫu và chữ ký minh họa"):
         sample = st.selectbox("Chọn tệp lành để thử", list(SAMPLES))
+        filename = SAMPLES[sample]
+        sample_data = (HERE / "samples" / filename).read_bytes()
         scan_sample = st.button("Kiểm tra tệp mẫu")
-        if st.button("Thử hash CISA"):
+        st.download_button("Tải tệp mẫu", sample_data, file_name=filename, mime="application/octet-stream", on_click="ignore")
+
+        public_family = st.selectbox("Chọn họ mã độc để tra SHA‑256 công bố", list(MALWARE_FAMILIES))
+        if st.button("Tra chữ ký"):
             try:
                 prepare_store()
-                if entry := lookup_signature(DEMO_HASH):
+                info = MALWARE_FAMILIES[public_family]
+                if entry := lookup_signature(info.hashes[0]):
                     st.success(f"Khớp chữ ký mã độc · {entry['family']} · {entry['type']}")
-                    st.caption("Kết quả tra cứu mã SHA‑256 đã công bố.")
-                    st.link_button("Xem nguồn CISA", entry["source"])
+                    st.write(info.description)
+                    st.caption("Kết quả tra cứu một mã SHA‑256 đã công bố.")
+                    st.link_button(f"Xem nguồn {info.publisher}", entry["source"])
                 else:
                     st.info(STATUS_LABELS["no_match"])
             except (OSError, sqlite3.Error):
@@ -155,8 +166,7 @@ def render_scan(visitor):
         if scan_upload:
             run_scan(upload.getvalue(), upload.name, visitor)
         elif scan_sample:
-            filename = SAMPLES[sample]
-            run_scan((HERE / "samples" / filename).read_bytes(), filename, visitor)
+            run_scan(sample_data, filename, visitor)
         if saved := st.session_state.get("scan_result"):
             render_result(*saved)
 

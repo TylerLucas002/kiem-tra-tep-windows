@@ -6,13 +6,17 @@ import os
 from pathlib import Path
 import sqlite3
 
-from pe_scan import AKIRA_HASHES, SOURCE
+from signatures import FAMILY_DEMOS, MALWARE_FAMILIES
 
 HERE = Path(__file__).resolve().parent
 DB_PATH = Path(os.environ.get("PE_SCAN_DB", Path.home() / ".local/share/pe-review/scans.sqlite3"))
 DEMO_SIGNATURES = (
-    ("entry_import_demo.exe", "DEMO-01", None, "SHA-256 khớp DEMO-01. Đây là chữ ký mô phỏng cho một tệp lành đọc kích thước màn hình."),
-    ("demo_trojan.exe", "DEMO-02", "Trojan", "SHA-256 khớp DEMO-02. Tệp lành này chỉ in một dòng chữ và được gắn nhãn Trojan để thử đối chiếu chữ ký."),
+    ("entry_import_demo.exe", "DEMO-01", None, None, "SHA-256 khớp DEMO-01. Đây là chữ ký mô phỏng cho một tệp lành đọc kích thước màn hình."),
+    ("demo_trojan.exe", "DEMO-02", None, "Trojan", "SHA-256 khớp DEMO-02. Tệp lành này chỉ in một dòng chữ và được gắn nhãn Trojan để thử đối chiếu chữ ký."),
+    *(
+        (filename, label, family, MALWARE_FAMILIES[family].category, f"Tệp lành {label} chỉ in một dòng chữ và được gắn nhãn {family} để thử đối chiếu chữ ký.")
+        for family, (filename, label) in FAMILY_DEMOS.items()
+    ),
 )
 
 
@@ -31,9 +35,14 @@ def database(path=DB_PATH):
 
 
 def prepare_store(path=DB_PATH):
+    published_entries = [
+        (digest, family, family, info.category, f"SHA-256 trùng một mẫu {family} do {info.publisher} công bố.", info.source, 0)
+        for family, info in MALWARE_FAMILIES.items()
+        for digest in info.hashes
+    ]
     demo_entries = [
-        (hashlib.sha256((HERE / "samples" / filename).read_bytes()).hexdigest(), label, None, malware_type, description, None, 1)
-        for filename, label, malware_type, description in DEMO_SIGNATURES
+        (hashlib.sha256((HERE / "samples" / filename).read_bytes()).hexdigest(), label, family, malware_type, description, None, 1)
+        for filename, label, family, malware_type, description in DEMO_SIGNATURES
     ]
     with database(path) as db:
         db.executescript("""
@@ -50,8 +59,7 @@ def prepare_store(path=DB_PATH):
         """)
         db.executemany(
             "INSERT OR IGNORE INTO signature VALUES (?, ?, ?, ?, ?, ?, ?)",
-            [(digest, "Akira", "Akira", "Ransomware", "SHA-256 trùng một mẫu Windows Akira được CISA công bố.", SOURCE, 0) for digest in sorted(AKIRA_HASHES)]
-            + demo_entries,
+            published_entries + demo_entries,
         )
 
 

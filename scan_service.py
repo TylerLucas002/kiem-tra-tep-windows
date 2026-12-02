@@ -19,6 +19,7 @@ from mcp.types import TextContent
 from behaviors import observations, warning_reasons
 from cloud_model import MODEL_NAME, select_evidence
 from pe_scan import MAX_FILE_SIZE
+from signatures import MALWARE_FAMILIES
 from storage import DB_PATH, lookup_signature, prepare_store
 
 HERE = Path(__file__).resolve().parent
@@ -81,7 +82,7 @@ def recommended_action(result):
     if signature and signature["simulated"]:
         return "Thử một tệp mẫu khác để xem kết quả khi danh sách chưa có tệp trùng."
     if signature:
-        return "Để riêng tệp và xem cảnh báo của CISA trước khi xử lý."
+        return "Để riêng tệp và xem thông báo từ nguồn công bố trước khi xử lý."
     return "Nếu chưa rõ nguồn gốc, hãy xác nhận người gửi hoặc nơi tải trước khi mở tệp."
 
 
@@ -100,13 +101,11 @@ def grounded_assessment(result, evidence_ids):
         item for item in result["evidence"]
         if item["id"] in evidence_ids and item["detail"].startswith("Có thể ")
     ]
-    if selected:
-        actions = "\n".join(f"• {item['detail']} ({item['label']})" for item in selected)
-    elif signature and not signature["simulated"]:
-        actions = "Cảnh báo CISA mô tả Akira là ransomware có thể mã hóa dữ liệu. Chữ ký xác định mẫu, còn lượt quét này chỉ đọc tĩnh."
-    else:
-        actions = "Bằng chứng đọc được chưa đủ để nêu một hành vi cụ thể."
-    return assessment, actions
+    actions = [f"• {item['detail']} ({item['label']})" for item in selected]
+    if signature and not signature["simulated"]:
+        if family := MALWARE_FAMILIES.get(signature["family"]):
+            actions.append(f"Theo {family.publisher}, {family.description}")
+    return assessment, "\n".join(actions) or "Bằng chứng đọc được chưa đủ để nêu một hành vi cụ thể."
 
 
 def generate_report(result, api_key, ollama_url=""):
@@ -116,7 +115,7 @@ def generate_report(result, api_key, ollama_url=""):
     summary = {
         "scan_status": result["status"], "file_type": result.get("type"), "size_bytes": result.get("size"),
         "signature_label": signature["label"] if signature else None,
-        "known_family": signature["family"] if signature else None,
+        "known_family": signature["family"] if signature and not signature["simulated"] else None,
         "signature_simulated": bool(signature and signature["simulated"]),
         "static_findings": evidence,
     }

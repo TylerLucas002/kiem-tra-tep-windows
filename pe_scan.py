@@ -8,20 +8,6 @@ from behaviors import MONITORED_APIS, PROCESS_INDICATOR, SECTION_INDICATOR
 
 MAX_FILE_SIZE = 10 * 1024 * 1024
 IMPORT_LIMIT = 120
-AKIRA_HASHES = frozenset({
-    "0b5b31af5956158bfbd14f6cbf4f1bca23c5d16a40dbf3758f3289146c565f43",
-    "0d700ca5f6cc093de4abba9410480ee7a8870d5e8fe86c9ce103eec3872f225f",
-    "a2df5477cf924bd41241a3326060cc2f913aff2379858b148ddec455e4da67bc",
-    "03aa12ac2884251aa24bf0ccd854047de403591a8537e6aba19e822807e06a45",
-    "2e88e55cc8ee364bf90e7a51671366efb3dac3e9468005b044164ba0f1624422",
-    "40221e1c2e0c09bc6104548ee847b6ec790413d6ece06ad675fff87e5b8dc1d5",
-    "5ea65e2bb9d245913ad69ce90e3bd9647eb16d992301145372565486c77568a2",
-    "643061ac0b51f8c77f2ed202dc91afb9879f796ddd974489209d45f84f644562",
-    "6f9d50bab16b2532f4683eeb76bd25449d83bdd6c85bf0b05f716a4b49584f84",
-    "fef09b0aa37cbdb6a8f60a6bd8b473a7e5bffdc7fd2e952444f781574abccf64",
-})
-SOURCE = "https://www.cisa.gov/sites/default/files/2024-04/aa24-109a-stopransomware-akira-ransomware_2.pdf#page=7"
-DEMO_HASH = "0b5b31af5956158bfbd14f6cbf4f1bca23c5d16a40dbf3758f3289146c565f43"
 
 
 def display_name(data):
