@@ -1,27 +1,42 @@
 # Kiểm tra tệp Windows
 
-Web đọc cấu trúc PE của tệp `.exe` tối đa 10 MB và đối chiếu SHA-256 với một danh sách chữ ký đã xác minh. Tệp được xử lý trong bộ nhớ và không được chạy. Bản Streamlit dùng `pefile` để đọc tệp trực tiếp. Hai tệp mẫu lành có báo cáo đã lưu từ Ghidra và Ollama để người xem thử ngay. Ô tên họ chỉ xuất hiện khi khớp chữ ký trong bộ dữ liệu. [Nguồn chữ ký Akira, bảng 3](https://www.cisa.gov/sites/default/files/2024-04/aa24-109a-stopransomware-akira-ransomware_2.pdf#page=7)
+Tải một tệp `.exe` tối đa 10 MB để đối chiếu chữ ký và tạo nhận định từ phân tích tĩnh. Tệp chỉ được đọc, không được chạy.
 
-## Triển khai
+## Luồng phân tích
 
-1. Mở [Streamlit Community Cloud](https://share.streamlit.io/), đăng nhập và kết nối tài khoản GitHub có quyền quản trị repo này. Nếu giữ repo riêng tư, cấp quyền truy cập repo riêng tư cho Streamlit.
-2. Chọn **Create app → Yup, I have an app**. Chọn repo `kiem-tra-tep-windows`, branch `main`, và đường dẫn `streamlit_app.py`. Giữ Python 3.12 hoặc phiên bản mặc định tương thích. Có thể đặt subdomain `kiem-tra-tep-windows` nếu còn trống.
-3. Bấm **Deploy**. Để thầy mở link trực tiếp từ repo riêng tư, vào **App settings → Sharing** và chọn **This app is public and searchable**. Mở thử link trong cửa sổ riêng tư và thử **Tệp mẫu** lẫn **Thử chữ ký mã độc**. Sau 12 giờ không có lượt truy cập, người xem có thể đánh thức app ngay trên trang. [Triển khai](https://docs.streamlit.io/deploy/streamlit-community-cloud/deploy-your-app/deploy) · [Chia sẻ](https://docs.streamlit.io/deploy/streamlit-community-cloud/share-your-app)
+1. Streamlit đọc thông tin PE, tính SHA-256, ghi nhận loại và kích thước. SQLite đối chiếu chữ ký và trả trạng thái khớp, không khớp hoặc không thể quét.
+2. Streamlit gọi tool `analyze_uploaded_pe` qua MCP stdio. Tiến trình MCP chạy Ghidra Headless với script Java để lấy điểm vào, bảng import và lời gọi trực tiếp trong hàm được chọn. Mỗi lượt dùng một thư mục tạm và giới hạn thời gian phân tích.
+3. LLM tự nhận bản tóm tắt gồm trạng thái, thông tin tệp và các bằng chứng có mã tham chiếu. Bản tóm tắt gửi cho LLM không chứa tệp, tên tệp, mã SHA-256, chuỗi tự do hay mã dịch ngược từ tệp. Báo cáo trả nhận định, hành vi có thể xảy ra, bằng chứng được viện dẫn và bước kiểm tra tiếp. Màn hình giữ kết quả quét khi LLM không phản hồi.
+4. SQLite lưu kết quả, thời gian và báo cáo để mở lại bằng mã lịch sử riêng. Lịch sử mặc định giữ 30 lượt gần nhất cho mỗi mã. Streamlit Community Cloud có thể đặt lại ổ lưu trữ. Nút tải JSON giữ một bản sao của kết quả. [Lưu trữ trên Streamlit Community Cloud](https://docs.streamlit.io/develop/concepts/connections/connecting-to-data)
 
-## Bật giải thích AI cho tệp tải lên
+Đây là MCP server sử dụng SDK MCP và Ghidra Headless. MCP chạy bằng stdio trên cùng máy chủ với Streamlit. Tool chỉ đọc tệp được chỉ định cho lượt quét và không mở cổng riêng ra Internet. [Tài liệu MCP](https://modelcontextprotocol.io/docs/develop/build-server) · [Tài liệu Ghidra Headless](https://github.com/NationalSecurityAgency/ghidra/blob/master/Ghidra/RuntimeScripts/support/analyzeHeadlessREADME.md)
 
-Tạo [API key Groq](https://console.groq.com/keys). Trong Streamlit, mở **App settings → Secrets** rồi lưu dòng sau với khóa thật của em. Khóa nằm trong Streamlit Secrets. App gửi các số liệu, dấu hiệu cố định hoặc nhãn họ đã khớp để LLM giải thích. Tên tệp, nội dung tệp và mã SHA-256 không nằm trong yêu cầu gửi LLM. [Groq Free Plan](https://console.groq.com/docs/rate-limits) · [Streamlit Secrets](https://docs.streamlit.io/deploy/streamlit-community-cloud/deploy-your-app/secrets-management)
+## Demo và giới hạn
+
+- Chọn **Tệp mẫu → Đọc kích thước màn hình · DEMO-01** để chạy toàn bộ luồng bằng một tệp lành có chữ ký mô phỏng. Chọn **In một dòng chữ** để thử tệp lành chưa có chữ ký.
+- **Thử hash CISA** minh họa cách hiển thị họ Akira từ một SHA-256 đã công bố mà không cần tệp mã độc. [Nguồn chữ ký, bảng 3](https://www.cisa.gov/sites/default/files/2024-04/aa24-109a-stopransomware-akira-ransomware_2.pdf#page=7)
+- Có thể suy luận một số khả năng từ import và đường gọi đã đọc. Phân tích tĩnh trong luồng này không chứng minh một hành vi đã xảy ra và không phủ được mọi hàm hoặc biến thể.
+- **Khảo sát** trình bày cùng một kết quả theo hai cách, đổi ngẫu nhiên thứ tự A/B và ghi nhận câu trả lời cùng điểm rõ ràng 1–5. Các điểm tổng hợp chỉ xuất hiện sau khi có phản hồi.
+
+Hai tham chiếu cho giao diện gồm [giải thích chỉ dấu và trạng thái phân tích của VirusTotal](https://docs.virustotal.com/reference/analyses-object) và [quy trình Microsoft Defender gửi metadata khi cần thêm ngữ cảnh](https://learn.microsoft.com/en-us/defender-endpoint/cloud-protection-microsoft-antivirus-sample-submission). Giao diện tách trạng thái đối chiếu khỏi nhận định LLM và nêu giới hạn của kết quả chưa khớp.
+
+## Triển khai trên Streamlit
+
+Entrypoint là `streamlit_app.py`, repo `TylerLucas002/kiem-tra-tep-windows`, nhánh `main`. Linux x86-64 tải Ghidra 12.2 và Temurin 25 từ bản phát hành ghim checksum trong lần phân tích đầu. Lần sau dùng lại cache trên máy chủ.
+
+Tạo [API key Groq](https://console.groq.com/keys) rồi dán vào **Manage app → Settings → Secrets** để bật báo cáo tự động. Giữ khóa trong Secrets. [Streamlit Secrets](https://docs.streamlit.io/deploy/streamlit-community-cloud/deploy-your-app/secrets-management) · [Hạn mức Groq](https://console.groq.com/docs/rate-limits)
 
 ```toml
 GROQ_API_KEY = "DAN_KHOA_CUA_EM_VAO_DAY"
 ```
 
-Sau khi kiểm tra, bấm **Giải thích kết quả bằng AI**. Kết luận và tên họ vẫn lấy từ đối chiếu chữ ký và các dấu hiệu cấu trúc. Các lượt kiểm tra vẫn hiện kết quả nếu dịch vụ AI hết hạn mức.
+## Chạy trên Windows
 
-## Chạy trên máy của em
+Ghidra 12.2 và JDK 25 cần có sẵn. Dùng `PE_GHIDRA_HOME` nếu Ghidra nằm ngoài `Downloads/ghidra_12.2_PUBLIC`. Có thể dùng Ollama local để thử luồng báo cáo.
 
 ```powershell
 python -m venv .venv
 & .\.venv\Scripts\python.exe -m pip install -r requirements.txt
+$env:PE_OLLAMA_URL = 'http://127.0.0.1:11434'
 & .\.venv\Scripts\python.exe -m streamlit run streamlit_app.py
 ```

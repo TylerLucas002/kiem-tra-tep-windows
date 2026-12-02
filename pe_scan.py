@@ -4,6 +4,8 @@ import sys
 
 import pefile
 
+from behaviors import MONITORED_APIS
+
 MAX_FILE_SIZE = 10 * 1024 * 1024
 IMPORT_LIMIT = 120
 AKIRA_HASHES = frozenset({
@@ -22,12 +24,6 @@ SOURCE = "https://www.cisa.gov/sites/default/files/2024-04/aa24-109a-stopransomw
 DEMO_HASH = "0b5b31af5956158bfbd14f6cbf4f1bca23c5d16a40dbf3758f3289146c565f43"
 
 
-def detect_known_hash(digest):
-    if digest in AKIRA_HASHES:
-        return {"family": "Akira", "type": "Ransomware", "source": SOURCE}
-    return None
-
-
 def display_name(data):
     return data.decode("ascii", errors="replace").strip("\0")[:100]
 
@@ -36,8 +32,6 @@ def inspect_exe(data):
     if len(data) > MAX_FILE_SIZE:
         raise ValueError("Chọn tệp nhỏ hơn hoặc bằng 10 MB.")
     digest = hashlib.sha256(data).hexdigest()
-    if match := detect_known_hash(digest):
-        return {"sha256": digest, "match": match}
 
     try:
         executable = pefile.PE(data=data, fast_load=True)
@@ -71,12 +65,14 @@ def inspect_exe(data):
 
     return {
         "sha256": digest,
-        "match": None,
+        "size": len(data),
+        "type": "Windows PE (.exe)",
         "bits": 64 if executable.PE_TYPE == pefile.OPTIONAL_HEADER_MAGIC_PE_PLUS else 32,
         "entry": hex(executable.OPTIONAL_HEADER.AddressOfEntryPoint),
         "section_count": len(sections),
         "import_count": import_count,
         "imports": imports,
+        "api_names": sorted(import_names.intersection(MONITORED_APIS)),
         "indicators": indicators,
     }
 
