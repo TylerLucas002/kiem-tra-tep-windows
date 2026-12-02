@@ -79,27 +79,29 @@ def report_schema(evidence):
 def grounded_assessment(result, evidence_ids):
     signature = result["signature"]
     if signature and signature["simulated"]:
-        assessment = "Khớp chữ ký mô phỏng. Đây là tệp lành dùng để minh họa luồng kiểm tra."
-        next_step = "Thử mẫu còn lại để so sánh kết quả khi SHA-256 chưa khớp."
+        assessment = "Web đã nhận ra một tệp lành dùng để thử chức năng nhận diện."
+        next_step = "Thử một tệp mẫu khác để xem kết quả khi danh sách chưa có tệp trùng."
     elif signature:
         assessment = f"SHA-256 khớp mẫu {signature['family']} đã được công bố ({signature['type']})."
         next_step = "Cô lập tệp và kiểm tra cảnh báo gốc trước khi xử lý."
     elif result["indicators"]:
-        assessment = "Có dấu hiệu cần xem xét. Chưa có chữ ký khớp để xác định họ mã độc."
-        next_step = "Kiểm tra thêm đường gọi từ điểm vào và đối chiếu với nguồn của tệp."
+        assessment = "Có dấu hiệu cần kiểm tra thêm. Chưa thể kết luận tệp có mã độc."
+        next_step = "Nếu em chưa biết tệp đến từ đâu, hãy kiểm tra lại người gửi hoặc nơi tải trước khi mở."
     else:
-        assessment = "Chưa có chữ ký khớp hay dấu hiệu trong phạm vi đã đọc. Chưa đủ bằng chứng để xác nhận độ an toàn."
-        next_step = "Xác minh nguồn của tệp và phân tích thêm nếu tệp vẫn đáng ngờ."
+        assessment = "Chưa thấy dấu hiệu trong lần kiểm tra này. Kết quả chưa xác nhận tệp an toàn."
+        next_step = "Kiểm tra người gửi hoặc nơi tải nếu em chưa rõ nguồn của tệp."
 
-    candidates = [item for item in result["evidence"] if item["detail"].startswith("Có thể ")]
-    selected = [item for item in candidates if item["id"] in evidence_ids] or candidates[:4]
+    selected = [
+        item for item in result["evidence"]
+        if item["id"] in evidence_ids and item["detail"].startswith("Có thể ")
+    ]
     if selected:
         actions = "\n".join(f"• {item['detail']} ({item['label']})" for item in selected)
     elif signature and not signature["simulated"]:
         actions = "Cảnh báo CISA mô tả Akira là ransomware có thể mã hóa dữ liệu. Chữ ký xác định mẫu, còn lượt quét này chỉ đọc tĩnh."
     else:
         actions = "Bằng chứng đọc được chưa đủ để nêu một hành vi cụ thể."
-    return assessment, actions, next_step, selected
+    return assessment, actions, next_step
 
 
 def generate_report(result, api_key, ollama_url=""):
@@ -116,7 +118,8 @@ def generate_report(result, api_key, ollama_url=""):
     messages = [
         {"role": "system", "content": (
             "Chọn một đến bốn mã bằng chứng cho báo cáo phân tích tĩnh. Chọn SHA để dẫn căn cứ đối chiếu. "
-            "Nếu có hàm API với mô tả về một khả năng, chọn mã hàm liên quan nhất. Ưu tiên lời gọi trực tiếp và dấu hiệu FLAG. "
+            "Nếu có dấu hiệu FLAG, hãy chọn nó để giải thích vì sao tệp cần kiểm tra thêm. "
+            "Nếu có hàm API, hãy chọn một hàm cho thấy tệp có thể làm gì. Ưu tiên lời gọi trực tiếp. "
             "Chỉ trả JSON với mảng evidence_ids chứa các mã có sẵn."
         )},
         {"role": "user", "content": json.dumps(summary, ensure_ascii=False)},
@@ -137,8 +140,8 @@ def generate_report(result, api_key, ollama_url=""):
         allowed_ids = {item["id"] for item in evidence}
         if not isinstance(codes, list) or not codes or any(not isinstance(code, str) or code not in allowed_ids for code in codes):
             raise ValueError("Report must cite input evidence IDs")
-        assessment, actions, next_step, selected = grounded_assessment(result, codes)
-        codes = list(dict.fromkeys(["SHA", *codes[:6], *(item["id"] for item in selected)]))
+        codes = list(dict.fromkeys(codes))[:6]
+        assessment, actions, next_step = grounded_assessment(result, codes)
         return {
             "model": model, "assessment": assessment, "possible_actions": actions, "next_step": next_step,
             "evidence_ids": codes,
@@ -188,11 +191,11 @@ def check_upload(data, api_key="", ollama_url="", db_path=DB_PATH, progress=None
         return {"status": "unavailable", "error": "Không truy vấn được kho chữ ký SQLite.", **result}
 
     if progress:
-        progress("Đang đọc bằng chứng bằng Ghidra qua MCP…")
+        progress("Đang đọc chi tiết chương trình bằng Ghidra qua MCP…")
     ghidra, ghidra_notice = read_ghidra(data)
     result.update(status="match" if signature else "no_match", signature=signature, ghidra=ghidra, ghidra_notice=ghidra_notice)
     result["evidence"] = observations(result, ghidra, signature)
     if progress:
-        progress("Đang tạo báo cáo từ bằng chứng…")
+        progress("Đang dùng AI để chọn chi tiết giải thích…")
     result["report"], result["report_notice"] = generate_report(result, api_key, ollama_url)
     return result

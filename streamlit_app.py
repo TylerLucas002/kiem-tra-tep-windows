@@ -7,6 +7,7 @@ import sqlite3
 
 import streamlit as st
 
+from behaviors import PLAIN_INDICATORS
 from pe_scan import DEMO_HASH
 from scan_service import check_upload
 from storage import list_scans, load_scan, lookup_signature, prepare_store, save_scan, save_survey, survey_summary
@@ -16,6 +17,7 @@ SAMPLES = {
     "In một dòng chữ": "hello.exe",
     "Đọc kích thước màn hình · DEMO-01": "entry_import_demo.exe",
     "Trojan mô phỏng · DEMO-02": "demo_trojan.exe",
+    "Tệp lành có dấu hiệu cần xem thêm": "demo_can_kiem_tra.exe",
 }
 STATUS_LABELS = {"match": "Khớp chữ ký", "no_match": "Không có chữ ký khớp", "unavailable": "Không thể quét"}
 
@@ -36,7 +38,7 @@ def clear_result():
 
 def run_scan(data, filename, visitor):
     with st.status("Đang kiểm tra tệp…", expanded=True) as status:
-        st.write("Đọc cấu trúc PE và đối chiếu SHA-256 trong SQLite.")
+        st.write("Đang tìm tệp trùng trong danh sách đã biết.")
         result = check_upload(data, groq_key(), os.environ.get("PE_OLLAMA_URL", ""), progress=st.write)
         status.update(label="Đã kiểm tra tệp" if result["status"] != "unavailable" else "Không thể quét", state="complete" if result["status"] != "unavailable" else "error", expanded=False)
     st.session_state["scan_result"] = (filename, result)
@@ -56,42 +58,51 @@ def render_result(filename, result):
 
     signature = result["signature"]
     if signature and signature["simulated"]:
-        st.success(f"Khớp chữ ký mô phỏng · {signature['label']}")
+        st.info(f"Đã nhận ra tệp thử · {signature['label']}")
         if signature["type"]:
-            st.write(f"Loại mô phỏng **{signature['type']}**")
-        st.write(signature["description"])
+            st.write(f"Nhãn minh họa **{signature['type']}**")
+        st.write("Đây là tệp lành dùng để thử chức năng nhận diện.")
     elif signature:
-        st.error(f"Khớp chữ ký mã độc · {signature['family']}")
+        st.error(f"Tệp trùng mẫu mã độc đã biết · {signature['family']}")
+        st.write("Web đã tìm thấy tệp có cùng dấu vân tay trong danh sách do CISA công bố.")
         st.write(f"Loại mã độc **{signature['type']}**")
-        st.write(signature["description"])
-        st.link_button("Xem nguồn chữ ký CISA", signature["source"])
+        st.link_button("Xem cảnh báo của CISA", signature["source"])
     elif result["indicators"]:
-        st.warning("Có dấu hiệu cần xem xét. Chưa xác định được họ mã độc.")
-        st.caption(STATUS_LABELS["no_match"])
+        st.warning("Có dấu hiệu cần kiểm tra thêm")
+        st.write("Web chưa tìm thấy tệp trùng trong danh sách đã biết. Chưa thể kết luận tệp có mã độc.")
+        st.markdown("**Vì sao web lưu ý?**")
+        for indicator in result["indicators"]:
+            st.write(PLAIN_INDICATORS.get(indicator, indicator))
     else:
-        st.info(STATUS_LABELS["no_match"])
-        st.write("Kết quả này chưa đủ để xác nhận tệp an toàn.")
+        st.info("Chưa thấy dấu hiệu trong lần kiểm tra này")
+        st.write("Web chưa tìm thấy tệp trùng trong danh sách đã biết. Kết quả này chưa xác nhận tệp an toàn.")
 
-    st.caption(f"{result['type']} · {result['bits']}-bit · {result['size']:,} byte")
     if result["ghidra_notice"]:
-        st.warning(result["ghidra_notice"])
+        st.caption("Lần này công cụ đọc chi tiết tệp chưa trả kết quả. Web hiển thị những gì đã đọc được.")
 
-    report_area = st.container() if signature or result["indicators"] else st.expander("Xem giải thích")
-    with report_area:
-        st.subheader("Nhận định từ LLM")
+    with st.expander("Xem giải thích của AI", expanded=bool(result["indicators"])):
         if report := result["report"]:
-            st.caption(report["model"])
-            for label, field in (("Có dấu hiệu mã độc không?", "assessment"), ("Tệp có thể làm gì?", "possible_actions"), ("Nên kiểm tra gì tiếp?", "next_step")):
-                st.markdown(f"**{label}**")
-                st.text(report[field])
-            st.markdown("**Nhận định dựa vào đâu?**")
-            for item in result["evidence"]:
-                if item["id"] in report["evidence_ids"]:
-                    st.text(f"{item['label']} — {item['detail']}")
+            abilities = [
+                item["detail"] for item in result["evidence"]
+                if item["id"] in report["evidence_ids"] and item["detail"].startswith("Có thể ")
+            ]
+            st.markdown("**Tệp có thể làm gì?**")
+            if abilities:
+                st.markdown("\n".join(f"- {ability}" for ability in abilities))
+                st.caption("Đây là những việc tệp có thể làm dựa trên mã đã đọc.")
+            elif signature and not signature["simulated"]:
+                st.write("Theo cảnh báo của CISA, mã độc Akira có thể khóa dữ liệu để đòi tiền chuộc.")
+            else:
+                st.write("Chưa đủ thông tin để mô tả tệp sẽ làm gì khi mở.")
+            if not signature or not signature["simulated"]:
+                st.markdown("**Em nên làm gì tiếp?**")
+                st.write(report["next_step"])
+            st.caption(f"AI chọn thông tin từ kết quả đọc tệp · {report['model']}")
         else:
-            st.info(result["report_notice"])
+            st.info("AI chưa trả phần giải thích cho lần kiểm tra này.")
 
     with st.expander("Xem bằng chứng kỹ thuật"):
+        st.caption(f"{result['type']} · {result['bits']}-bit · {result['size']:,} byte")
         st.caption("Mã SHA‑256")
         st.code(result["sha256"], language=None)
         st.write(f"Điểm vào (RVA) `{result['entry']}` · {result['section_count']} vùng · {result['import_count']} mục import")
@@ -101,6 +112,13 @@ def render_result(filename, result):
                 st.text(f"Hàm được xem: {ghidra['function']} ({ghidra['address']})")
             if ghidra.get("calls"):
                 st.text("Lời gọi trực tiếp: " + ", ".join(ghidra["calls"]))
+        elif result["ghidra_notice"]:
+            st.write(result["ghidra_notice"])
+        if result["report"]:
+            st.caption("Mục bằng chứng AI đã chọn")
+            st.text(", ".join(result["report"]["evidence_ids"]))
+        elif result["report_notice"]:
+            st.write(result["report_notice"])
         for item in result["evidence"]:
             st.text(f"{item['label']} — {item['detail']}")
         if result["imports"]:
@@ -112,7 +130,7 @@ def render_result(filename, result):
 def render_scan(visitor):
     with st.container(border=True):
         upload = st.file_uploader("Chọn tệp .exe", type=["exe"], max_upload_size=10, on_change=clear_result)
-        st.caption("Tệp tối đa 10 MB. Web chỉ đọc cấu trúc tệp.")
+        st.caption("Tệp tối đa 10 MB. Web chỉ đọc tệp.")
         scan_upload = st.button("Kiểm tra ngay", type="primary", disabled=upload is None)
 
     results = st.container()

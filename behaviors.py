@@ -1,5 +1,5 @@
 API_BEHAVIORS = {
-    "GetSystemMetrics": "đọc thông tin về màn hình hoặc cấu hình hệ thống",
+    "GetSystemMetrics": "đọc kích thước màn hình hoặc thông tin tương tự về Windows",
     "GetComputerNameW": "đọc tên máy tính",
     "GetUserNameW": "đọc tên người dùng Windows",
     "CreateFileW": "mở hoặc tạo tệp",
@@ -18,6 +18,19 @@ API_BEHAVIORS = {
 }
 CANONICAL_NAMES = {name.casefold(): name for name in API_BEHAVIORS}
 MONITORED_APIS = frozenset(CANONICAL_NAMES)
+
+PROCESS_INDICATOR = "Cùng khai báo WriteProcessMemory và CreateRemoteThread. Cần kiểm tra cách chúng được dùng."
+SECTION_INDICATOR = "Có vùng trong tệp vừa cho phép ghi, vừa cho phép thực thi."
+PLAIN_INDICATORS = {
+    PROCESS_INDICATOR: (
+        "Tệp có sẵn hai chức năng Windows có thể phối hợp để sửa một chương trình khác "
+        "đang chạy và yêu cầu nó chạy thêm lệnh."
+    ),
+    SECTION_INDICATOR: (
+        "Một phần của tệp vừa cho phép sửa nội dung, vừa cho phép máy tính chạy nội dung ở đó. "
+        "Quyền này có thể bị lạm dụng để chạy lệnh đã bị sửa."
+    ),
+}
 
 
 def observations(pe, ghidra, signature):

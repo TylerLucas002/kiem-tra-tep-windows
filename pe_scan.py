@@ -4,7 +4,7 @@ import sys
 
 import pefile
 
-from behaviors import MONITORED_APIS
+from behaviors import MONITORED_APIS, PROCESS_INDICATOR, SECTION_INDICATOR
 
 MAX_FILE_SIZE = 10 * 1024 * 1024
 IMPORT_LIMIT = 120
@@ -59,9 +59,9 @@ def inspect_exe(data):
     sections = executable.sections
     indicators = []
     if {"writeprocessmemory", "createremotethread"}.issubset(import_names):
-        indicators.append("Cùng khai báo WriteProcessMemory và CreateRemoteThread. Cần kiểm tra cách chúng được dùng.")
+        indicators.append(PROCESS_INDICATOR)
     if any(section.Characteristics & 0xA0000000 == 0xA0000000 for section in sections):
-        indicators.append("Có vùng trong tệp vừa cho phép ghi, vừa cho phép thực thi.")
+        indicators.append(SECTION_INDICATOR)
 
     return {
         "sha256": digest,
