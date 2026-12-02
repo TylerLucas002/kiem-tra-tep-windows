@@ -40,6 +40,6 @@ def select_evidence(messages, schema):
         ], cwd=engine, env={"PATH": os.environ.get("PATH", ""), "LD_LIBRARY_PATH": str(engine), "HOME": str(Path.home())},
             capture_output=True, timeout=45, encoding="utf-8", errors="replace")
         if process.returncode:
-            raise RuntimeError(process.stderr[:600] or "llama-completion exited without a result")
+            raise RuntimeError(process.stderr[-900:].strip() or "llama-completion exited without a result")
         output = process.stdout.strip()
         return json.JSONDecoder().raw_decode(output[output.index("{"):])[0]

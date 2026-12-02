@@ -10,7 +10,6 @@ import subprocess
 import sys
 import tempfile
 from threading import Lock
-from urllib.error import URLError
 from urllib.request import Request, urlopen
 
 from mcp import ClientSession, StdioServerParameters
@@ -144,8 +143,10 @@ def generate_report(result, api_key, ollama_url=""):
             "model": model, "assessment": assessment, "possible_actions": actions, "next_step": next_step,
             "evidence_ids": codes,
         }, None
-    except (OSError, URLError, RuntimeError, subprocess.SubprocessError, KeyError, IndexError, AttributeError, TypeError, ValueError) as error:
+    except (OSError, RuntimeError, subprocess.SubprocessError, KeyError, IndexError, AttributeError, TypeError, ValueError) as error:
         logger.warning("LLM report unavailable (%s, HTTP status %s)", type(error).__name__, getattr(error, "code", None))
+        if not api_key and not ollama_url:
+            logger.warning("CPU model details: %s", error)
         return None, "LLM chưa trả được báo cáo hợp lệ. Kết quả quét và bằng chứng vẫn hiển thị."
 
 
