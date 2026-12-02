@@ -12,12 +12,7 @@ import ghidra.app.util.bin.format.pe.OptionalHeader;
 import ghidra.app.util.bin.format.pe.PortableExecutable;
 import ghidra.program.database.mem.FileBytes;
 import ghidra.program.model.address.Address;
-import ghidra.program.model.listing.Data;
 import ghidra.program.model.listing.Function;
-import ghidra.program.model.listing.Instruction;
-import ghidra.program.model.listing.InstructionIterator;
-import ghidra.program.model.listing.Listing;
-import ghidra.program.model.symbol.Reference;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -79,7 +74,6 @@ public class ExportHelloEvidence extends GhidraScript {
         evidence.put("function", focus == null ? null : focus.getName());
         evidence.put("address", focus == null ? null : "0x" + focus.getEntryPoint());
         evidence.put("calls", focus == null ? List.of() : readCalls(focus));
-        evidence.put("strings", focus == null ? List.of() : readStrings(focus));
 
         Path output = Path.of(arguments[0]).toAbsolutePath();
         String json = new GsonBuilder().setPrettyPrinting().serializeNulls().create().toJson(evidence);
@@ -124,24 +118,4 @@ public class ExportHelloEvidence extends GhidraScript {
         return calls;
     }
 
-    private Set<String> readStrings(Function function) throws Exception {
-        Set<String> strings = new TreeSet<>();
-        Listing listing = currentProgram.getListing();
-        InstructionIterator instructions = listing.getInstructions(function.getBody(), true);
-        while (instructions.hasNext()) {
-            monitor.checkCancelled();
-            Instruction instruction = instructions.next();
-            for (Reference reference : instruction.getReferencesFrom()) {
-                Data data = listing.getDefinedDataAt(reference.getToAddress());
-                if (data != null && data.getValue() instanceof String text) {
-                    strings.add(text.substring(0, Math.min(180, text.length())));
-                    if (strings.size() >= 30) {
-                        return strings;
-                    }
-                }
-            }
-        }
-
-        return strings;
-    }
 }

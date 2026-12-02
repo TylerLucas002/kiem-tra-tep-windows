@@ -75,9 +75,6 @@ def render_result(filename, result):
         for label, field in (("Có dấu hiệu mã độc không?", "assessment"), ("Tệp có thể làm gì?", "possible_actions"), ("Nên kiểm tra gì tiếp?", "next_step")):
             st.markdown(f"**{label}**")
             st.text(report[field])
-        if report.get("explanation"):
-            st.markdown("**Giải thích của mô hình**")
-            st.text(report["explanation"])
         st.markdown("**Nhận định dựa vào đâu?**")
         for item in result["evidence"]:
             if item["id"] in report["evidence_ids"]:

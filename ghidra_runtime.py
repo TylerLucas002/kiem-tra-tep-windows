@@ -7,6 +7,7 @@ import signal
 import subprocess
 import tarfile
 import tempfile
+import time
 from urllib.request import Request, urlopen
 import zipfile
 
@@ -23,9 +24,12 @@ JAVA_RELEASE = (
 
 def download(destination, url, expected_hash):
     digest = hashlib.sha256()
+    deadline = time.monotonic() + 150
     request = Request(url, headers={"User-Agent": "WindowsFileReview/1.0"})
     with urlopen(request, timeout=28) as response, destination.open("wb") as target:
         for chunk in iter(lambda: response.read(1024 * 1024), b""):
+            if time.monotonic() > deadline:
+                raise TimeoutError("Runtime download exceeded its time limit.")
             digest.update(chunk)
             target.write(chunk)
     if digest.hexdigest() != expected_hash:

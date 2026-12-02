@@ -6,7 +6,7 @@ Tải một tệp `.exe` tối đa 10 MB để đối chiếu chữ ký và tạ
 
 1. Streamlit đọc thông tin PE, tính SHA-256, ghi nhận loại và kích thước. SQLite đối chiếu chữ ký và trả trạng thái khớp, không khớp hoặc không thể quét.
 2. Streamlit gọi tool `analyze_uploaded_pe` qua MCP stdio. Tiến trình MCP chạy Ghidra Headless với script Java để lấy điểm vào, bảng import và lời gọi trực tiếp trong hàm được chọn. Mỗi lượt dùng một thư mục tạm và giới hạn thời gian phân tích.
-3. LLM tự nhận bản tóm tắt gồm trạng thái, thông tin tệp và các bằng chứng có mã tham chiếu. Bản tóm tắt gửi cho LLM không chứa tệp, tên tệp, mã SHA-256, chuỗi tự do hay mã dịch ngược từ tệp. Báo cáo trả nhận định, hành vi có thể xảy ra, bằng chứng được viện dẫn và bước kiểm tra tiếp. Màn hình giữ kết quả quét khi LLM không phản hồi.
+3. LLM tự nhận bản tóm tắt gồm trạng thái, thông tin tệp và các bằng chứng có mã tham chiếu. LLM chọn bằng chứng và hệ thống tạo báo cáo từ các dữ kiện đã kiểm chứng. Bản tóm tắt không chứa tệp, tên tệp, mã SHA-256, chuỗi tự do hay mã dịch ngược từ tệp. Báo cáo trả nhận định, hành vi có thể xảy ra, bằng chứng được viện dẫn và bước kiểm tra tiếp. Màn hình giữ kết quả quét khi LLM không phản hồi.
 4. SQLite lưu kết quả, thời gian và báo cáo để mở lại bằng mã lịch sử riêng. Lịch sử mặc định giữ 30 lượt gần nhất cho mỗi mã. Streamlit Community Cloud có thể đặt lại ổ lưu trữ. Nút tải JSON giữ một bản sao của kết quả. [Lưu trữ trên Streamlit Community Cloud](https://docs.streamlit.io/develop/concepts/connections/connecting-to-data)
 
 Đây là MCP server sử dụng SDK MCP và Ghidra Headless. MCP chạy bằng stdio trên cùng máy chủ với Streamlit. Tool chỉ đọc tệp được chỉ định cho lượt quét và không mở cổng riêng ra Internet. [Tài liệu MCP](https://modelcontextprotocol.io/docs/develop/build-server) · [Tài liệu Ghidra Headless](https://github.com/NationalSecurityAgency/ghidra/blob/master/Ghidra/RuntimeScripts/support/analyzeHeadlessREADME.md)
@@ -24,7 +24,7 @@ Hai tham chiếu cho giao diện gồm [giải thích chỉ dấu và trạng th
 
 Entrypoint là `streamlit_app.py`, repo `TylerLucas002/kiem-tra-tep-windows`, nhánh `main`. Linux x86-64 tải Ghidra 12.2 và Temurin 25 từ bản phát hành ghim checksum trong lần phân tích đầu. Lần sau dùng lại cache trên máy chủ.
 
-Tạo [API key Groq](https://console.groq.com/keys) rồi dán vào **Manage app → Settings → Secrets** để bật báo cáo tự động. Giữ khóa trong Secrets. [Streamlit Secrets](https://docs.streamlit.io/deploy/streamlit-community-cloud/deploy-your-app/secrets-management) · [Hạn mức Groq](https://console.groq.com/docs/rate-limits)
+Khi có khóa Groq, web dùng model `openai/gpt-oss-20b`. Có thể tạo [API key Groq](https://console.groq.com/keys) rồi dán vào **Manage app → Settings → Secrets**. Khi chưa có khóa, Linux x86-64 dùng Qwen2.5-0.5B-Instruct trên CPU máy chủ. Lần đầu tải model và trình chạy đã ghim checksum. [Streamlit Secrets](https://docs.streamlit.io/deploy/streamlit-community-cloud/deploy-your-app/secrets-management) · [Hạn mức Groq](https://console.groq.com/docs/rate-limits) · [Model Qwen](https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF)
 
 ```toml
 GROQ_API_KEY = "DAN_KHOA_CUA_EM_VAO_DAY"

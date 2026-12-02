@@ -4,6 +4,7 @@ import json
 import logging
 import os
 from pathlib import Path
+import platform
 import sqlite3
 import subprocess
 import sys
@@ -17,6 +18,7 @@ from mcp.client.stdio import stdio_client
 from mcp.types import TextContent
 
 from behaviors import observations
+from cloud_model import MODEL_NAME, select_evidence
 from pe_scan import MAX_FILE_SIZE
 from storage import DB_PATH, lookup_signature, prepare_store
 
@@ -70,7 +72,6 @@ def read_ghidra(data):
 
 def report_schema(evidence):
     properties = {
-        "explanation": {"type": "string", "description": "Một hoặc hai câu giải thích bằng tiếng Việt."},
         "evidence_ids": {"type": "array", "items": {"type": "string", "enum": [item["id"] for item in evidence]}},
     }
     return {"type": "object", "properties": properties, "required": list(properties), "additionalProperties": False}
@@ -103,9 +104,6 @@ def grounded_assessment(result, evidence_ids):
 
 
 def generate_report(result, api_key, ollama_url=""):
-    if not api_key and not ollama_url:
-        return None, "Chưa cấu hình LLM. Kết quả quét vẫn hiển thị ở trên."
-
     evidence = result["evidence"]
     schema = report_schema(evidence)
     signature = result.get("signature")
@@ -118,51 +116,58 @@ def generate_report(result, api_key, ollama_url=""):
     }
     messages = [
         {"role": "system", "content": (
-            "Viết bằng tiếng Việt có dấu. Tạo một hoặc hai câu explanation để giải thích lý do kết quả quét dựa trên dữ kiện có sẵn. "
-            "Nêu một khả năng từ dữ kiện cụ thể nếu có, và phân biệt import với lời gọi đã thấy. "
-            "Nếu khớp chữ ký mô phỏng, ghi rõ đây là mẫu lành trong mô phỏng. Nếu chưa khớp, diễn đạt ví dụ: "
-            "‘Danh sách hiện tại chưa có mã SHA-256 trùng. Phép kiểm tra này chưa đủ để xác nhận tệp an toàn.’ "
-            "Không tự xác định họ mã độc, không khẳng định hành vi đã xảy ra, không thêm chi tiết ngoài dữ kiện. "
-            "Trong evidence_ids, chọn ít nhất một mã dữ kiện được trích dẫn."
+            "Chọn một đến bốn mã bằng chứng cho báo cáo phân tích tĩnh. Chọn SHA để dẫn căn cứ đối chiếu. "
+            "Nếu có hàm API với mô tả về một khả năng, chọn mã hàm liên quan nhất. Ưu tiên lời gọi trực tiếp và dấu hiệu FLAG. "
+            "Chỉ trả JSON với mảng evidence_ids chứa các mã có sẵn."
         )},
         {"role": "user", "content": json.dumps(summary, ensure_ascii=False)},
     ]
-    if api_key:
-        model = GROQ_MODEL
-        endpoint = "https://api.groq.com/openai/v1/chat/completions"
-        body = {
-            "model": model, "messages": messages, "reasoning_effort": "low", "max_completion_tokens": 1200,
-            "response_format": {"type": "json_schema", "json_schema": {"name": "file_assessment", "strict": True, "schema": schema}},
-        }
-    else:
-        model = os.environ.get("PE_OLLAMA_MODEL", "qwen2.5-coder:3b")
-        endpoint = f"{ollama_url.rstrip('/')}/api/chat"
-        body = {"model": model, "messages": messages, "stream": False, "format": schema, "options": {"num_predict": 700}}
-    headers = {"Content-Type": "application/json"}
-    if api_key:
-        headers["Authorization"] = f"Bearer {api_key}"
-    request = Request(endpoint, data=json.dumps(body).encode("utf-8"), headers=headers)
     try:
-        with urlopen(request, timeout=25 if api_key else 90) as response:
-            outer = json.loads(response.read(65_536))
-        message = outer["choices"][0]["message"] if api_key else outer["message"]
-        report = json.loads(message["content"])
-        explanation = report["explanation"]
-        if not isinstance(explanation, str) or not explanation.strip():
-            raise ValueError("The explanation must contain text")
+        if api_key or ollama_url:
+            report, model = request_provider(messages, schema, api_key, ollama_url)
+        elif platform.system() == "Linux" and platform.machine() == "x86_64":
+            if not ghidra_slot.acquire(timeout=3):
+                raise RuntimeError("The CPU is busy processing another Ghidra or LLM request.")
+            try:
+                report, model = select_evidence(messages, schema), MODEL_NAME
+            finally:
+                ghidra_slot.release()
+        else:
+            return None, "Chưa cấu hình LLM. Kết quả quét vẫn hiển thị ở trên."
         codes = report["evidence_ids"]
         allowed_ids = {item["id"] for item in evidence}
         if not isinstance(codes, list) or not codes or any(not isinstance(code, str) or code not in allowed_ids for code in codes):
             raise ValueError("Report must cite input evidence IDs")
         assessment, actions, next_step, selected = grounded_assessment(result, codes)
-        codes = list(dict.fromkeys(["SHA", *codes, *(item["id"] for item in selected)]))
+        codes = list(dict.fromkeys(["SHA", *codes[:6], *(item["id"] for item in selected)]))
         return {
             "model": model, "assessment": assessment, "possible_actions": actions, "next_step": next_step,
-            "explanation": explanation.strip()[:900], "evidence_ids": codes,
+            "evidence_ids": codes,
         }, None
-    except (URLError, TimeoutError, KeyError, IndexError, AttributeError, TypeError, ValueError) as error:
+    except (OSError, URLError, RuntimeError, subprocess.SubprocessError, KeyError, IndexError, AttributeError, TypeError, ValueError) as error:
         logger.warning("LLM report unavailable (%s, HTTP status %s)", type(error).__name__, getattr(error, "code", None))
         return None, "LLM chưa trả được báo cáo hợp lệ. Kết quả quét và bằng chứng vẫn hiển thị."
+
+
+def request_provider(messages, schema, api_key, ollama_url):
+    headers = {"Content-Type": "application/json"}
+    if api_key:
+        model = GROQ_MODEL
+        endpoint = "https://api.groq.com/openai/v1/chat/completions"
+        headers["Authorization"] = f"Bearer {api_key}"
+        body = {
+            "model": model, "messages": messages, "reasoning_effort": "low", "max_completion_tokens": 750,
+            "response_format": {"type": "json_schema", "json_schema": {"name": "file_assessment", "strict": True, "schema": schema}},
+        }
+    else:
+        model = os.environ.get("PE_OLLAMA_MODEL", "qwen2.5-coder:3b")
+        endpoint = f"{ollama_url.rstrip('/')}/api/chat"
+        body = {"model": model, "messages": messages, "stream": False, "format": schema, "options": {"num_predict": 140}}
+    request = Request(endpoint, data=json.dumps(body).encode("utf-8"), headers=headers)
+    with urlopen(request, timeout=25 if api_key else 90) as response:
+        outer = json.loads(response.read(65_536))
+    message = outer["choices"][0]["message"] if api_key else outer["message"]
+    return json.loads(message["content"]), model
 
 
 def check_upload(data, api_key="", ollama_url="", db_path=DB_PATH, progress=None):
@@ -186,7 +191,7 @@ def check_upload(data, api_key="", ollama_url="", db_path=DB_PATH, progress=None
     ghidra, ghidra_notice = read_ghidra(data)
     result.update(status="match" if signature else "no_match", signature=signature, ghidra=ghidra, ghidra_notice=ghidra_notice)
     result["evidence"] = observations(result, ghidra, signature)
-    if progress and (api_key or ollama_url):
-        progress("LLM đang viết nhận định từ bằng chứng…")
+    if progress:
+        progress("Đang tạo báo cáo từ bằng chứng…")
     result["report"], result["report_notice"] = generate_report(result, api_key, ollama_url)
     return result
