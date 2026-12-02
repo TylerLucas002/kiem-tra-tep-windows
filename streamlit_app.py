@@ -59,28 +59,31 @@ def render_result(filename, result):
         st.write(f"Loại mã độc **{signature['type']}**")
         st.write(signature["description"])
         st.link_button("Xem nguồn chữ ký CISA", signature["source"])
+    elif result["indicators"]:
+        st.warning("Có dấu hiệu cần xem xét. Chưa xác định được họ mã độc.")
+        st.caption(STATUS_LABELS["no_match"])
     else:
         st.info(STATUS_LABELS["no_match"])
-        st.write("SHA‑256 chưa khớp danh sách kiểm tra. Kết quả này chưa đủ để xác nhận tệp an toàn.")
-        if result["indicators"]:
-            st.warning("Có dấu hiệu cần xem xét. Chưa xác định được họ mã độc.")
+        st.write("Kết quả này chưa đủ để xác nhận tệp an toàn.")
 
     st.caption(f"{result['type']} · {result['bits']}-bit · {result['size']:,} byte")
     if result["ghidra_notice"]:
         st.warning(result["ghidra_notice"])
 
-    st.subheader("Nhận định từ LLM")
-    if report := result["report"]:
-        st.caption(report["model"])
-        for label, field in (("Có dấu hiệu mã độc không?", "assessment"), ("Tệp có thể làm gì?", "possible_actions"), ("Nên kiểm tra gì tiếp?", "next_step")):
-            st.markdown(f"**{label}**")
-            st.text(report[field])
-        st.markdown("**Nhận định dựa vào đâu?**")
-        for item in result["evidence"]:
-            if item["id"] in report["evidence_ids"]:
-                st.text(f"{item['label']} — {item['detail']}")
-    else:
-        st.info(result["report_notice"])
+    report_area = st.container() if signature or result["indicators"] else st.expander("Xem giải thích")
+    with report_area:
+        st.subheader("Nhận định từ LLM")
+        if report := result["report"]:
+            st.caption(report["model"])
+            for label, field in (("Có dấu hiệu mã độc không?", "assessment"), ("Tệp có thể làm gì?", "possible_actions"), ("Nên kiểm tra gì tiếp?", "next_step")):
+                st.markdown(f"**{label}**")
+                st.text(report[field])
+            st.markdown("**Nhận định dựa vào đâu?**")
+            for item in result["evidence"]:
+                if item["id"] in report["evidence_ids"]:
+                    st.text(f"{item['label']} — {item['detail']}")
+        else:
+            st.info(result["report_notice"])
 
     with st.expander("Xem bằng chứng kỹ thuật"):
         st.caption("Mã SHA‑256")
@@ -101,30 +104,35 @@ def render_result(filename, result):
 
 
 def render_scan(visitor):
-    mode = st.radio("Chọn cách kiểm tra", ["Tệp của em", "Tệp mẫu", "Thử hash CISA"], horizontal=True, on_change=clear_result)
     with st.container(border=True):
-        if mode == "Tệp của em":
-            upload = st.file_uploader("Chọn tệp .exe", type=["exe"], max_upload_size=10, on_change=clear_result)
-            st.caption("Tối đa 10 MB. Tệp được phân tích tĩnh. LLM nhận bản tóm tắt bằng chứng.")
-            if st.button("Kiểm tra ngay", type="primary", disabled=upload is None):
-                run_scan(upload.getvalue(), upload.name, visitor)
-        elif mode == "Tệp mẫu":
-            sample = st.selectbox("Chọn tệp lành để thử", list(SAMPLES), on_change=clear_result)
-            if st.button("Kiểm tra ngay", type="primary"):
-                filename = SAMPLES[sample]
-                run_scan((HERE / "samples" / filename).read_bytes(), filename, visitor)
-        else:
-            st.write("Thử tra một mã SHA‑256 có sẵn trong cảnh báo CISA. Chế độ này minh họa nhận diện theo chữ ký.")
-            if st.button("Đối chiếu chữ ký mẫu", type="primary"):
-                try:
-                    prepare_store()
-                    entry = lookup_signature(DEMO_HASH)
+        upload = st.file_uploader("Chọn tệp .exe", type=["exe"], max_upload_size=10, on_change=clear_result)
+        st.caption("Tệp tối đa 10 MB. Web chỉ đọc cấu trúc tệp.")
+        scan_upload = st.button("Kiểm tra ngay", type="primary", disabled=upload is None)
+
+    results = st.container()
+    with st.expander("Tệp mẫu và chữ ký minh họa"):
+        sample = st.selectbox("Chọn tệp lành để thử", list(SAMPLES))
+        scan_sample = st.button("Kiểm tra tệp mẫu")
+        if st.button("Thử hash CISA"):
+            try:
+                prepare_store()
+                if entry := lookup_signature(DEMO_HASH):
                     st.success(f"Khớp chữ ký mã độc · {entry['family']} · {entry['type']}")
+                    st.caption("Kết quả tra cứu mã SHA‑256 đã công bố.")
                     st.link_button("Xem nguồn CISA", entry["source"])
-                except (OSError, sqlite3.Error):
-                    st.error("Không thể tra chữ ký trong SQLite.")
-    if saved := st.session_state.get("scan_result"):
-        render_result(*saved)
+                else:
+                    st.info(STATUS_LABELS["no_match"])
+            except (OSError, sqlite3.Error):
+                st.error("Không thể tra chữ ký trong SQLite.")
+
+    with results:
+        if scan_upload:
+            run_scan(upload.getvalue(), upload.name, visitor)
+        elif scan_sample:
+            filename = SAMPLES[sample]
+            run_scan((HERE / "samples" / filename).read_bytes(), filename, visitor)
+        if saved := st.session_state.get("scan_result"):
+            render_result(*saved)
 
 
 def render_history(visitor):
@@ -205,7 +213,7 @@ if "visitor" not in st.session_state:
 visitor = st.session_state["visitor"]
 view = st.radio("Điều hướng", ["Kiểm tra", "Lịch sử", "Khảo sát"], horizontal=True, label_visibility="collapsed")
 if view == "Kiểm tra":
-    st.write("Chọn tệp `.exe` để đối chiếu chữ ký và xem báo cáo từ bằng chứng phân tích tĩnh.")
+    st.write("Tải tệp `.exe` lên để kiểm tra dấu hiệu mã độc.")
     render_scan(visitor)
 elif view == "Lịch sử":
     render_history(visitor)

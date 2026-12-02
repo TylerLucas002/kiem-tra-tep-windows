@@ -13,8 +13,8 @@ Tải một tệp `.exe` tối đa 10 MB để đối chiếu chữ ký và tạ
 
 ## Demo và giới hạn
 
-- Chọn **Tệp mẫu → Đọc kích thước màn hình · DEMO-01** để chạy toàn bộ luồng bằng một tệp lành có chữ ký mô phỏng. Chọn **In một dòng chữ** để thử tệp lành chưa có chữ ký.
-- **Thử hash CISA** minh họa cách hiển thị họ Akira từ một SHA-256 đã công bố mà không cần tệp mã độc. [Nguồn chữ ký, bảng 3](https://www.cisa.gov/sites/default/files/2024-04/aa24-109a-stopransomware-akira-ransomware_2.pdf#page=7)
+- Mở **Tệp mẫu và chữ ký minh họa**, chọn **Đọc kích thước màn hình · DEMO-01** rồi bấm **Kiểm tra tệp mẫu** để chạy toàn bộ luồng bằng một tệp lành có chữ ký mô phỏng. Chọn **In một dòng chữ** để thử tệp lành chưa có chữ ký.
+- **Thử hash CISA** trong cùng mục minh họa cách hiển thị họ Akira từ một SHA-256 đã được công bố. [Nguồn chữ ký, bảng 3](https://www.cisa.gov/sites/default/files/2024-04/aa24-109a-stopransomware-akira-ransomware_2.pdf#page=7)
 - Có thể suy luận một số khả năng từ import và đường gọi đã đọc. Phân tích tĩnh trong luồng này không chứng minh một hành vi đã xảy ra và không phủ được mọi hàm hoặc biến thể.
 - **Khảo sát** trình bày cùng một kết quả theo hai cách, đổi ngẫu nhiên thứ tự A/B và ghi nhận câu trả lời cùng điểm rõ ràng 1–5. Các điểm tổng hợp chỉ xuất hiện sau khi có phản hồi.
 
