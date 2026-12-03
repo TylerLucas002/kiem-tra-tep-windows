@@ -38,6 +38,7 @@
       ["Open", "Mở danh sách"],
       ["Clear value", "Bỏ lựa chọn"],
       ["file upload", "Chọn tệp Windows"],
+      ["Add files", "Đổi tệp"],
     ]);
 
     function translateText(root, translate) {
@@ -61,8 +62,10 @@
       const dropzone = uploader.querySelector("[data-testid='stFileUploaderDropzone']");
       if (dropzone) {
         translateText(dropzone, text => labels.get(text));
-        const picker = dropzone.querySelector("input[type='file'][aria-label='file upload']");
-        if (picker) picker.setAttribute("aria-label", "Chọn tệp Windows");
+      }
+      for (const control of uploader.querySelectorAll("[aria-label]")) {
+        const translated = labels.get(control.getAttribute("aria-label"));
+        if (translated) control.setAttribute("aria-label", translated);
       }
       for (const alert of uploader.querySelectorAll("[role='alert']")) {
         translateText(alert, text => {
