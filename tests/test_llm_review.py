@@ -21,7 +21,6 @@ def proposed_review(verdict, supporting, malware_type="unknown", secondary="none
         "malware_type": malware_type,
         "supporting_evidence": supporting,
         "secondary_evidence": secondary,
-        "assessment": "Nhận định cần đọc cùng các bằng chứng đã thu thập.",
         "missing_information": "Chưa có quan sát về hành vi của chương trình khi chạy.",
     }
 
@@ -42,6 +41,8 @@ class TestReviewGrounding(unittest.TestCase):
         review = validate_review(proposal, context)
         self.assertEqual(review["verdict"], "suspicious")
         self.assertEqual(review["evidence_ids"], ["AV", "FLAG1", "GHIDRA"])
+        self.assertIn("Khi đọc cấu trúc tệp", review["assessment"])
+        self.assertNotIn("Ghidra", review["assessment"])
         for supporting, secondary in [("AV", "GHIDRA"), ("FLAG1", "missing_source")]:
             with self.subTest(supporting=supporting, secondary=secondary), self.assertRaises(ValueError):
                 validate_review(proposed_review("suspicious", supporting, secondary=secondary), context)

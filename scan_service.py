@@ -128,7 +128,7 @@ def request_provider(messages, schema, api_key, ollama_url):
         endpoint = f"{ollama_url.rstrip('/')}/api/chat"
         body = {
             "model": model, "messages": messages, "stream": False, "format": schema,
-            "options": {"num_predict": REVIEW_TOKENS if "assessment" in schema["properties"] else 140, "temperature": 0},
+            "options": {"num_predict": REVIEW_TOKENS, "temperature": 0},
         }
     request = Request(endpoint, data=json.dumps(body).encode("utf-8"), headers=headers)
     with urlopen(request, timeout=25 if api_key else 90) as response:
