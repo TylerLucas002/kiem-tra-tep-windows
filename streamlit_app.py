@@ -131,7 +131,7 @@ def render_details(filename, result):
         else:
             st.caption(f"Kích thước tệp · {result['size']:,} byte")
         st.caption("Dấu vân tay của tệp (SHA-256)")
-        st.code(result["sha256"], language=None)
+        st.code(result["sha256"], language=None, wrap_lines=True)
         if result["bits"]:
             st.write(f"Chương trình bắt đầu tại `{result['entry']}` (RVA).")
             st.caption(f"{result['section_count']} vùng trong tệp · {result['import_count']} chức năng được khai báo")
@@ -162,13 +162,13 @@ def render_details(filename, result):
             st.dataframe(result["imports"], hide_index=True, column_config={"Hàm được khai báo": "Chức năng được khai báo"})
         st.download_button(
             "Tải bản sao kết quả (.json)", json.dumps({"file": filename, **result}, ensure_ascii=False, indent=2),
-            file_name="ket-qua-kiem-tra.json", mime="application/json",
+            file_name="ket-qua-kiem-tra.json", mime="application/json", icon=":material/download:",
         )
 
 
 def render_result(filename, result):
     with st.container(border=True, key="result_card"):
-        st.subheader("Kết quả kiểm tra")
+        st.subheader("Kết quả kiểm tra", icon=":material/fact_check:", anchor=False)
         st.text(filename)
         if result["status"] == "unavailable":
             st.error(STATUS_LABELS["unavailable"])
@@ -262,21 +262,21 @@ def render_published_lookup():
 
 def render_scan(visitor):
     with st.container(border=True, key="upload_card"):
-        st.subheader("Chọn tệp từ máy tính")
-        st.caption("Chọn một tệp tối đa 10 MB. Web tự quét ngay sau khi tệp được tải lên.")
+        st.subheader("Chọn tệp để quét", anchor=False)
+        st.caption("Web tự quét ngay khi tệp được tải lên.")
         upload = st.file_uploader(
             "Chọn tệp để kiểm tra", max_upload_size=10,
             on_change=upload_changed, label_visibility="collapsed",
         )
 
     results = st.container()
-    with st.expander("Thử bằng tệp có sẵn"):
+    with st.expander("Thử bằng tệp có sẵn", icon=":material/science:"):
         st.write("Có thể thử ngay với tệp lành đã chuẩn bị sẵn.")
         eicar_scan = st.button("Thử bộ quét bằng EICAR", key="eicar_scan", width="stretch")
         st.caption("Web lấy mẫu EICAR chuẩn và quét ngay trên máy chủ.")
         st.divider()
         quick_scan = choose_sample(QUICK_SAMPLES, "quick", "Chọn kết quả muốn thử")
-    with st.expander("Thêm mẫu để thử"):
+    with st.expander("Thêm mẫu để thử", icon=":material/folder_open:"):
         more_scan = choose_sample(MORE_SAMPLES, "more", "Chọn tệp mẫu")
         st.divider()
         st.markdown("**Tìm trong danh sách mã độc đã biết**")
@@ -317,15 +317,15 @@ def open_recent_scan(scan_id):
 
 
 def render_scan_guide():
-    st.subheader("Web quét thế nào?")
-    st.markdown("**Quét tệp.** ClamAV đọc nội dung tệp để tìm dấu hiệu mã độc.")
-    st.markdown("**Xem thêm với tệp Windows.** Ghidra đọc cấu trúc chương trình để tìm điểm cần chú ý.")
-    st.markdown("**Giải thích kết quả.** AI nói rõ web tìm thấy gì và khi nào nên xem thêm.")
+    st.subheader("Web quét thế nào?", icon=":material/policy:", anchor=False)
+    st.markdown("**Quét virus**  \nClamAV tìm dấu hiệu mã độc trong tệp.")
+    st.markdown("**Đọc cấu trúc tệp Windows**  \nGhidra tìm thêm điểm cần chú ý trong chương trình.")
+    st.markdown("**Giải thích kết quả**  \nAI nói rõ web tìm thấy gì và khi nào nên xem thêm.")
     st.caption("Web chỉ đọc tệp trên máy chủ.")
 
 
 def render_recent_scans(visitor):
-    st.subheader("Tệp quét gần đây")
+    st.subheader("Tệp quét gần đây", icon=":material/history:", anchor=False)
     try:
         prepare_store()
         rows = list_scans(visitor)[:3]
@@ -336,6 +336,7 @@ def render_recent_scans(visitor):
         st.caption("Danh sách sẽ hiện sau lần quét đầu tiên.")
         return
 
+    st.caption("Chọn tên tệp để xem lại kết quả.")
     for row in rows:
         with st.container(gap=None):
             filename = " ".join(row["filename"].splitlines()).translate(FILENAME_ESCAPES)
@@ -347,7 +348,7 @@ def render_recent_scans(visitor):
 
 
 def render_history(visitor):
-    st.subheader("Lần kiểm tra trước")
+    st.subheader("Lần kiểm tra trước", icon=":material/history:", anchor=False)
     try:
         prepare_store()
         rows = list_scans(visitor)
@@ -370,7 +371,7 @@ def render_history(visitor):
 
     with st.expander("Mở lịch sử trên thiết bị khác"):
         st.caption("Sao chép mã riêng bên dưới để mở lại lịch sử. Có thể tải bản sao từng kết quả để lưu lâu hơn.")
-        st.code(visitor, language=None)
+        st.code(visitor, language=None, wrap_lines=True)
         with st.form("restore_history"):
             code = st.text_input("Dán mã lịch sử đã lưu", type="password")
             if st.form_submit_button("Mở lịch sử"):
@@ -393,10 +394,12 @@ if "visitor" not in st.session_state:
     st.session_state["visitor"] = secrets.token_hex(24)
 visitor = st.session_state["visitor"]
 with st.container(key="page_intro"):
-    st.title("Kiểm tra tệp Windows")
+    with st.container(key="app_brand", gap="small"):
+        st.title("Kiểm tra tệp Windows", icon=":material/verified_user:", anchor=False)
+        st.caption("Quét virus bằng ClamAV và đọc kết quả bằng tiếng Việt.")
     view = st.segmented_control(
         "Chọn trang", ["Kiểm tra tệp", "Lịch sử"],
-        default="Kiểm tra tệp", required=True, label_visibility="collapsed",
+        default="Kiểm tra tệp", required=True, label_visibility="collapsed", width="stretch",
     )
 if view == "Kiểm tra tệp":
     with st.container(key="scan_layout"):
