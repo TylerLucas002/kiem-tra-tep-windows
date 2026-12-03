@@ -6,15 +6,15 @@ API_BEHAVIORS = {
     "ReadFile": "đọc dữ liệu từ tệp hoặc thiết bị",
     "WriteFile": "ghi dữ liệu vào tệp hoặc thiết bị",
     "DeleteFileW": "xóa tệp",
-    "RegSetValueExW": "thay đổi một giá trị Registry",
-    "CreateProcessW": "khởi tạo một tiến trình khác",
+    "RegSetValueExW": "thay đổi một cài đặt của Windows",
+    "CreateProcessW": "mở một chương trình khác",
     "InternetOpenUrlW": "truy cập một địa chỉ mạng",
-    "WinHttpSendRequest": "gửi yêu cầu HTTP",
+    "WinHttpSendRequest": "gửi yêu cầu qua mạng",
     "WSAConnect": "mở kết nối mạng",
     "CryptEncrypt": "mã hóa dữ liệu",
     "BCryptEncrypt": "mã hóa dữ liệu",
-    "WriteProcessMemory": "ghi vùng nhớ của một tiến trình",
-    "CreateRemoteThread": "tạo luồng trong một tiến trình khác",
+    "WriteProcessMemory": "sửa dữ liệu trong bộ nhớ của một chương trình",
+    "CreateRemoteThread": "yêu cầu một chương trình khác chạy thêm lệnh",
 }
 CANONICAL_NAMES = {name.casefold(): name for name in API_BEHAVIORS}
 MONITORED_APIS = frozenset(CANONICAL_NAMES)

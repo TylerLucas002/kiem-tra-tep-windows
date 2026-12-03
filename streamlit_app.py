@@ -1,3 +1,4 @@
+from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
@@ -13,14 +14,20 @@ from signatures import FAMILY_DEMOS, MALWARE_FAMILIES
 from storage import list_scans, load_scan, lookup_signature, prepare_store, save_scan
 
 HERE = Path(__file__).resolve().parent
-SAMPLES = {
-    "In một dòng chữ": "hello.exe",
-    "Đọc kích thước màn hình · DEMO-01": "entry_import_demo.exe",
-    "Trojan mô phỏng · DEMO-02": "demo_trojan.exe",
-    "Tệp lành có dấu hiệu cần xem thêm": "demo_can_kiem_tra.exe",
-    **{f"{family} mô phỏng · {label}": filename for family, (filename, label) in FAMILY_DEMOS.items()},
+QUICK_SAMPLES = {
+    "Chưa thấy dấu hiệu": ("hello.exe", "Tệp chỉ in một dòng chữ."),
+    "Cần kiểm tra thêm": ("demo_can_kiem_tra.exe", "Tệp lành có một dấu hiệu để thử phần cảnh báo và giải thích của AI."),
+    "Nhận ra tệp đã biết": ("demo_trojan.exe", "Tệp chỉ in một dòng chữ và có sẵn tên trong danh sách thử."),
 }
-STATUS_LABELS = {"match": "Khớp chữ ký", "no_match": "Không có chữ ký khớp", "unavailable": "Không thể quét"}
+MORE_SAMPLES = {
+    "Chỉ đọc kích thước màn hình": ("entry_import_demo.exe", "Thử xem web đọc được chức năng này từ tệp."),
+    **{
+        f"Thử nhãn {family}": (filename, "Tệp lành chỉ in một dòng chữ.")
+        for family, (filename, _) in FAMILY_DEMOS.items()
+    },
+}
+STATUS_LABELS = {"match": "Có trong danh sách", "no_match": "Chưa có trong danh sách", "unavailable": "Chưa kiểm tra được"}
+LOCAL_TIME = timezone(timedelta(hours=7))
 
 
 def groq_key():
@@ -41,194 +48,265 @@ def run_scan(data, filename, visitor):
     with st.status("Đang kiểm tra tệp…", expanded=True) as status:
         st.write("Đang tìm tệp trùng trong danh sách đã biết.")
         result = check_upload(data, groq_key(), os.environ.get("PE_OLLAMA_URL", ""), progress=st.write)
-        status.update(label="Đã kiểm tra tệp" if result["status"] != "unavailable" else "Không thể quét", state="complete" if result["status"] != "unavailable" else "error", expanded=False)
+        if result["status"] == "unavailable":
+            status.update(label="Chưa kiểm tra được", state="error", expanded=False)
+        else:
+            status.update(label="Đã kiểm tra tệp", state="complete", expanded=False)
     st.session_state["scan_result"] = (filename, result)
     try:
         save_scan(visitor, filename, result)
     except (sqlite3.Error, OSError):
-        st.warning("Chưa lưu được lượt quét vào lịch sử. Vẫn có thể tải kết quả về.")
+        st.warning("Chưa lưu được lần kiểm tra này. Có thể tải bản sao trong mục Chi tiết kỹ thuật.")
 
 
-def render_result(filename, result):
-    st.subheader("Kết quả kiểm tra")
-    st.text(filename)
-    if result["status"] == "unavailable":
-        st.error(STATUS_LABELS["unavailable"])
-        st.write(result["error"])
-        return
+def plain_text(text):
+    # Simplify wording from the model and older saved reports without changing the evidence.
+    replacements = {
+        "Đã xem thấy vùng trong tệp": "Web thấy một phần của tệp",
+        "Có vùng trong tệp": "Một phần của tệp",
+        "cho phép ghi": "cho phép sửa nội dung",
+        "cho phép thực thi": "cho phép chạy nội dung như lệnh",
+        "Chưa quan sát vùng có quyền sửa và chạy có thực sự bị sửa rồi được dùng để chạy lệnh hay không.": (
+            "Chưa biết khi tệp chạy, phần này có thực sự bị sửa rồi chạy như lệnh hay không."
+        ),
+        "Chưa có dấu hiệu nào bật cảnh báo trong phần cấu trúc đã đọc.": "Web chưa thấy dấu hiệu đáng ngờ trong phần đã kiểm tra.",
+        "Tệp này không phải tệp thực thi Windows (PE) hợp lệ.": "Web không đọc được tệp này như một chương trình Windows. Hãy chọn tệp .exe khác.",
+        "Không truy vấn được kho chữ ký SQLite.": "Chưa mở được danh sách tệp đã biết. Hãy thử lại sau.",
+    }
+    for original, simple in replacements.items():
+        text = text.replace(original, simple)
+    return text
 
+
+def render_explanation(result, reasons, family):
     signature = result["signature"]
-    family = MALWARE_FAMILIES.get(signature["family"]) if signature else None
-    reasons = result.get("warning_reasons")
-    if reasons is None:
-        reasons = warning_reasons(result)
-    if signature and signature["simulated"]:
-        st.info(f"Đã nhận ra tệp thử · {signature['label']}")
-        if family:
-            st.write(f"Nhãn minh họa **{signature['family']} · {family.plain_type}**")
-        elif signature["type"]:
-            st.write(f"Nhãn minh họa **{signature['type']}**")
-        st.write("Đây là tệp lành dùng để thử chức năng nhận diện.")
-    elif signature:
-        st.error(f"Tệp trùng mẫu mã độc đã biết · {signature['family']}")
-        st.write("Dấu vân tay của tệp trùng với một mẫu trong danh sách công bố.")
-        st.write(f"**{family.plain_type}** ({signature['type']})" if family else signature["type"])
-        st.link_button("Xem nguồn công bố", signature["source"])
-    elif reasons:
-        st.warning("Có dấu hiệu cần kiểm tra thêm")
-        st.write("Web chưa tìm thấy tệp trùng trong danh sách đã biết. Chưa thể kết luận tệp có mã độc.")
-    else:
-        st.info("Chưa thấy dấu hiệu trong lần kiểm tra này")
-        st.write("Web chưa tìm thấy tệp trùng trong danh sách đã biết. Kết quả này chưa xác nhận tệp an toàn.")
-
-    if result["ghidra_notice"]:
-        st.caption("Lần này công cụ đọc chi tiết tệp chưa trả kết quả. Web hiển thị những gì đã đọc được.")
-
     report = result["report"]
     ai_review = report and "missing_information" in report
-    with st.expander("Xem giải thích", expanded=bool(reasons or ai_review)):
-        if ai_review:
-            st.markdown("**Nhận định do AI viết**")
-            st.text(report["assessment"])
-            st.markdown("**Dựa vào bằng chứng nào?**")
-            for item in result["evidence"]:
-                if item["id"] in report["evidence_ids"]:
-                    detail = PLAIN_INDICATORS.get(item["detail"], item["detail"])
-                    st.write(f"**{item['label']}** — {detail}")
-            st.markdown("**Còn thiếu gì để kết luận?**")
-            st.text(report["missing_information"])
-        elif reasons:
-            st.markdown("**Vì sao web cảnh báo?**")
-            for reason in reasons:
-                st.write(reason)
-        if report and not ai_review:
-            abilities = [
-                item["detail"] for item in result["evidence"]
-                if item["id"] in report["evidence_ids"] and item["detail"].startswith("Có thể ")
-            ]
-            if abilities:
-                st.markdown("**Thông tin bổ sung do AI chọn**")
-                st.markdown("\n".join(f"- {ability}" for ability in abilities))
-                st.caption("Các chức năng này được tìm thấy trong phần mã đã đọc.")
-        if report:
-            st.caption(f"Mô hình AI · {report['model']}")
-        else:
-            st.caption("AI chưa có thông tin bổ sung cho lần kiểm tra này.")
-        if signature and not signature["simulated"] and family:
-            st.write(f"Theo {family.publisher}, {family.description}")
-        if not signature or not signature["simulated"]:
-            st.markdown("**Nên làm gì tiếp?**")
-            st.write(recommended_action(result))
+    if reasons:
+        st.markdown("**Vì sao cần xem thêm?**")
+        st.markdown("\n".join(f"- {reason}" for reason in reasons))
+    elif not signature:
+        st.write("Web đã so dấu vân tay của tệp với danh sách đã biết và chưa tìm được tệp trùng.")
+    elif family and not signature["simulated"]:
+        st.write(f"Theo {family.publisher}, {family.description}")
 
-    with st.expander("Xem bằng chứng kỹ thuật"):
-        st.caption(f"{result['type']} · {result['bits']}-bit · {result['size']:,} byte")
-        st.caption("Mã SHA‑256")
+    if ai_review:
+        st.markdown("**AI giải thích**")
+        st.text(plain_text(report["assessment"]))
+        st.markdown("**Cần biết thêm gì?**")
+        st.text(plain_text(report["missing_information"]))
+    elif report:
+        abilities = [
+            item["detail"] for item in result["evidence"]
+            if item["id"] in report["evidence_ids"] and item["detail"].startswith("Có thể ")
+        ]
+        if abilities:
+            st.markdown("**Tệp có thể làm gì?**")
+            st.markdown("\n".join(f"- {ability}" for ability in abilities))
+            st.caption("AI chọn các chi tiết này từ phần tệp đã đọc.")
+    else:
+        st.caption("Chưa có phần giải thích của AI cho lần kiểm tra này.")
+
+    if not signature or not signature["simulated"]:
+        st.markdown("**Nên làm gì tiếp?**")
+        st.write(recommended_action(result))
+
+
+def render_details(filename, result):
+    with st.expander("Chi tiết kỹ thuật"):
+        st.caption(f"Tệp Windows · {result['bits']}-bit · {result['size']:,} byte")
+        st.caption("Dấu vân tay của tệp (SHA-256)")
         st.code(result["sha256"], language=None)
-        st.write(f"Điểm vào (RVA) `{result['entry']}` · {result['section_count']} vùng · {result['import_count']} mục import")
+        st.write(f"Chương trình bắt đầu tại `{result['entry']}` (RVA).")
+        st.caption(f"{result['section_count']} vùng trong tệp · {result['import_count']} chức năng được khai báo")
+        if signature := result["signature"]:
+            st.text(f"Mã trong danh sách — {signature['label']}")
         if ghidra := result["ghidra"]:
-            st.caption("Ghidra Headless · tool `analyze_uploaded_pe` qua MCP stdio")
+            st.caption("Ghidra được gọi qua MCP bằng `analyze_uploaded_pe`.")
             if ghidra.get("function"):
-                st.text(f"Hàm được xem: {ghidra['function']} ({ghidra['address']})")
+                st.text(f"Phần mã được xem — {ghidra['function']} ({ghidra['address']})")
             if ghidra.get("calls"):
-                st.text("Lời gọi trực tiếp: " + ", ".join(ghidra["calls"]))
+                st.text("Các hàm được gọi trực tiếp — " + ", ".join(ghidra["calls"]))
         elif result["ghidra_notice"]:
-            st.write("Ghidra qua MCP chưa trả dữ liệu cho lần kiểm tra này.")
-        if result["report"]:
-            st.caption("Mục bằng chứng dùng cho nhận định" if ai_review else "Mục bằng chứng AI đã chọn")
-            st.text(", ".join(result["report"]["evidence_ids"]))
+            st.caption("Ghidra chưa gửi lại dữ liệu qua MCP.")
+        if report := result["report"]:
+            st.caption(f"Mô hình AI · {report['model']}")
+            st.text("Mã bằng chứng — " + ", ".join(report["evidence_ids"]))
         elif result["report_notice"]:
-            st.write(result["report_notice"])
+            st.caption("AI chưa trả được phần giải thích.")
         for item in result["evidence"]:
             st.text(f"{item['label']} — {item['detail']}")
         if result["imports"]:
-            st.dataframe(result["imports"], hide_index=True)
+            st.dataframe(result["imports"], hide_index=True, column_config={"Hàm được khai báo": "Chức năng được khai báo"})
+        st.download_button(
+            "Tải bản sao kết quả (.json)", json.dumps({"file": filename, **result}, ensure_ascii=False, indent=2),
+            file_name="ket-qua-kiem-tra.json", mime="application/json",
+        )
 
-    st.download_button("Tải kết quả JSON", json.dumps({"file": filename, **result}, ensure_ascii=False, indent=2), file_name="ket-qua-kiem-tra.json", mime="application/json")
+
+def render_result(filename, result):
+    with st.container(border=True, key="result_card"):
+        st.subheader("Kết quả kiểm tra")
+        st.text(filename)
+        if result["status"] == "unavailable":
+            st.error(STATUS_LABELS["unavailable"])
+            st.write(plain_text(result["error"]))
+            return
+
+        signature = result["signature"]
+        family = MALWARE_FAMILIES.get(signature["family"]) if signature else None
+        reasons = warning_reasons(result)
+        if signature and signature["simulated"]:
+            st.info("Đã nhận ra tệp mẫu")
+            st.write("Đây là tệp lành dùng để thử kiểm tra.")
+            if family:
+                st.write(f"Loại minh họa **{family.plain_type} ({signature['family']})**")
+            elif signature["type"] == "Trojan":
+                st.write("Loại minh họa **Mã độc ngụy trang (Trojan)**")
+            elif signature["type"]:
+                st.write(f"Loại minh họa **{signature['type']}**")
+        elif signature:
+            st.error(f"Trùng tệp mã độc đã biết · {signature['family']}")
+            if family:
+                st.write(f"Loại **{family.plain_type}**")
+            st.link_button("Đọc cảnh báo gốc", signature["source"])
+        elif reasons:
+            st.warning("Cần kiểm tra thêm")
+            st.write("Web thấy một dấu hiệu bất thường. Cần thêm thông tin để biết tệp có gây hại hay không.")
+        else:
+            st.info("Chưa thấy dấu hiệu đáng ngờ")
+            st.write("Kết quả này áp dụng cho phần web đã đọc.")
+
+        if result["ghidra_notice"]:
+            st.caption("Web mới đọc được một phần thông tin của tệp.")
+
+        show_explanation = not signature or not signature["simulated"] or result["report"]
+        if show_explanation:
+            with st.expander("Xem lý do và bước tiếp theo", expanded=not signature), st.container(key="explanation_card"):
+                render_explanation(result, reasons, family)
+        render_details(filename, result)
+
+
+def choose_sample(samples, key, label):
+    selected_label = st.selectbox(label, list(samples), key=f"{key}_choice")
+    filename, hint = samples[selected_label]
+    st.caption(hint)
+    sample_data = (HERE / "samples" / filename).read_bytes()
+    scan, download = st.columns(2)
+    with scan:
+        selected = st.button("Kiểm tra mẫu này", key=f"{key}_scan", width="stretch")
+    with download:
+        st.download_button(
+            "Tải tệp mẫu", sample_data, file_name=filename, mime="application/octet-stream",
+            on_click="ignore", key=f"{key}_download", width="stretch",
+        )
+    return (sample_data, filename) if selected else None
+
+
+def render_published_lookup():
+    public_family = st.selectbox("Chọn tên mã độc", list(MALWARE_FAMILIES))
+    if not st.button("Xem thông tin mẫu đã biết"):
+        return
+    try:
+        prepare_store()
+        info = MALWARE_FAMILIES[public_family]
+        if entry := lookup_signature(info.hashes[0]):
+            st.success(f"Có trong danh sách đã công bố · {entry['family']}")
+            st.write(info.description)
+            st.caption("Đây là kết quả tìm một dấu vân tay đã biết trong danh sách.")
+            st.link_button("Đọc cảnh báo gốc", entry["source"])
+        else:
+            st.info(STATUS_LABELS["no_match"])
+    except (OSError, sqlite3.Error):
+        st.error("Chưa mở được danh sách. Hãy thử lại sau.")
 
 
 def render_scan(visitor):
-    with st.container(border=True):
-        upload = st.file_uploader("Chọn tệp .exe", type=["exe"], max_upload_size=10, on_change=clear_result)
-        st.caption("Tệp tối đa 10 MB. Web chỉ đọc tệp.")
-        scan_upload = st.button("Kiểm tra ngay", type="primary", disabled=upload is None)
+    with st.container(border=True, key="upload_card"):
+        st.subheader("Chọn tệp từ máy tính")
+        st.caption("Dùng tệp Windows có tên kết thúc bằng .exe.")
+        upload = st.file_uploader(
+            "Chọn tệp Windows để kiểm tra", type=["exe"], max_upload_size=10,
+            on_change=clear_result, label_visibility="collapsed",
+        )
+        scan_upload = st.button("Kiểm tra ngay", type="primary", disabled=upload is None, width="stretch")
 
     results = st.container()
-    with st.expander("Tệp mẫu và chữ ký minh họa"):
-        sample = st.selectbox("Chọn tệp lành để thử", list(SAMPLES))
-        filename = SAMPLES[sample]
-        sample_data = (HERE / "samples" / filename).read_bytes()
-        scan_sample = st.button("Kiểm tra tệp mẫu")
-        st.download_button("Tải tệp mẫu", sample_data, file_name=filename, mime="application/octet-stream", on_click="ignore")
-
-        public_family = st.selectbox("Chọn họ mã độc để tra SHA‑256 công bố", list(MALWARE_FAMILIES))
-        if st.button("Tra chữ ký"):
-            try:
-                prepare_store()
-                info = MALWARE_FAMILIES[public_family]
-                if entry := lookup_signature(info.hashes[0]):
-                    st.success(f"Khớp chữ ký mã độc · {entry['family']} · {entry['type']}")
-                    st.write(info.description)
-                    st.caption("Kết quả tra cứu một mã SHA‑256 đã công bố.")
-                    st.link_button(f"Xem nguồn {info.publisher}", entry["source"])
-                else:
-                    st.info(STATUS_LABELS["no_match"])
-            except (OSError, sqlite3.Error):
-                st.error("Không thể tra chữ ký trong SQLite.")
+    with st.expander("Thử bằng tệp có sẵn"):
+        st.write("Có thể thử ngay với tệp lành đã chuẩn bị sẵn.")
+        quick_scan = choose_sample(QUICK_SAMPLES, "quick", "Chọn kết quả muốn thử")
+    with st.expander("Thêm mẫu để thử"):
+        more_scan = choose_sample(MORE_SAMPLES, "more", "Chọn tệp mẫu")
+        st.divider()
+        st.markdown("**Tìm trong danh sách mã độc đã biết**")
+        render_published_lookup()
 
     with results:
-        if scan_upload:
+        if scan_upload and upload is not None:
             run_scan(upload.getvalue(), upload.name, visitor)
-        elif scan_sample:
-            run_scan(sample_data, filename, visitor)
+        elif sample := quick_scan or more_scan:
+            data, filename = sample
+            run_scan(data, filename, visitor)
         if saved := st.session_state.get("scan_result"):
             render_result(*saved)
 
 
+def history_label(row):
+    scanned_at = datetime.fromisoformat(row["scanned_at"]).astimezone(LOCAL_TIME)
+    date = scanned_at.strftime("%H:%M · %d/%m/%Y")
+    return f"{row['filename']} · {date}"
+
+
 def render_history(visitor):
+    st.subheader("Lần kiểm tra trước")
     try:
         prepare_store()
         rows = list_scans(visitor)
     except (sqlite3.Error, OSError):
-        st.error("Chưa đọc được lịch sử quét.")
+        st.error("Chưa mở được lịch sử. Hãy thử lại sau.")
         return
     if rows:
         options = {row["id"]: row for row in rows}
-        selected = st.selectbox("Chọn một lượt quét", list(options), format_func=lambda key: f"{options[key]['filename']} · {options[key]['scanned_at']} · {STATUS_LABELS[options[key]['status']]}")
+        selected = st.selectbox("Chọn kết quả muốn xem lại", list(options), format_func=lambda key: history_label(options[key]))
         try:
             if saved := load_scan(visitor, selected):
                 render_result(*saved)
         except (sqlite3.Error, OSError):
-            st.warning("Chưa mở được lượt quét này.")
+            st.warning("Chưa mở được kết quả này.")
     else:
-        st.info("Chưa có lượt quét trong lịch sử này.")
+        st.info("Chưa có kết quả nào. Khi kiểm tra xong một tệp, kết quả sẽ hiện ở đây.")
 
     with st.expander("Mở lịch sử trên thiết bị khác"):
-        st.caption("Mã riêng mở tối đa 30 lượt quét gần nhất. Streamlit có thể đặt lại ổ lưu trữ. Tải JSON nếu cần giữ kết quả.")
+        st.caption("Sao chép mã riêng bên dưới để mở lại lịch sử. Có thể tải bản sao từng kết quả để lưu lâu hơn.")
         st.code(visitor, language=None)
         with st.form("restore_history"):
-            code = st.text_input("Nhập mã lịch sử đã lưu", type="password")
+            code = st.text_input("Dán mã lịch sử đã lưu", type="password")
             if st.form_submit_button("Mở lịch sử"):
                 if not re.fullmatch(r"[0-9a-f]{48}", code.strip()):
-                    st.error("Mã lịch sử gồm 48 ký tự chữ thường và số.")
+                    st.error("Mã chưa đúng. Hãy sao chép toàn bộ mã đã lưu và thử lại.")
                 else:
                     try:
                         if list_scans(code.strip()):
                             clear_result()
                             st.session_state["visitor"] = code.strip()
                             st.rerun()
-                        st.warning("Không tìm thấy lượt quét cho mã này.")
+                        st.warning("Không tìm thấy kết quả nào với mã này.")
                     except (sqlite3.Error, OSError):
                         st.error("Chưa mở được lịch sử.")
 
 
 st.set_page_config(page_title="Kiểm tra tệp Windows", page_icon="🛡️", layout="centered")
+st.html(HERE / "upload_ui.html", unsafe_allow_javascript=True)
 st.title("Kiểm tra tệp Windows")
 if "visitor" not in st.session_state:
     st.session_state["visitor"] = secrets.token_hex(24)
 visitor = st.session_state["visitor"]
-view = st.radio("Điều hướng", ["Kiểm tra", "Lịch sử"], horizontal=True, label_visibility="collapsed")
-if view == "Kiểm tra":
-    st.write("Tải tệp `.exe` lên để kiểm tra dấu hiệu mã độc.")
+view = st.segmented_control(
+    "Chọn trang", ["Kiểm tra tệp", "Lịch sử"],
+    default="Kiểm tra tệp", required=True, label_visibility="collapsed",
+)
+if view == "Kiểm tra tệp":
+    st.write("Xem tệp có dấu hiệu mã độc cần chú ý. Web kiểm tra bằng cách đọc tệp.")
     render_scan(visitor)
 else:
     render_history(visitor)

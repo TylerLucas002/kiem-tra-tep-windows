@@ -158,8 +158,8 @@ def recommended_action(result):
     if signature and signature["simulated"]:
         return "Thử một tệp mẫu khác để xem kết quả khi danh sách chưa có tệp trùng."
     if signature:
-        return "Để riêng tệp và xem thông báo từ nguồn công bố trước khi xử lý."
-    return "Nếu chưa rõ nguồn gốc, hãy xác nhận người gửi hoặc nơi tải trước khi mở tệp."
+        return "Để riêng tệp và đọc cảnh báo gốc trước khi xử lý."
+    return "Nếu chưa biết tệp đến từ đâu, hãy hỏi người gửi hoặc kiểm tra lại nơi tải trước khi mở."
 
 
 def grounded_assessment(result, evidence_ids):
@@ -269,11 +269,11 @@ def request_provider(messages, schema, api_key, ollama_url):
 
 def check_upload(data, api_key="", ollama_url="", db_path=DB_PATH, progress=None):
     if len(data) > MAX_FILE_SIZE:
-        return {"status": "unavailable", "error": "Chọn tệp nhỏ hơn hoặc bằng 10 MB."}
+        return {"status": "unavailable", "error": "Tệp vượt quá 10 MB. Hãy chọn tệp nhỏ hơn."}
     try:
         result = inspect_file(data)
     except (OSError, subprocess.SubprocessError, ValueError):
-        return {"status": "unavailable", "error": "Không đọc được cấu trúc tệp Windows."}
+        return {"status": "unavailable", "error": "Web chưa đọc được tệp này. Hãy chọn lại tệp .exe và thử lại."}
     if "error" in result:
         return {"status": "unavailable", **result}
     try:
@@ -281,15 +281,15 @@ def check_upload(data, api_key="", ollama_url="", db_path=DB_PATH, progress=None
         signature = lookup_signature(result["sha256"], db_path)
     except (sqlite3.Error, OSError):
         logger.exception("Signature lookup failed")
-        return {"status": "unavailable", "error": "Không truy vấn được kho chữ ký SQLite.", **result}
+        return {"status": "unavailable", "error": "Chưa mở được danh sách tệp đã biết. Hãy thử lại sau.", **result}
 
     if progress:
-        progress("Đang đọc chi tiết chương trình bằng Ghidra qua MCP…")
+        progress("Đang đọc thông tin bên trong tệp…")
     ghidra, ghidra_notice = read_ghidra(data)
     result.update(status="match" if signature else "no_match", signature=signature, ghidra=ghidra, ghidra_notice=ghidra_notice)
     result["warning_reasons"] = warning_reasons(result)
     result["evidence"] = observations(result, ghidra, signature)
     if progress:
-        progress("Đang viết nhận định từ bằng chứng…" if signature is None else "Đang dùng AI để chọn chi tiết giải thích…")
+        progress("AI đang chuẩn bị phần giải thích…")
     result["report"], result["report_notice"] = generate_report(result, api_key, ollama_url)
     return result

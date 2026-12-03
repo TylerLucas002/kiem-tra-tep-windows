@@ -16,17 +16,17 @@ def display_name(data):
 
 def inspect_exe(data):
     if len(data) > MAX_FILE_SIZE:
-        raise ValueError("Chọn tệp nhỏ hơn hoặc bằng 10 MB.")
+        raise ValueError("Tệp vượt quá 10 MB. Hãy chọn tệp nhỏ hơn.")
     digest = hashlib.sha256(data).hexdigest()
 
     try:
         executable = pefile.PE(data=data, fast_load=True)
     except pefile.PEFormatError as exc:
-        raise ValueError("Tệp này không phải tệp thực thi Windows (PE) hợp lệ.") from exc
+        raise ValueError("Web không đọc được tệp này như một chương trình Windows. Hãy chọn tệp .exe khác.") from exc
 
     flags = executable.FILE_HEADER.Characteristics
     if not (flags & 0x0002) or flags & 0x2000:
-        raise ValueError("Hãy chọn chương trình Windows .exe.")
+        raise ValueError("Hãy chọn tệp chương trình Windows có đuôi .exe.")
 
     executable.parse_data_directories(directories=[pefile.DIRECTORY_ENTRY["IMAGE_DIRECTORY_ENTRY_IMPORT"]])
     import_table = getattr(executable, "DIRECTORY_ENTRY_IMPORT", ())

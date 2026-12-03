@@ -1,0 +1,92 @@
+<style>
+  [data-testid="stMainBlockContainer"] {
+    max-width: 49rem;
+    padding-top: clamp(3.5rem, 8vw, 5rem);
+  }
+  .st-key-upload_card, .st-key-result_card {
+    background: #fff;
+  }
+  .st-key-upload_card [data-testid="stFileUploaderDropzone"] {
+    background: #f1f8f4;
+    border: 1px dashed #83a99a;
+  }
+  .st-key-upload_card [data-testid="stFileUploaderDropzone"] button {
+    background: #fff;
+    border-color: #83a99a;
+    min-height: 2.75rem;
+  }
+  .st-key-upload_card [data-testid="stButton"] button {
+    min-height: 2.75rem;
+  }
+  .st-key-explanation_card [data-testid="stText"] :is(div, p) {
+    font-family: inherit;
+  }
+</style>
+<script>
+  // Streamlit's native uploader has no option to translate its built-in labels.
+  (() => {
+    document.documentElement.lang = "vi";
+    if (document.documentElement.dataset.uploadLabelsVi) return;
+    document.documentElement.dataset.uploadLabelsVi = "true";
+
+    const labels = new Map([
+      ["Upload", "Chọn tệp"],
+      ["Drag and drop a file here", "Thả tệp vào đây"],
+      ["per file", "mỗi tệp"],
+      ["10MB per file", "Tối đa 10 MB"],
+      ["10 MB per file", "Tối đa 10 MB"],
+      ["Open", "Mở danh sách"],
+      ["Clear value", "Bỏ lựa chọn"],
+      ["file upload", "Chọn tệp Windows"],
+    ]);
+
+    function translateText(root, translate) {
+      const textNodes = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+      while (textNodes.nextNode()) {
+        const node = textNodes.currentNode;
+        const translation = translate(node.nodeValue);
+        if (translation) node.nodeValue = translation;
+      }
+    }
+
+    function translateControls() {
+      for (const control of document.querySelectorAll("[data-testid='stSelectbox'] [aria-label]")) {
+        const translated = labels.get(control.getAttribute("aria-label"));
+        if (translated) control.setAttribute("aria-label", translated);
+      }
+
+      const uploader = document.querySelector(".st-key-upload_card [data-testid='stFileUploader']");
+      if (!uploader) return;
+
+      const dropzone = uploader.querySelector("[data-testid='stFileUploaderDropzone']");
+      if (dropzone) {
+        translateText(dropzone, text => labels.get(text));
+        const picker = dropzone.querySelector("input[type='file'][aria-label='file upload']");
+        if (picker) picker.setAttribute("aria-label", "Chọn tệp Windows");
+      }
+      for (const alert of uploader.querySelectorAll("[role='alert']")) {
+        translateText(alert, text => {
+          if (text.endsWith("files are not allowed.")) return "Hãy chọn tệp có tên kết thúc bằng .exe.";
+          if (text.startsWith("File must be ") || text.startsWith("File exceeds ")) return "Tệp vượt quá 10 MB. Hãy chọn tệp nhỏ hơn.";
+          if (text === "Error: ") return "Lỗi · ";
+        });
+        if (alert.getAttribute("aria-label") === "Error") {
+          alert.setAttribute("aria-label", "Lỗi chọn tệp");
+        }
+      }
+
+      for (const button of uploader.querySelectorAll("button[aria-label^='Remove ']")) {
+        const filename = button.getAttribute("aria-label").slice("Remove ".length);
+        button.setAttribute("aria-label", "Bỏ tệp " + filename);
+      }
+    }
+
+    new MutationObserver(translateControls).observe(document.body, {
+      subtree: true,
+      childList: true,
+      characterData: true,
+      attributeFilter: ["aria-label"],
+    });
+    translateControls();
+  })();
+</script>
