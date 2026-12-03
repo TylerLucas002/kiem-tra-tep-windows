@@ -1,12 +1,12 @@
 # Kiểm tra tệp virus
 
-Chọn một tệp tối đa 10 MB. Web tự quét bằng ClamAV ngay sau khi tệp được tải lên và dùng LLM để giải thích kết quả. Tệp chỉ được đọc trên máy chủ, không được chạy.
+Chọn một tệp tối đa 10 MB. Web tự quét bằng ClamAV ngay sau khi tệp được tải lên. LLM đọc bằng chứng để nhận định tệp có dấu hiệu mã độc, nghi thuộc loại nào nếu đủ căn cứ và vì sao. Tệp chỉ được đọc trên máy chủ.
 
 ## Luồng phân tích
 
 1. Streamlit chạy `clamscan` với cơ sở dữ liệu do `freshclam` tải từ ClamAV. Web đọc trạng thái quét và tên nhận diện. Tệp khóa hoặc vượt giới hạn bên trong có thể cho kết quả một phần. [Tài liệu ClamAV](https://docs.clamav.net/manual/Usage/Scanning.html)
 2. SQLite đối chiếu SHA-256 với danh sách tệp đã biết. Với chương trình Windows chưa bị ClamAV chặn phân tích thêm, web gọi `analyze_uploaded_pe` qua MCP stdio. Ghidra Headless lấy điểm vào, chức năng được khai báo và lời gọi trực tiếp trong hàm được chọn. Mỗi lượt dùng thư mục tạm và có giới hạn thời gian.
-3. LLM giải thích kết quả ClamAV và nêu giới hạn của lượt quét. Nếu có dấu hiệu từ cấu trúc tệp, báo cáo cũng giải thích dấu hiệu đó. LLM nhận bản tóm tắt gồm kết quả có cấu trúc, không nhận tệp, tên tệp, dấu vân tay, chuỗi tùy ý hay mã dịch ngược. Web vẫn hiển thị kết quả gốc khi LLM không phản hồi.
+3. LLM nhận kết quả ClamAV, đối chiếu SHA-256 và các bằng chứng cấu trúc hoặc lời gọi từ Ghidra nếu có. LLM chọn mức nhận định, nêu loại nghi ngờ, dẫn mã bằng chứng và giải thích giới hạn. Loại cụ thể cần căn cứ từ chữ ký công khai hoặc nhãn rõ ràng của bộ quét. Một quyền trong cấu trúc hay một lời gọi đơn lẻ chỉ hỗ trợ đánh giá dấu hiệu. Web gửi thông tin có cấu trúc cho LLM và giữ tệp, tên tệp, dấu vân tay, chuỗi tùy ý và mã dịch ngược trong phạm vi xử lý nội bộ. Kết quả bộ quét vẫn hiển thị khi chưa có nhận định AI.
 4. SQLite lưu kết quả, thời gian và báo cáo để mở lại bằng mã lịch sử riêng. Lịch sử mặc định giữ 30 lượt gần nhất cho mỗi mã. Streamlit Community Cloud có thể đặt lại ổ lưu trữ. Nút tải JSON giữ một bản sao của kết quả. [Lưu trữ trên Streamlit Community Cloud](https://docs.streamlit.io/develop/concepts/connections/connecting-to-data)
 
 Đây là MCP server sử dụng SDK MCP và Ghidra Headless. MCP chạy bằng stdio trên cùng máy chủ với Streamlit. Tool chỉ đọc tệp được chỉ định cho lượt quét và không mở cổng riêng ra Internet. [Tài liệu MCP](https://modelcontextprotocol.io/docs/develop/build-server) · [Tài liệu Ghidra Headless](https://github.com/NationalSecurityAgency/ghidra/blob/master/Ghidra/RuntimeScripts/support/analyzeHeadlessREADME.md)
@@ -20,7 +20,7 @@ Chọn một tệp tối đa 10 MB. Web tự quét bằng ClamAV ngay sau khi t�
 - Mở **Thêm mẫu để thử** để thử mẫu đọc kích thước màn hình hoặc chọn mẫu minh họa cho Akira, LummaC2 hoặc AsyncRAT. Ba tệp mô phỏng theo họ được tạo từ `samples/demo_family.c`, mỗi tệp chỉ in một dòng nhãn và có SHA-256 riêng trong kho mô phỏng.
 - **Xem thông tin mẫu đã biết** tra một SHA-256 đã công bố của họ được chọn. Kho hiện có 21 chữ ký công khai cho 3 họ mã độc. [Akira, 10 mã Windows từ CISA](https://www.cisa.gov/sites/default/files/2024-04/aa24-109a-stopransomware-akira-ransomware_2.pdf#page=7) · [LummaC2, 4 mã từ bảng 6 của FBI và CISA](https://www.fbi.gov/file-repository/cyber-alerts/threat-actors-deploy-lummac2-malware-to-exfiltrate-sensitive-data-from-organizations-052125.pdf#page=9) · [AsyncRAT, 7 mã từ mục AsyncRAT của Unit 42](https://unit42.paloaltonetworks.com/dll-hijacking-techniques/)
 - Có thể suy luận một số khả năng từ import và đường gọi đã đọc. Phân tích tĩnh trong luồng này không chứng minh một hành vi đã xảy ra và không phủ được mọi hàm hoặc biến thể.
-- Với tệp chưa khớp chữ ký, **Xem lý do và bước tiếp theo** hiển thị nhận định LLM viết, dữ kiện đối chiếu và thông tin còn thiếu để kết luận. Cảnh báo dựa trên quy tắc kiểm tra của web và vẫn có lý do khi LLM chưa trả kết quả. Dữ liệu Ghidra qua MCP và nút tải bản sao nằm trong **Chi tiết kỹ thuật**.
+- **Xem lý do và bước tiếp theo** hiển thị nhận định AI, lý do, nguồn được dẫn và thông tin còn thiếu. Tệp có dấu hiệu bất thường có thể nhận cảnh báo mà loại mã độc vẫn là **Chưa xác định**. Dữ liệu Ghidra qua MCP và nút tải bản sao nằm trong **Chi tiết kỹ thuật**.
 
 Hai tham chiếu cho giao diện gồm [giải thích chỉ dấu và trạng thái phân tích của VirusTotal](https://docs.virustotal.com/reference/analyses-object) và [quy trình Microsoft Defender gửi metadata khi cần thêm ngữ cảnh](https://learn.microsoft.com/en-us/defender-endpoint/cloud-protection-microsoft-antivirus-sample-submission). Giao diện tách trạng thái đối chiếu khỏi nhận định LLM và nêu giới hạn của kết quả chưa khớp.
 

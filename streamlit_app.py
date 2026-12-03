@@ -11,6 +11,7 @@ import streamlit as st
 
 from antivirus import fetch_eicar
 from behaviors import PLAIN_INDICATORS, warning_reasons
+from llm_review import MALWARE_TYPE_LABELS, VERDICT_LABELS
 from scan_service import check_upload, recommended_action
 from signatures import FAMILY_DEMOS, MALWARE_FAMILIES
 from storage import list_scans, load_scan, lookup_signature, prepare_store, save_scan
@@ -93,7 +94,8 @@ def render_explanation(result, reasons, family):
     signature = result["signature"]
     report = result["report"]
     ai_review = report and "missing_information" in report
-    if reasons:
+    verdict = report.get("verdict") if report else None
+    if reasons and not verdict:
         st.markdown("**Vì sao cần xem thêm?**")
         st.markdown("\n".join(f"- {reason}" for reason in reasons))
     elif not signature and not result.get("antivirus"):
@@ -101,7 +103,22 @@ def render_explanation(result, reasons, family):
     elif family and not signature["simulated"]:
         st.write(f"Theo {family.publisher}, {family.description}")
 
-    if ai_review:
+    if verdict:
+        st.markdown("**Nhận định của AI**")
+        if verdict in {"suspicious", "malware_likely"}:
+            st.warning(VERDICT_LABELS[verdict])
+        else:
+            st.info(VERDICT_LABELS[verdict])
+        if verdict in {"suspicious", "malware_likely", "inconclusive"}:
+            st.markdown("**Loại mã độc nghi ngờ**")
+            st.text(MALWARE_TYPE_LABELS[report["malware_type"]])
+        st.markdown("**Vì sao AI nhận định như vậy?**")
+        st.text(plain_text(report["assessment"]))
+        cited = [item["label"] for item in result["evidence"] if item["id"] in report["evidence_ids"]]
+        st.caption("Bằng chứng AI dẫn — " + " · ".join(cited))
+        st.markdown("**Cần biết thêm gì?**")
+        st.text(plain_text(report["missing_information"]))
+    elif ai_review:
         st.markdown("**AI giải thích**")
         st.text(plain_text(report["assessment"]))
         if static_assessment := report.get("static_assessment"):
@@ -118,7 +135,7 @@ def render_explanation(result, reasons, family):
             st.markdown("\n".join(f"- {ability}" for ability in abilities))
             st.caption("AI chọn các chi tiết này từ phần tệp đã đọc.")
     else:
-        st.caption("Chưa có phần giải thích của AI cho lần kiểm tra này.")
+        st.caption("Chưa có nhận định từ AI cho lần kiểm tra này.")
 
     if result.get("antivirus") or not signature or not signature["simulated"]:
         st.markdown("**Nên làm gì tiếp?**")
@@ -321,7 +338,7 @@ def render_scan_guide():
     st.subheader("Web quét thế nào?", icon=":material/policy:", anchor=False)
     st.markdown("**Quét virus**  \nClamAV tìm dấu hiệu mã độc trong tệp.")
     st.markdown("**Đọc cấu trúc tệp Windows**  \nGhidra tìm thêm điểm cần chú ý trong chương trình.")
-    st.markdown("**Giải thích kết quả**  \nAI nói rõ web tìm thấy gì và khi nào nên xem thêm.")
+    st.markdown("**Nhận định của AI**  \nAI dựa vào kết quả quét và dữ liệu đã đọc để nêu dấu hiệu và loại nghi ngờ nếu có căn cứ.")
     st.caption("Web chỉ đọc tệp trên máy chủ.")
 
 
