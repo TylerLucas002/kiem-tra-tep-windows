@@ -129,8 +129,9 @@ def make_review_request(context):
         context.type_field: {"type": "string", "enum": [*sorted(context.type_sources), "unknown"]},
         "supporting_evidence": {"type": "string", "enum": sorted(context.finding_sources)},
         "secondary_evidence": {"type": "string", "enum": context.secondary_sources},
-        "missing_information": {"type": "string"},
     }
+    if not context.trojan_demo:
+        properties["missing_information"] = {"type": "string"}
     schema = {"type": "object", "properties": properties, "required": list(properties), "additionalProperties": False}
     data = {
         "verdict_options": {verdict: VERDICT_LABELS[verdict] for verdict in context.verdicts},
@@ -142,11 +143,13 @@ def make_review_request(context):
         "review_limit": context.limit,
     }
     type_instruction = "Chọn malware_type theo type_evidence nếu có căn cứ, nếu thiếu chọn unknown. "
+    limit_instruction = "missing_information viết lại review_limit bằng một câu. "
     if context.trojan_demo:
         type_instruction = (
             "Đây là bài thử phân loại nhãn mô phỏng. simulated_type ghi loại được gắn trong type_evidence, "
             "chọn unknown chỉ khi danh sách type_evidence trống. verdict vẫn là test_sample cho tệp lành. "
         )
+        limit_instruction = ""
     messages = [
         {"role": "system", "content": (
             "Bạn nhận định tệp dựa trên bằng chứng bên dưới. Viết tiếng Việt đơn giản và trả JSON. "
@@ -154,7 +157,7 @@ def make_review_request(context):
             f"{type_instruction}"
             "supporting_evidence chọn mã chính giải thích quyết định. secondary_evidence xác nhận dữ liệu Ghidra nếu có. "
             "Không đoán họ mã độc, cam đoan tệp an toàn hay xem lời gọi là hành vi đã xảy ra. "
-            "missing_information viết lại review_limit bằng một câu. Không yêu cầu chạy tệp."
+            f"{limit_instruction}Không yêu cầu chạy tệp."
         )},
         {"role": "user", "content": json.dumps(data, ensure_ascii=False)},
     ]
@@ -189,7 +192,7 @@ def validate_review(report, context):
         "verdict": verdict,
         "malware_type": "unknown" if context.trojan_demo else category,
         "assessment": " ".join(context.facts[code] for code in dict.fromkeys(("AV", supporting))),
-        "missing_information": read_model_text(report, "missing_information"),
+        "missing_information": context.limit if context.trojan_demo else read_model_text(report, "missing_information"),
         "evidence_ids": list(dict.fromkeys(cited)),
     }
     if context.trojan_demo:

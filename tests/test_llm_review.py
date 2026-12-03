@@ -80,13 +80,17 @@ class TestReviewGrounding(unittest.TestCase):
         demo = {"simulated": True, "label": TROJAN_DEMO_LABEL, "type": "Trojan", "description": "Trojan mô phỏng."}
         review = proposed_review("test_sample", "SHA", "trojan")
         review["simulated_type"] = review.pop("malware_type")
+        review.pop("missing_information")
         context = review_context(signature=demo)
-        self.assertNotIn("malware_type", make_review_request(context)[1]["properties"])
+        properties = make_review_request(context)[1]["properties"]
+        self.assertNotIn("malware_type", properties)
+        self.assertNotIn("missing_information", properties)
         result = validate_review(review, context)
         self.assertEqual(result["evidence_ids"], ["AV", "SHA"])
         self.assertEqual(result["verdict"], "test_sample")
         self.assertEqual(result["simulated_type"], "trojan")
         self.assertEqual(result["malware_type"], "unknown")
+        self.assertIn("kho mô phỏng", result["missing_information"])
         self.assertIn(TROJAN_DEMO_LABEL, result["assessment"])
         self.assertIn("kho mô phỏng", result["assessment"])
         for guarded in (
