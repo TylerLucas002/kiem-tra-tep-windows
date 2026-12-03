@@ -1,3 +1,4 @@
+from dataclasses import dataclass
 import json
 import re
 
@@ -23,6 +24,15 @@ MALWARE_TYPE_LABELS = {
 }
 
 
+@dataclass(frozen=True)
+class ReviewContext:
+    facts: dict[str, str]
+    verdicts: list[str]
+    finding_sources: set[str]
+    type_sources: dict[str, str]
+    limit: str
+
+
 def evidence_context(result):
     antivirus = result["antivirus"]
     av_status = antivirus["status"]
@@ -35,6 +45,9 @@ def evidence_context(result):
         facts["AV"] += f" Tên nhận diện ClamAV là {antivirus['signature']}."
     if signature and signature["simulated"]:
         facts["SHA"] = "Khớp dấu vân tay của một tệp lành dùng để minh họa."
+    elif signature is None:
+        # An unmatched hash describes the scope of the lookup and adds no evidence about harm.
+        facts.pop("SHA", None)
 
     # An explicit class label can support a type. Generic alerts and individual API calls cannot.
     type_sources = {}
@@ -51,55 +64,64 @@ def evidence_context(result):
     if av_status == "test" or (signature and signature["simulated"] and av_status == "clear" and not flags):
         verdicts = ["test_sample"]
         finding_sources = {"AV"} if av_status == "test" else {"SHA"}
+        limit = "Ca này chỉ thử mẫu lành chuẩn bị sẵn. Chưa đo khả năng phát hiện mã độc thật."
     elif signature and not signature["simulated"]:
         verdicts = ["malware_likely", "suspicious"]
         finding_sources = {"SHA"}
+        limit = "Chưa quan sát chương trình thực sự làm gì khi chạy."
     elif av_status == "detected":
         verdicts = ["malware_likely", "suspicious"]
         finding_sources = {"AV"}
+        limit = "Chưa quan sát chương trình thực sự làm gì khi chạy."
     elif flags:
         verdicts = ["suspicious", "inconclusive"]
         finding_sources = flags
+        limit = "Chưa biết tệp có thực sự dùng dấu hiệu này khi chạy, nên chưa đủ căn cứ để xác định loại mã độc."
     elif av_status == "clear":
         verdicts = ["no_signs", "inconclusive"]
         finding_sources = {"AV"}
+        limit = "Chưa biết nguồn tệp hoặc hành vi thực tế khi chạy. Kết quả chỉ áp dụng cho lượt quét này."
     else:
         verdicts = ["inconclusive"]
         finding_sources = {"AV"}
+        limit = "Cần có kết quả quét đầy đủ để đánh giá thêm."
 
     # Keep the context compact and describe what Ghidra observed without arbitrary strings from the file.
     for item in result["evidence"]:
         if item["id"] not in {"AV", "GHIDRA", "PE", "SHA"} | flags:
             facts[item["id"]] += " Nguồn quan sát — " + item["label"].split(" · ", 1)[-1] + "."
-    return facts, verdicts, finding_sources, type_sources
+    return ReviewContext(facts, verdicts, finding_sources, type_sources, limit)
 
 
 def make_review_request(context):
-    facts, verdicts, finding_sources, type_sources = context
     properties = {
-        "verdict": {"type": "string", "enum": verdicts},
-        "malware_type": {"type": "string", "enum": [*sorted(type_sources), "unknown"]},
-        "evidence_ids": {"type": "array", "items": {"type": "string", "enum": list(facts)}},
+        "verdict": {"type": "string", "enum": context.verdicts},
+        "malware_type": {"type": "string", "enum": [*sorted(context.type_sources), "unknown"]},
+        "evidence_ids": {"type": "array", "items": {"type": "string", "enum": list(context.facts)}},
         "assessment": {"type": "string"},
         "missing_information": {"type": "string"},
     }
     schema = {"type": "object", "properties": properties, "required": list(properties), "additionalProperties": False}
     data = {
-        "verdict_options": {verdict: VERDICT_LABELS[verdict] for verdict in verdicts},
-        "required_evidence": sorted(finding_sources),
-        "type_evidence": {category: {"label": MALWARE_TYPE_LABELS[category], "id": code} for category, code in type_sources.items()},
-        "facts": facts,
+        "verdict_options": {verdict: VERDICT_LABELS[verdict] for verdict in context.verdicts},
+        "required_evidence": sorted(context.finding_sources),
+        "type_evidence": {
+            category: {"label": MALWARE_TYPE_LABELS[category], "id": code}
+            for category, code in context.type_sources.items()
+        },
+        "facts": context.facts,
+        "review_limit": context.limit,
     }
     messages = [
         {"role": "system", "content": (
             "Bạn nhận định tệp dựa trên bằng chứng bên dưới. Viết tiếng Việt đơn giản và trả JSON. "
             "Chọn verdict phù hợp nhất. Khi có FLAG là dấu hiệu bất thường nhưng chưa xác nhận mã độc, ưu tiên suspicious. "
             "Chọn malware_type chỉ khi có bằng chứng ghi trong type_evidence, nếu thiếu chọn unknown. "
-            "evidence_ids gồm AV, một mã trong required_evidence và GHIDRA nếu có. Có thể thêm một lời gọi liên quan. "
-            "assessment giải thích bằng 1 hoặc 2 câu, nói cụ thể ClamAV thấy gì và dấu hiệu bổ sung nếu có. "
-            "Khi loại là unknown, dùng cụm chưa xác định loại và không đoán tên loại hay họ mã độc. "
-            "Một chức năng được khai báo hay gọi trong mã chưa chứng minh hành vi đã xảy ra. "
-            "missing_information viết một câu về điều còn thiếu. Không cam đoan an toàn hay yêu cầu chạy tệp."
+            "evidence_ids gồm AV, một mã trong required_evidence và GHIDRA nếu có. "
+            "assessment viết 1 hoặc 2 câu ngắn về kết quả ClamAV và dấu hiệu quan trọng trong FLAG nếu có. "
+            "Với mẫu thử, nói rõ đó là mẫu lành dùng để minh họa. Bỏ qua hàm thông thường khi nêu lý do. "
+            "Không đoán họ mã độc, cam đoan tệp an toàn hay xem lời gọi là hành vi đã xảy ra. "
+            "missing_information viết lại review_limit bằng một câu. Không yêu cầu chạy tệp."
         )},
         {"role": "user", "content": json.dumps(data, ensure_ascii=False)},
     ]
@@ -117,17 +139,16 @@ def read_model_text(report, field):
 
 
 def validate_review(report, context):
-    facts, verdicts, finding_sources, type_sources = context
     verdict = report["verdict"]
     malware_type = report["malware_type"]
     cited = report["evidence_ids"]
-    if verdict not in verdicts:
+    if verdict not in context.verdicts:
         raise ValueError("Assessment is inconsistent with the available evidence")
-    if not isinstance(cited, list) or not cited or any(not isinstance(code, str) or code not in facts for code in cited):
+    if not isinstance(cited, list) or not cited or any(not isinstance(code, str) or code not in context.facts for code in cited):
         raise ValueError("Assessment cited evidence that was not collected")
-    if not finding_sources.intersection(cited) or "AV" not in cited:
+    if not context.finding_sources.intersection(cited) or "AV" not in cited:
         raise ValueError("Assessment is missing a supporting source")
-    if malware_type != "unknown" and type_sources.get(malware_type) not in cited:
+    if malware_type != "unknown" and context.type_sources.get(malware_type) not in cited:
         raise ValueError("Malware category lacks a supporting signature")
     return {
         "verdict": verdict,

@@ -114,8 +114,9 @@ def render_explanation(result, reasons, family):
             st.text(MALWARE_TYPE_LABELS[report["malware_type"]])
         st.markdown("**Vì sao AI nhận định như vậy?**")
         st.text(plain_text(report["assessment"]))
-        cited = [item["label"] for item in result["evidence"] if item["id"] in report["evidence_ids"]]
-        st.caption("Bằng chứng AI dẫn — " + " · ".join(cited))
+        sources = {"AV": "ClamAV", "SHA": "Chữ ký tệp đã biết", "GHIDRA": "Ghidra qua MCP", "PE": "Cấu trúc tệp Windows"}
+        cited = [sources.get(code, "Dấu hiệu cấu trúc tệp" if code.startswith("FLAG") else code) for code in report["evidence_ids"]]
+        st.caption("Bằng chứng AI dẫn — " + " · ".join(dict.fromkeys(cited)))
         st.markdown("**Cần biết thêm gì?**")
         st.text(plain_text(report["missing_information"]))
     elif ai_review:

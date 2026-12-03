@@ -34,6 +34,7 @@ class TestReviewGrounding(unittest.TestCase):
         self.assertIn("GHIDRA", facts)
         self.assertIn("GetSystemMetrics", facts)
         self.assertNotIn("untrusted_string", str(facts))
+        self.assertNotIn("SHA", facts)
         self.assertEqual(schema["properties"]["malware_type"]["enum"], ["unknown"])
         proposal = proposed_review("suspicious", ["AV", "FLAG1", "GetSystemMetrics"])
         self.assertEqual(validate_review(proposal, context)["verdict"], "suspicious")
