@@ -16,8 +16,8 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from mcp.types import TextContent
 
-from behaviors import observations, warning_reasons
-from cloud_model import MODEL_NAME, select_evidence
+from behaviors import PLAIN_INDICATORS, PROCESS_INDICATOR, SECTION_INDICATOR, observations, warning_reasons
+from cloud_model import REVIEW_TOKENS, run_model
 from pe_scan import MAX_FILE_SIZE
 from signatures import MALWARE_FAMILIES
 from storage import DB_PATH, lookup_signature, prepare_store
@@ -26,6 +26,14 @@ HERE = Path(__file__).resolve().parent
 logger = logging.getLogger(__name__)
 ghidra_slot = Lock()
 GROQ_MODEL = "openai/gpt-oss-20b"
+MISSING_RUNTIME_EVIDENCE = {
+    SECTION_INDICATOR: "Chưa quan sát vùng có quyền sửa và chạy có thực sự bị sửa rồi được dùng để chạy lệnh hay không.",
+    PROCESS_INDICATOR: "Chưa quan sát tệp có thực sự dùng các chức năng đó để can thiệp vào chương trình khác hay không.",
+}
+SIGNAL_TERMS = {
+    SECTION_INDICATOR: (("vùng", "phần"), ("ghi", "sửa", "thay đổi"), ("chạy", "thực thi")),
+    PROCESS_INDICATOR: (("chương trình khác", "tiến trình khác"), ("sửa", "can thiệp", "thay đổi")),
+}
 
 
 def inspect_file(data):
@@ -70,11 +78,79 @@ def read_ghidra(data):
         ghidra_slot.release()
 
 
-def report_schema(evidence):
-    properties = {
-        "evidence_ids": {"type": "array", "items": {"type": "string", "enum": [item["id"] for item in evidence]}},
-    }
+def report_schema(evidence, narrative):
+    if narrative:
+        properties = {"assessment": {"type": "string"}, "missing_information": {"type": "string"}}
+    else:
+        properties = {
+            "evidence_ids": {"type": "array", "items": {"type": "string", "enum": [item["id"] for item in evidence]}},
+        }
     return {"type": "object", "properties": properties, "required": list(properties), "additionalProperties": False}
+
+
+def unknown_review_evidence(result):
+    background = {"SHA"} if result["indicators"] else {"SHA", "PE", "GHIDRA"}
+    return [item for item in result["evidence"] if item["id"] in background or item["id"].startswith("FLAG")]
+
+
+def unknown_review_messages(result, evidence):
+    indicators = sorted(result["indicators"], key=lambda indicator: indicator != SECTION_INDICATOR)
+    signals = [indicator if indicator == SECTION_INDICATOR else PLAIN_INDICATORS.get(indicator, indicator) for indicator in indicators]
+    missing = [
+        MISSING_RUNTIME_EVIDENCE.get(indicator, "Chưa quan sát dấu hiệu này có dẫn đến hành vi thực tế khi tệp chạy hay không.")
+        for indicator in indicators
+    ]
+    if len(signals) == 2:
+        observed = f"{signals[0]} Ngoài ra, {signals[1][0].lower()}{signals[1][1:]}"
+        length = "bằng hai câu, một câu cho mỗi dấu hiệu"
+    else:
+        observed = "\n".join(f"- {signal}" for signal in signals) or "- Chưa có dấu hiệu nào bật cảnh báo trong phần cấu trúc đã đọc."
+        length = "bằng một hoặc hai câu"
+    if not missing:
+        missing.append("Chưa biết nguồn tệp và tệp thực sự làm gì khi chạy.")
+    unknown = "\n".join(f"- {item}" for item in missing)
+    context = " ".join(item["detail"] for item in evidence if item["id"] in {"SHA", "GHIDRA", "PE"})
+    return [
+        {"role": "system", "content": (
+            "Viết bằng tiếng Việt dễ hiểu. Trả JSON có hai trường. "
+            f"assessment viết lại đầy đủ mục DẤU HIỆU ĐÃ THẤY {length}. "
+            "missing_information diễn đạt mục DỮ LIỆU CÒN THIẾU bằng một hoặc hai câu. "
+            "Phần BỐI CẢNH chỉ để hiểu phạm vi kiểm tra. Không lặp lại kết quả tra chữ ký trong assessment. "
+            "Chưa đủ căn cứ để kết luận tệp độc hại hoặc an toàn. Không yêu cầu mở tệp. "
+            "Giải thích vì sao dấu hiệu đáng xem thêm. Có thể hiểu ghi là sửa nội dung và thực thi là chạy nội dung như lệnh."
+        )},
+        {"role": "user", "content": (
+            f"DẤU HIỆU ĐÃ THẤY\n{observed}\n\n"
+            f"DỮ LIỆU CÒN THIẾU\n{unknown}\n\n"
+            f"BỐI CẢNH\nChỉ đọc tệp, chưa chạy. {context}"
+        )},
+    ]
+
+
+def read_model_text(report, field):
+    value = report[field]
+    if not isinstance(value, str):
+        raise ValueError(f"{field} must be text")
+    value = " ".join(value.split())
+    if not 15 <= len(value) <= 520:
+        raise ValueError(f"{field} must contain a short explanation")
+    return value
+
+
+def read_unknown_review(result, report):
+    assessment = read_model_text(report, "assessment")
+    missing = read_model_text(report, "missing_information")
+    text = assessment.casefold()
+    for indicator in result["indicators"]:
+        if any(not any(term in text for term in group) for group in SIGNAL_TERMS.get(indicator, ())):
+            raise ValueError("Assessment omitted an observed warning")
+    if not result["indicators"]:
+        no_warning = ("chưa có", "không có", "chưa thấy", "không thấy", "chưa phát hiện", "không phát hiện")
+        if not any(term in text for term in no_warning) or not any(term in text for term in ("dấu hiệu", "cảnh báo")):
+            raise ValueError("Assessment omitted the no-warning finding")
+    if not any(term in missing.casefold() for term in ("chưa", "thiếu", "cần", "không rõ")):
+        raise ValueError("Assessment omitted the evidence gap")
+    return assessment, missing
 
 
 def recommended_action(result):
@@ -109,25 +185,28 @@ def grounded_assessment(result, evidence_ids):
 
 
 def generate_report(result, api_key, ollama_url=""):
-    evidence = result["evidence"]
-    schema = report_schema(evidence)
-    signature = result.get("signature")
-    summary = {
-        "scan_status": result["status"], "file_type": result.get("type"), "size_bytes": result.get("size"),
-        "signature_label": signature["label"] if signature else None,
-        "known_family": signature["family"] if signature and not signature["simulated"] else None,
-        "signature_simulated": bool(signature and signature["simulated"]),
-        "static_findings": evidence,
-    }
-    messages = [
-        {"role": "system", "content": (
-            "Chọn một đến bốn mã bằng chứng cho báo cáo phân tích tĩnh. Chọn SHA để dẫn căn cứ đối chiếu. "
-            "Nếu có dấu hiệu FLAG, hãy chọn nó để giải thích vì sao tệp cần kiểm tra thêm. "
-            "Nếu có hàm API, hãy chọn một hàm cho thấy tệp có thể làm gì. Ưu tiên lời gọi trực tiếp. "
-            "Chỉ trả JSON với mảng evidence_ids chứa các mã có sẵn."
-        )},
-        {"role": "user", "content": json.dumps(summary, ensure_ascii=False)},
-    ]
+    narrative = result["status"] == "no_match"
+    evidence = unknown_review_evidence(result) if narrative else result["evidence"]
+    schema = report_schema(evidence, narrative)
+    if narrative:
+        messages = unknown_review_messages(result, evidence)
+    else:
+        signature = result["signature"]
+        summary = {
+            "scan_status": result["status"], "file_type": result["type"], "size_bytes": result["size"],
+            "signature_label": signature["label"],
+            "known_family": signature["family"] if not signature["simulated"] else None,
+            "signature_simulated": bool(signature["simulated"]),
+            "static_findings": evidence,
+        }
+        messages = [
+            {"role": "system", "content": (
+                "Chọn một đến bốn mã bằng chứng cho báo cáo phân tích tĩnh. Chọn SHA để dẫn căn cứ đối chiếu. "
+                "Nếu có hàm API, hãy chọn một hàm cho thấy tệp có thể làm gì. Ưu tiên lời gọi trực tiếp. "
+                "Chỉ trả JSON với mảng evidence_ids chứa các mã có sẵn."
+            )},
+            {"role": "user", "content": json.dumps(summary, ensure_ascii=False)},
+        ]
     try:
         if api_key or ollama_url:
             report, model = request_provider(messages, schema, api_key, ollama_url)
@@ -135,22 +214,28 @@ def generate_report(result, api_key, ollama_url=""):
             if not ghidra_slot.acquire(timeout=3):
                 raise RuntimeError("The CPU is busy processing another Ghidra or LLM request.")
             try:
-                report, model = select_evidence(messages, schema), MODEL_NAME
+                report, model = run_model(messages, schema, narrative=narrative)
             finally:
                 ghidra_slot.release()
         else:
             return None, "Chưa cấu hình LLM. Kết quả quét vẫn hiển thị ở trên."
-        codes = report["evidence_ids"]
-        allowed_ids = {item["id"] for item in evidence}
-        if not isinstance(codes, list) or not codes or any(not isinstance(code, str) or code not in allowed_ids for code in codes):
-            raise ValueError("Report must cite input evidence IDs")
-        codes = list(dict.fromkeys(codes))[:6]
+        if narrative:
+            codes = [item["id"] for item in evidence]
+        else:
+            codes = report["evidence_ids"]
+            allowed_ids = {item["id"] for item in evidence}
+            if not isinstance(codes, list) or not codes or any(not isinstance(code, str) or code not in allowed_ids for code in codes):
+                raise ValueError("Report must cite input evidence IDs")
+            codes = list(dict.fromkeys(codes))[:6]
         assessment, actions = grounded_assessment(result, codes)
-        return {
+        result_report = {
             "model": model, "assessment": assessment, "possible_actions": actions,
             "next_step": recommended_action(result),
             "evidence_ids": codes,
-        }, None
+        }
+        if narrative:
+            result_report["assessment"], result_report["missing_information"] = read_unknown_review(result, report)
+        return result_report, None
     except (OSError, RuntimeError, subprocess.SubprocessError, KeyError, IndexError, AttributeError, TypeError, ValueError) as error:
         logger.warning("LLM report unavailable (%s, HTTP status %s)", type(error).__name__, getattr(error, "code", None))
         if not api_key and not ollama_url:
@@ -171,7 +256,10 @@ def request_provider(messages, schema, api_key, ollama_url):
     else:
         model = os.environ.get("PE_OLLAMA_MODEL", "qwen2.5-coder:3b")
         endpoint = f"{ollama_url.rstrip('/')}/api/chat"
-        body = {"model": model, "messages": messages, "stream": False, "format": schema, "options": {"num_predict": 140}}
+        body = {
+            "model": model, "messages": messages, "stream": False, "format": schema,
+            "options": {"num_predict": REVIEW_TOKENS if "assessment" in schema["properties"] else 140, "temperature": 0},
+        }
     request = Request(endpoint, data=json.dumps(body).encode("utf-8"), headers=headers)
     with urlopen(request, timeout=25 if api_key else 90) as response:
         outer = json.loads(response.read(65_536))
@@ -202,6 +290,6 @@ def check_upload(data, api_key="", ollama_url="", db_path=DB_PATH, progress=None
     result["warning_reasons"] = warning_reasons(result)
     result["evidence"] = observations(result, ghidra, signature)
     if progress:
-        progress("Đang dùng AI để chọn chi tiết giải thích…")
+        progress("Đang viết nhận định từ bằng chứng…" if signature is None else "Đang dùng AI để chọn chi tiết giải thích…")
     result["report"], result["report_notice"] = generate_report(result, api_key, ollama_url)
     return result

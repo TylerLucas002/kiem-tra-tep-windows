@@ -7,7 +7,7 @@ import sqlite3
 
 import streamlit as st
 
-from behaviors import warning_reasons
+from behaviors import PLAIN_INDICATORS, warning_reasons
 from scan_service import check_upload, recommended_action
 from signatures import FAMILY_DEMOS, MALWARE_FAMILIES
 from storage import list_scans, load_scan, lookup_signature, prepare_store, save_scan
@@ -84,12 +84,24 @@ def render_result(filename, result):
     if result["ghidra_notice"]:
         st.caption("Lần này công cụ đọc chi tiết tệp chưa trả kết quả. Web hiển thị những gì đã đọc được.")
 
-    with st.expander("Xem giải thích", expanded=bool(reasons)):
-        if reasons:
+    report = result["report"]
+    ai_review = report and "missing_information" in report
+    with st.expander("Xem giải thích", expanded=bool(reasons or ai_review)):
+        if ai_review:
+            st.markdown("**Nhận định do AI viết**")
+            st.text(report["assessment"])
+            st.markdown("**Dựa vào bằng chứng nào?**")
+            for item in result["evidence"]:
+                if item["id"] in report["evidence_ids"]:
+                    detail = PLAIN_INDICATORS.get(item["detail"], item["detail"])
+                    st.write(f"**{item['label']}** — {detail}")
+            st.markdown("**Còn thiếu gì để kết luận?**")
+            st.text(report["missing_information"])
+        elif reasons:
             st.markdown("**Vì sao web cảnh báo?**")
             for reason in reasons:
                 st.write(reason)
-        if report := result["report"]:
+        if report and not ai_review:
             abilities = [
                 item["detail"] for item in result["evidence"]
                 if item["id"] in report["evidence_ids"] and item["detail"].startswith("Có thể ")
@@ -98,6 +110,7 @@ def render_result(filename, result):
                 st.markdown("**Thông tin bổ sung do AI chọn**")
                 st.markdown("\n".join(f"- {ability}" for ability in abilities))
                 st.caption("Các chức năng này được tìm thấy trong phần mã đã đọc.")
+        if report:
             st.caption(f"Mô hình AI · {report['model']}")
         else:
             st.caption("AI chưa có thông tin bổ sung cho lần kiểm tra này.")
@@ -121,7 +134,7 @@ def render_result(filename, result):
         elif result["ghidra_notice"]:
             st.write("Ghidra qua MCP chưa trả dữ liệu cho lần kiểm tra này.")
         if result["report"]:
-            st.caption("Mục bằng chứng AI đã chọn")
+            st.caption("Mục bằng chứng dùng cho nhận định" if ai_review else "Mục bằng chứng AI đã chọn")
             st.text(", ".join(result["report"]["evidence_ids"]))
         elif result["report_notice"]:
             st.write(result["report_notice"])
