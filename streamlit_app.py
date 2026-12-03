@@ -100,6 +100,8 @@ def render_explanation(result, reasons, family):
     if ai_review:
         st.markdown("**AI giải thích**")
         st.text(plain_text(report["assessment"]))
+        if static_assessment := report.get("static_assessment"):
+            st.text(plain_text(static_assessment))
         st.markdown("**Cần biết thêm gì?**")
         st.text(plain_text(report["missing_information"]))
     elif report:

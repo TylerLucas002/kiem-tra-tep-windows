@@ -112,15 +112,13 @@ def recommended_action(result):
 
 def generate_report(result, api_key, ollama_url=""):
     antivirus = result["antivirus"]["status"]
-    reasons = warning_reasons(result)
     signature = result["signature"]
+    reasons = warning_reasons(result) if antivirus not in {"test", "detected"} else []
     facts = [ENGINE_MESSAGES[antivirus]]
     if signature and signature["simulated"]:
         facts.append("Danh sách thử của web nhận ra một tệp lành dùng để minh họa.")
     elif signature:
         facts.append(f"Dấu vân tay SHA-256 khớp tệp đã công bố thuộc họ {signature['family']}.")
-    if antivirus not in {"test", "detected"}:
-        facts.extend(reasons)
     missing_fact = {
         "clear": "Chưa biết nguồn của tệp hoặc tệp làm gì khi chạy, nên chưa thể chắc chắn tệp an toàn.",
         "detected": "Chưa xác định được tệp sẽ làm gì nếu chạy hoặc nó đã từng được mở hay chưa.",
@@ -128,18 +126,25 @@ def generate_report(result, api_key, ollama_url=""):
         "partial": "Cần đọc được toàn bộ nội dung trước khi biết bộ quét có tìm thấy mã độc hay không.",
         "unavailable": "Cần quét lại để có kết quả từ bộ quét virus.",
     }[antivirus]
-    schema = {
-        "type": "object", "properties": {"assessment": {"type": "string"}, "missing_information": {"type": "string"}},
-        "required": ["assessment", "missing_information"], "additionalProperties": False,
-    }
+    properties = {"assessment": {"type": "string"}, "missing_information": {"type": "string"}}
+    static_instruction = static_evidence = ""
+    if reasons:
+        properties["static_assessment"] = {"type": "string"}
+        static_instruction = (
+            "static_assessment viết lại mục DẤU HIỆU BỔ SUNG trong tối đa hai câu, nêu mỗi dấu hiệu làm được gì. "
+            "Nói rõ còn thiếu quan sát hành vi khi chạy. "
+        )
+        static_evidence = "\n\nDẤU HIỆU BỔ SUNG\n" + "\n".join(reasons)
+    schema = {"type": "object", "properties": properties, "required": list(properties), "additionalProperties": False}
     messages = [
         {"role": "system", "content": (
-            "Viết tiếng Việt đơn giản cho người ít dùng máy tính. Trả JSON có hai trường. "
-            "assessment giải thích kết quả ClamAV và nhắc đến dấu hiệu khác nếu được cung cấp. "
-            "missing_information giải thích phần cần biết thêm bằng một câu. "
+            "Viết tiếng Việt đơn giản cho người ít dùng máy tính. Trả JSON với các trường được yêu cầu. "
+            "assessment giải thích KẾT QUẢ QUÉT bằng tối đa hai câu. Giữ tên ClamAV ở đầu câu. "
+            "missing_information viết lại mục GIỚI HẠN bằng một câu. "
+            + static_instruction +
             "Chỉ dùng dữ kiện được đưa. Không cam đoan an toàn, không đề nghị mở hoặc chạy tệp."
         )},
-        {"role": "user", "content": "KẾT QUẢ ĐÃ ĐỌC\n" + "\n".join(facts) + "\n\nGIỚI HẠN\n" + missing_fact},
+        {"role": "user", "content": "KẾT QUẢ QUÉT\n" + "\n".join(facts) + "\n\nGIỚI HẠN\n" + missing_fact + static_evidence},
     ]
     try:
         if api_key or ollama_url:
@@ -157,7 +162,7 @@ def generate_report(result, api_key, ollama_url=""):
         missing = read_model_text(report, "missing_information")
         text = assessment.casefold()
         required_terms = {
-            "clear": ("chưa phát hiện", "không phát hiện", "chưa tìm thấy", "không tìm thấy"),
+            "clear": ("chưa phát hiện", "không phát hiện", "chưa tìm thấy", "không tìm thấy", "chưa thấy", "không thấy"),
             "detected": ("mã độc", "độc hại"),
             "test": ("eicar",),
             "partial": ("chưa", "giới hạn", "bị khóa"),
@@ -165,18 +170,23 @@ def generate_report(result, api_key, ollama_url=""):
         }[antivirus]
         if "clamav" not in text or not any(term in text for term in required_terms):
             raise ValueError("The report omitted the antivirus result")
-        if reasons and antivirus not in {"test", "detected"}:
-            validate_warning_review(result, assessment, missing)
         codes = ["AV"]
         if signature:
             codes.append("SHA")
-        if reasons and antivirus not in {"test", "detected"}:
-            codes.extend(item["id"] for item in result["evidence"] if item["id"].startswith("FLAG"))
-        return {
+        review = {
             "model": model, "assessment": assessment, "missing_information": missing,
             "next_step": recommended_action(result),
             "evidence_ids": codes,
-        }, None
+        }
+        if reasons:
+            try:
+                static_assessment = read_model_text(report, "static_assessment")
+                validate_warning_review(result, static_assessment, missing)
+                review["static_assessment"] = static_assessment
+                codes.extend(item["id"] for item in result["evidence"] if item["id"].startswith("FLAG"))
+            except (KeyError, ValueError):
+                logger.info("Additional LLM explanation did not include the observed warning")
+        return review, None
     except (OSError, RuntimeError, subprocess.SubprocessError, KeyError, IndexError, AttributeError, TypeError, ValueError) as error:
         logger.warning("LLM report unavailable (%s, HTTP status %s)", type(error).__name__, getattr(error, "code", None))
         if not api_key and not ollama_url:
