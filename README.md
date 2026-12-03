@@ -5,7 +5,7 @@ Chọn một tệp tối đa 10 MB. Web tự quét bằng ClamAV ngay sau khi t�
 ## Luồng phân tích
 
 1. Streamlit chạy `clamscan` với cơ sở dữ liệu do `freshclam` tải từ ClamAV. Web đọc trạng thái quét và tên nhận diện. Tệp khóa hoặc vượt giới hạn bên trong có thể cho kết quả một phần. [Tài liệu ClamAV](https://docs.clamav.net/manual/Usage/Scanning.html)
-2. SQLite đối chiếu SHA-256 với danh sách tệp đã biết. Với chương trình Windows chưa bị ClamAV chặn phân tích thêm, web gọi `analyze_uploaded_pe` qua MCP stdio. Ghidra Headless lấy điểm vào, chức năng được khai báo và lời gọi trực tiếp trong hàm được chọn. Mỗi lượt dùng thư mục tạm và có giới hạn thời gian.
+2. SQLite đối chiếu SHA-256 với danh sách tệp đã biết. Với chương trình Windows đủ điều kiện phân tích thêm, web gọi `analyze_uploaded_pe` qua MCP stdio. Ghidra Headless lấy điểm vào, chức năng được khai báo và lời gọi trực tiếp trong hàm được chọn. Mỗi lượt dùng thư mục tạm và có giới hạn thời gian.
 3. LLM nhận kết quả ClamAV, đối chiếu SHA-256 và các bằng chứng cấu trúc hoặc lời gọi từ Ghidra nếu có. LLM chọn mức nhận định, nêu loại nghi ngờ, dẫn mã bằng chứng và giải thích giới hạn. Loại cụ thể cần căn cứ từ chữ ký công khai hoặc nhãn rõ ràng của bộ quét. Một quyền trong cấu trúc hay một lời gọi đơn lẻ chỉ hỗ trợ đánh giá dấu hiệu. Web gửi thông tin có cấu trúc cho LLM và giữ tệp, tên tệp, dấu vân tay, chuỗi tùy ý và mã dịch ngược trong phạm vi xử lý nội bộ. Kết quả bộ quét vẫn hiển thị khi chưa có nhận định AI.
 4. SQLite lưu kết quả, thời gian và báo cáo để mở lại bằng mã lịch sử riêng. Lịch sử mặc định giữ 30 lượt gần nhất cho mỗi mã. Streamlit Community Cloud có thể đặt lại ổ lưu trữ. Nút tải JSON giữ một bản sao của kết quả. [Lưu trữ trên Streamlit Community Cloud](https://docs.streamlit.io/develop/concepts/connections/connecting-to-data)
 
@@ -13,10 +13,17 @@ Chọn một tệp tối đa 10 MB. Web tự quét bằng ClamAV ngay sau khi t�
 
 ## Demo và giới hạn
 
-- Mở **Thử bằng tệp có sẵn** rồi chọn **Chưa thấy dấu hiệu** hoặc **Cần kiểm tra thêm**. **Kiểm tra mẫu này** chạy toàn bộ luồng. **Tải tệp mẫu** cho phép thử lại bằng ô tải tệp.
-- **Thử bộ quét bằng EICAR** tải mẫu lành EICAR chuẩn ngay trên máy chủ và đưa qua cùng luồng quét. Kết quả thử thành công cần có nhận diện EICAR từ chính ClamAV. [Tệp kiểm thử EICAR](https://www.eicar.org/download-anti-malware-testfile/)
-- **Thử mô phỏng Trojan** quét `samples/demo_trojan.exe`, tệp lành chỉ in một dòng chữ. Web hiển thị kết quả ClamAV thật và đối chiếu SHA-256 với **DEMO-02**. AI chọn loại trong mô phỏng và dẫn chữ ký thử làm căn cứ. Có thể tải tệp trong **Thêm mẫu để thử** để chạy lại bằng ô tải lên.
-- Để thử cảnh báo khi chưa có chữ ký khớp, tải `samples/demo_can_kiem_tra.exe` hoặc chọn **Cần kiểm tra thêm**. Chương trình chỉ đọc và in chiều rộng màn hình. Vùng `.lab` chỉ chứa chữ minh họa, được đặt quyền ghi và thực thi trong tệp mẫu để kích hoạt cảnh báo. Hash của tệp được để ngoài kho chữ ký.
+Mở [web công khai](https://kiem-tra-tep-windows.streamlit.app/) rồi mở **Thử bằng tệp có sẵn**. Ba ca dưới đây dùng tệp lành.
+
+| Ca thử | Bấm trên web | Điểm cần chỉ khi trình bày |
+| --- | --- | --- |
+| EICAR | **Thử bộ quét bằng EICAR** | ClamAV nhận ra mẫu thử chuẩn. **Chi tiết kỹ thuật** hiện `Eicar-Test-Signature`. AI nhận định **Mẫu kiểm thử lành**. |
+| Tệp có dấu hiệu đáng ngờ | Chọn **Cần kiểm tra thêm** rồi bấm **Kiểm tra mẫu này** | ClamAV chưa phát hiện mã độc. Bộ đọc PE thấy vùng `.lab` có cả quyền ghi và chạy. AI nhận định **Có dấu hiệu đáng ngờ** và để loại là **Chưa xác định**. Trong chi tiết, Ghidra qua MCP ghi nhận lời gọi `GetSystemMetrics` trong chương trình đọc chiều rộng màn hình. |
+| Trojan mô phỏng | **Thử mô phỏng Trojan** | ClamAV chưa phát hiện mã độc. AI chọn **Trojan** trong ca mô phỏng vì dấu vân tay của tệp lành khớp **DEMO-02**, mục thử có nhãn Trojan. |
+
+Trong **Chi tiết kỹ thuật** của hai tệp Windows, chỉ dòng `analyze_uploaded_pe`, các hàm được gọi trực tiếp và tên mô hình Qwen. EICAR dùng làm mẫu thử nhận diện antivirus. [Tệp kiểm thử EICAR](https://www.eicar.org/download-anti-malware-testfile/)
+
+- Trong **Thêm mẫu để thử**, có thể tải tệp Trojan mô phỏng rồi thử lại bằng ô tải lên. **Chưa thấy dấu hiệu** trong danh sách thử dùng tệp `hello.exe` để so sánh.
 - Mở **Thêm mẫu để thử** để thử mẫu đọc kích thước màn hình hoặc chọn mẫu minh họa cho Akira, LummaC2 hoặc AsyncRAT. Ba tệp mô phỏng theo họ được tạo từ `samples/demo_family.c`, mỗi tệp chỉ in một dòng nhãn và có SHA-256 riêng trong kho mô phỏng.
 - **Xem thông tin mẫu đã biết** tra một SHA-256 đã công bố của họ được chọn. Kho hiện có 21 chữ ký công khai cho 3 họ mã độc. [Akira, 10 mã Windows từ CISA](https://www.cisa.gov/sites/default/files/2024-04/aa24-109a-stopransomware-akira-ransomware_2.pdf#page=7) · [LummaC2, 4 mã từ bảng 6 của FBI và CISA](https://www.fbi.gov/file-repository/cyber-alerts/threat-actors-deploy-lummac2-malware-to-exfiltrate-sensitive-data-from-organizations-052125.pdf#page=9) · [AsyncRAT, 7 mã từ mục AsyncRAT của Unit 42](https://unit42.paloaltonetworks.com/dll-hijacking-techniques/)
 - Có thể suy luận một số khả năng từ import và đường gọi đã đọc. Phân tích tĩnh trong luồng này không chứng minh một hành vi đã xảy ra và không phủ được mọi hàm hoặc biến thể.
