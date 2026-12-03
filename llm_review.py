@@ -44,7 +44,7 @@ def evidence_context(result):
     facts = {item["id"]: item["detail"] for item in result["evidence"]}
     flags = {item["id"] for item in result["evidence"] if item["id"].startswith("FLAG")}
     for code in flags:
-        facts[code] = "Bộ đọc cấu trúc PE ghi nhận. " + PLAIN_INDICATORS.get(facts[code], facts[code])
+        facts[code] = "Bộ đọc cấu trúc PE ghi nhận dấu hiệu sau. " + PLAIN_INDICATORS.get(facts[code], facts[code])
     if av_status == "detected" and antivirus["signature"]:
         facts["AV"] += f" Tên nhận diện ClamAV là {antivirus['signature']}."
     if signature and signature["simulated"]:
@@ -116,6 +116,9 @@ def make_review_request(context):
         "facts": context.facts,
         "review_limit": context.limit,
     }
+    flag_instruction = ""
+    if any(code.startswith("FLAG") for code in context.finding_sources):
+        flag_instruction = "Dùng cụm 'Khi đọc cấu trúc tệp, web thấy' để nêu dấu hiệu FLAG. Ghidra cung cấp dữ liệu về các hàm. "
     messages = [
         {"role": "system", "content": (
             "Bạn nhận định tệp dựa trên bằng chứng bên dưới. Viết tiếng Việt đơn giản và trả JSON. "
@@ -123,7 +126,7 @@ def make_review_request(context):
             "Chọn malware_type chỉ khi có bằng chứng ghi trong type_evidence, nếu thiếu chọn unknown. "
             "supporting_evidence chọn mã chính giải thích quyết định. secondary_evidence xác nhận dữ liệu Ghidra nếu có. "
             "assessment viết 1 hoặc 2 câu ngắn về ClamAV và dấu hiệu quan trọng trong supporting_evidence. "
-            "Khi nêu dấu hiệu FLAG, mở đầu bằng 'Khi đọc cấu trúc tệp, web thấy'. Ghidra cung cấp dữ liệu về các hàm. "
+            f"{flag_instruction}"
             "Với mẫu thử, nói rõ đó là mẫu lành dùng để minh họa. Bỏ qua hàm thông thường khi nêu lý do. "
             "Không đoán họ mã độc, cam đoan tệp an toàn hay xem lời gọi là hành vi đã xảy ra. "
             "missing_information viết lại review_limit bằng một câu. Không yêu cầu chạy tệp."
