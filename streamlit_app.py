@@ -16,6 +16,7 @@ from signatures import FAMILY_DEMOS, MALWARE_FAMILIES
 from storage import list_scans, load_scan, lookup_signature, prepare_store, save_scan
 
 HERE = Path(__file__).resolve().parent
+APP_TITLE = "Kiểm tra tệp virus"
 QUICK_SAMPLES = {
     "Chưa thấy dấu hiệu": ("hello.exe", "Tệp chỉ in một dòng chữ."),
     "Cần kiểm tra thêm": ("demo_can_kiem_tra.exe", "Tệp lành có một dấu hiệu để thử phần cảnh báo và giải thích của AI."),
@@ -388,14 +389,14 @@ def render_history(visitor):
                         st.error("Chưa mở được lịch sử.")
 
 
-st.set_page_config(page_title="Kiểm tra tệp Windows", page_icon="🛡️", layout="wide")
+st.set_page_config(page_title=APP_TITLE, page_icon="🛡️", layout="wide")
 st.html(HERE / "upload_ui.html", unsafe_allow_javascript=True)
 if "visitor" not in st.session_state:
     st.session_state["visitor"] = secrets.token_hex(24)
 visitor = st.session_state["visitor"]
 with st.container(key="page_intro"):
     with st.container(key="app_brand", gap="small"):
-        st.title("Kiểm tra tệp Windows", icon=":material/verified_user:", anchor=False)
+        st.title(APP_TITLE, icon=":material/verified_user:", anchor=False)
         st.caption("Quét virus bằng ClamAV và đọc kết quả bằng tiếng Việt.")
     view = st.segmented_control(
         "Chọn trang", ["Kiểm tra tệp", "Lịch sử"],

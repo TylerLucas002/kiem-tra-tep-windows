@@ -1,4 +1,4 @@
-# Kiểm tra tệp Windows
+# Kiểm tra tệp virus
 
 Chọn một tệp tối đa 10 MB. Web tự quét bằng ClamAV ngay sau khi tệp được tải lên và dùng LLM để giải thích kết quả. Tệp chỉ được đọc trên máy chủ, không được chạy.
 
