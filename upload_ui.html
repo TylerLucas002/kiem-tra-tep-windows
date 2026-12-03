@@ -37,7 +37,7 @@
       ["10 MB per file", "Tối đa 10 MB"],
       ["Open", "Mở danh sách"],
       ["Clear value", "Bỏ lựa chọn"],
-      ["file upload", "Chọn tệp Windows"],
+      ["file upload", "Chọn tệp"],
       ["Add files", "Đổi tệp"],
     ]);
 
@@ -69,7 +69,7 @@
       }
       for (const alert of uploader.querySelectorAll("[role='alert']")) {
         translateText(alert, text => {
-          if (text.endsWith("files are not allowed.")) return "Hãy chọn tệp có tên kết thúc bằng .exe.";
+          if (text.endsWith("files are not allowed.")) return "Web chưa nhận được loại tệp này.";
           if (text.startsWith("File must be ") || text.startsWith("File exceeds ")) return "Tệp vượt quá 10 MB. Hãy chọn tệp nhỏ hơn.";
           if (text === "Error: ") return "Lỗi · ";
         });

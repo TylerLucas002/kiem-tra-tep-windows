@@ -1,5 +1,6 @@
 import asyncio
 from datetime import timedelta
+import hashlib
 import json
 import logging
 import os
@@ -16,20 +17,16 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from mcp.types import TextContent
 
-from behaviors import PLAIN_INDICATORS, PROCESS_INDICATOR, SECTION_INDICATOR, observations, warning_reasons
+from antivirus import ENGINE_MESSAGES, scan_antivirus
+from behaviors import PROCESS_INDICATOR, SECTION_INDICATOR, observations, warning_reasons
 from cloud_model import REVIEW_TOKENS, run_model
 from pe_scan import MAX_FILE_SIZE
-from signatures import MALWARE_FAMILIES
 from storage import DB_PATH, lookup_signature, prepare_store
 
 HERE = Path(__file__).resolve().parent
 logger = logging.getLogger(__name__)
-ghidra_slot = Lock()
+runtime_slot = Lock()
 GROQ_MODEL = "openai/gpt-oss-20b"
-MISSING_RUNTIME_EVIDENCE = {
-    SECTION_INDICATOR: "Chưa quan sát vùng có quyền sửa và chạy có thực sự bị sửa rồi được dùng để chạy lệnh hay không.",
-    PROCESS_INDICATOR: "Chưa quan sát tệp có thực sự dùng các chức năng đó để can thiệp vào chương trình khác hay không.",
-}
 SIGNAL_TERMS = {
     SECTION_INDICATOR: (("vùng", "phần"), ("ghi", "sửa", "thay đổi"), ("chạy", "thực thi")),
     PROCESS_INDICATOR: (("chương trình khác", "tiến trình khác"), ("sửa", "can thiệp", "thay đổi")),
@@ -63,7 +60,7 @@ async def call_ghidra_mcp(sample):
 
 
 def read_ghidra(data):
-    if not ghidra_slot.acquire(timeout=3):
+    if not runtime_slot.acquire(timeout=3):
         return None, "Ghidra đang xử lý một lượt khác. Có thể thử lại sau."
     try:
         with tempfile.TemporaryDirectory(prefix="pe-upload-") as temporary:
@@ -75,56 +72,7 @@ def read_ghidra(data):
         logger.exception("Ghidra MCP analysis failed")
         return None, "Ghidra/MCP chưa trả bằng chứng. Báo cáo chỉ sử dụng dữ liệu PE và chữ ký đã đọc được."
     finally:
-        ghidra_slot.release()
-
-
-def report_schema(evidence, narrative):
-    if narrative:
-        properties = {"assessment": {"type": "string"}, "missing_information": {"type": "string"}}
-    else:
-        properties = {
-            "evidence_ids": {"type": "array", "items": {"type": "string", "enum": [item["id"] for item in evidence]}},
-        }
-    return {"type": "object", "properties": properties, "required": list(properties), "additionalProperties": False}
-
-
-def unknown_review_evidence(result):
-    background = {"SHA"} if result["indicators"] else {"SHA", "PE", "GHIDRA"}
-    return [item for item in result["evidence"] if item["id"] in background or item["id"].startswith("FLAG")]
-
-
-def unknown_review_messages(result, evidence):
-    indicators = sorted(result["indicators"], key=lambda indicator: indicator != SECTION_INDICATOR)
-    signals = [indicator if indicator == SECTION_INDICATOR else PLAIN_INDICATORS.get(indicator, indicator) for indicator in indicators]
-    missing = [
-        MISSING_RUNTIME_EVIDENCE.get(indicator, "Chưa quan sát dấu hiệu này có dẫn đến hành vi thực tế khi tệp chạy hay không.")
-        for indicator in indicators
-    ]
-    if len(signals) == 2:
-        observed = f"{signals[0]} Ngoài ra, {signals[1][0].lower()}{signals[1][1:]}"
-        length = "bằng hai câu, một câu cho mỗi dấu hiệu"
-    else:
-        observed = "\n".join(f"- {signal}" for signal in signals) or "- Chưa có dấu hiệu nào bật cảnh báo trong phần cấu trúc đã đọc."
-        length = "bằng một hoặc hai câu"
-    if not missing:
-        missing.append("Chưa biết nguồn tệp và tệp thực sự làm gì khi chạy.")
-    unknown = "\n".join(f"- {item}" for item in missing)
-    context = " ".join(item["detail"] for item in evidence if item["id"] in {"SHA", "GHIDRA", "PE"})
-    return [
-        {"role": "system", "content": (
-            "Viết bằng tiếng Việt dễ hiểu. Trả JSON có hai trường. "
-            f"assessment viết lại đầy đủ mục DẤU HIỆU ĐÃ THẤY {length}. "
-            "missing_information diễn đạt mục DỮ LIỆU CÒN THIẾU bằng một hoặc hai câu. "
-            "Phần BỐI CẢNH chỉ để hiểu phạm vi kiểm tra. Không lặp lại kết quả tra chữ ký trong assessment. "
-            "Chưa đủ căn cứ để kết luận tệp độc hại hoặc an toàn. Không yêu cầu mở tệp. "
-            "Giải thích vì sao dấu hiệu đáng xem thêm. Có thể hiểu ghi là sửa nội dung và thực thi là chạy nội dung như lệnh."
-        )},
-        {"role": "user", "content": (
-            f"DẤU HIỆU ĐÃ THẤY\n{observed}\n\n"
-            f"DỮ LIỆU CÒN THIẾU\n{unknown}\n\n"
-            f"BỐI CẢNH\nChỉ đọc tệp, chưa chạy. {context}"
-        )},
-    ]
+        runtime_slot.release()
 
 
 def read_model_text(report, field):
@@ -137,105 +85,98 @@ def read_model_text(report, field):
     return value
 
 
-def read_unknown_review(result, report):
-    assessment = read_model_text(report, "assessment")
-    missing = read_model_text(report, "missing_information")
+def validate_warning_review(result, assessment, missing):
     text = assessment.casefold()
     for indicator in result["indicators"]:
         if any(not any(term in text for term in group) for group in SIGNAL_TERMS.get(indicator, ())):
             raise ValueError("Assessment omitted an observed warning")
-    if not result["indicators"]:
-        no_warning = ("chưa có", "không có", "chưa thấy", "không thấy", "chưa phát hiện", "không phát hiện")
-        if not any(term in text for term in no_warning) or not any(term in text for term in ("dấu hiệu", "cảnh báo")):
-            raise ValueError("Assessment omitted the no-warning finding")
     if not any(term in missing.casefold() for term in ("chưa", "thiếu", "cần", "không rõ")):
         raise ValueError("Assessment omitted the evidence gap")
-    return assessment, missing
 
 
 def recommended_action(result):
     signature = result["signature"]
+    antivirus = result.get("antivirus", {}).get("status")
+    if antivirus == "test":
+        return "Có thể chọn một tệp khác để kiểm tra. EICAR chỉ dùng để thử bộ quét."
+    if antivirus == "detected":
+        return "Giữ tệp ở nguyên vị trí, đừng mở và nhờ người phụ trách an toàn thông tin kiểm tra."
     if signature and signature["simulated"]:
         return "Thử một tệp mẫu khác để xem kết quả khi danh sách chưa có tệp trùng."
     if signature:
         return "Để riêng tệp và đọc cảnh báo gốc trước khi xử lý."
+    if antivirus in {"partial", "unavailable"}:
+        return "Có thể thử lại hoặc dùng bộ quét virus trên máy tính trước khi mở tệp."
     return "Nếu chưa biết tệp đến từ đâu, hãy hỏi người gửi hoặc kiểm tra lại nơi tải trước khi mở."
 
 
-def grounded_assessment(result, evidence_ids):
-    signature = result["signature"]
-    if signature and signature["simulated"]:
-        assessment = "Web đã nhận ra một tệp lành dùng để thử chức năng nhận diện."
-    elif signature:
-        assessment = f"SHA-256 khớp mẫu {signature['family']} đã được công bố ({signature['type']})."
-    elif result["indicators"]:
-        assessment = "Có dấu hiệu cần kiểm tra thêm. Chưa thể kết luận tệp có mã độc."
-    else:
-        assessment = "Chưa thấy dấu hiệu trong lần kiểm tra này. Kết quả chưa xác nhận tệp an toàn."
-
-    selected = [
-        item for item in result["evidence"]
-        if item["id"] in evidence_ids and item["detail"].startswith("Có thể ")
-    ]
-    actions = [f"• {item['detail']} ({item['label']})" for item in selected]
-    if signature and not signature["simulated"]:
-        if family := MALWARE_FAMILIES.get(signature["family"]):
-            actions.append(f"Theo {family.publisher}, {family.description}")
-    return assessment, "\n".join(actions) or "Bằng chứng đọc được chưa đủ để nêu một hành vi cụ thể."
-
-
 def generate_report(result, api_key, ollama_url=""):
-    narrative = result["status"] == "no_match"
-    evidence = unknown_review_evidence(result) if narrative else result["evidence"]
-    schema = report_schema(evidence, narrative)
-    if narrative:
-        messages = unknown_review_messages(result, evidence)
-    else:
-        signature = result["signature"]
-        summary = {
-            "scan_status": result["status"], "file_type": result["type"], "size_bytes": result["size"],
-            "signature_label": signature["label"],
-            "known_family": signature["family"] if not signature["simulated"] else None,
-            "signature_simulated": bool(signature["simulated"]),
-            "static_findings": evidence,
-        }
-        messages = [
-            {"role": "system", "content": (
-                "Chọn một đến bốn mã bằng chứng cho báo cáo phân tích tĩnh. Chọn SHA để dẫn căn cứ đối chiếu. "
-                "Nếu có hàm API, hãy chọn một hàm cho thấy tệp có thể làm gì. Ưu tiên lời gọi trực tiếp. "
-                "Chỉ trả JSON với mảng evidence_ids chứa các mã có sẵn."
-            )},
-            {"role": "user", "content": json.dumps(summary, ensure_ascii=False)},
-        ]
+    antivirus = result["antivirus"]["status"]
+    reasons = warning_reasons(result)
+    signature = result["signature"]
+    facts = [ENGINE_MESSAGES[antivirus]]
+    if signature and signature["simulated"]:
+        facts.append("Danh sách thử của web nhận ra một tệp lành dùng để minh họa.")
+    elif signature:
+        facts.append(f"Dấu vân tay SHA-256 khớp tệp đã công bố thuộc họ {signature['family']}.")
+    if antivirus not in {"test", "detected"}:
+        facts.extend(reasons)
+    missing_fact = {
+        "clear": "Chưa biết nguồn của tệp hoặc tệp làm gì khi chạy, nên chưa thể chắc chắn tệp an toàn.",
+        "detected": "Chưa xác định được tệp sẽ làm gì nếu chạy hoặc nó đã từng được mở hay chưa.",
+        "test": "Mẫu chuẩn này chỉ kiểm tra bộ quét có nhận ra EICAR. Thử nghiệm chưa đo khả năng nhận diện mã độc thật.",
+        "partial": "Cần đọc được toàn bộ nội dung trước khi biết bộ quét có tìm thấy mã độc hay không.",
+        "unavailable": "Cần quét lại để có kết quả từ bộ quét virus.",
+    }[antivirus]
+    schema = {
+        "type": "object", "properties": {"assessment": {"type": "string"}, "missing_information": {"type": "string"}},
+        "required": ["assessment", "missing_information"], "additionalProperties": False,
+    }
+    messages = [
+        {"role": "system", "content": (
+            "Viết tiếng Việt đơn giản cho người ít dùng máy tính. Trả JSON có hai trường. "
+            "assessment giải thích kết quả ClamAV và nhắc đến dấu hiệu khác nếu được cung cấp. "
+            "missing_information giải thích phần cần biết thêm bằng một câu. "
+            "Chỉ dùng dữ kiện được đưa. Không cam đoan an toàn, không đề nghị mở hoặc chạy tệp."
+        )},
+        {"role": "user", "content": "KẾT QUẢ ĐÃ ĐỌC\n" + "\n".join(facts) + "\n\nGIỚI HẠN\n" + missing_fact},
+    ]
     try:
         if api_key or ollama_url:
             report, model = request_provider(messages, schema, api_key, ollama_url)
         elif platform.system() == "Linux" and platform.machine() == "x86_64":
-            if not ghidra_slot.acquire(timeout=3):
+            if not runtime_slot.acquire(timeout=3):
                 raise RuntimeError("The CPU is busy processing another Ghidra or LLM request.")
             try:
-                report, model = run_model(messages, schema, narrative=narrative)
+                report, model = run_model(messages, schema, narrative=True)
             finally:
-                ghidra_slot.release()
+                runtime_slot.release()
         else:
             return None, "Chưa cấu hình LLM. Kết quả quét vẫn hiển thị ở trên."
-        if narrative:
-            codes = [item["id"] for item in evidence]
-        else:
-            codes = report["evidence_ids"]
-            allowed_ids = {item["id"] for item in evidence}
-            if not isinstance(codes, list) or not codes or any(not isinstance(code, str) or code not in allowed_ids for code in codes):
-                raise ValueError("Report must cite input evidence IDs")
-            codes = list(dict.fromkeys(codes))[:6]
-        assessment, actions = grounded_assessment(result, codes)
-        result_report = {
-            "model": model, "assessment": assessment, "possible_actions": actions,
+        assessment = read_model_text(report, "assessment")
+        missing = read_model_text(report, "missing_information")
+        text = assessment.casefold()
+        required_terms = {
+            "clear": ("chưa phát hiện", "không phát hiện", "chưa tìm thấy", "không tìm thấy"),
+            "detected": ("mã độc", "độc hại"),
+            "test": ("eicar",),
+            "partial": ("chưa", "giới hạn", "bị khóa"),
+            "unavailable": ("chưa", "không thể", "lỗi"),
+        }[antivirus]
+        if "clamav" not in text or not any(term in text for term in required_terms):
+            raise ValueError("The report omitted the antivirus result")
+        if reasons and antivirus not in {"test", "detected"}:
+            validate_warning_review(result, assessment, missing)
+        codes = ["AV"]
+        if signature:
+            codes.append("SHA")
+        if reasons and antivirus not in {"test", "detected"}:
+            codes.extend(item["id"] for item in result["evidence"] if item["id"].startswith("FLAG"))
+        return {
+            "model": model, "assessment": assessment, "missing_information": missing,
             "next_step": recommended_action(result),
             "evidence_ids": codes,
-        }
-        if narrative:
-            result_report["assessment"], result_report["missing_information"] = read_unknown_review(result, report)
-        return result_report, None
+        }, None
     except (OSError, RuntimeError, subprocess.SubprocessError, KeyError, IndexError, AttributeError, TypeError, ValueError) as error:
         logger.warning("LLM report unavailable (%s, HTTP status %s)", type(error).__name__, getattr(error, "code", None))
         if not api_key and not ollama_url:
@@ -268,27 +209,58 @@ def request_provider(messages, schema, api_key, ollama_url):
 
 
 def check_upload(data, api_key="", ollama_url="", db_path=DB_PATH, progress=None):
+    if not data:
+        return {"status": "unavailable", "error": "Tệp trống. Hãy chọn một tệp có nội dung."}
     if len(data) > MAX_FILE_SIZE:
         return {"status": "unavailable", "error": "Tệp vượt quá 10 MB. Hãy chọn tệp nhỏ hơn."}
-    try:
-        result = inspect_file(data)
-    except (OSError, subprocess.SubprocessError, ValueError):
-        return {"status": "unavailable", "error": "Web chưa đọc được tệp này. Hãy chọn lại tệp .exe và thử lại."}
-    if "error" in result:
-        return {"status": "unavailable", **result}
+    if progress:
+        progress("ClamAV đang quét virus. Lần đầu có thể mất thêm thời gian để tải dữ liệu nhận diện…")
+    if runtime_slot.acquire(timeout=12):
+        try:
+            antivirus = scan_antivirus(data)
+        finally:
+            runtime_slot.release()
+    else:
+        antivirus = {"engine": "ClamAV", "status": "unavailable", "signature": None, "database_checked_at": None}
+    av_status = antivirus["status"]
+    result = {
+        "sha256": hashlib.sha256(data).hexdigest(), "size": len(data), "type": "Tệp tải lên",
+        "bits": None, "entry": None, "section_count": 0, "import_count": 0,
+        "indicators": [], "api_names": [], "imports": [],
+    }
+    av_flagged = av_status in {"test", "detected"}
+    if not av_flagged and data.startswith(b"MZ"):
+        try:
+            pe = inspect_file(data)
+            if "error" not in pe:
+                result = pe
+        except (OSError, subprocess.SubprocessError, ValueError):
+            logger.warning("Additional PE inspection failed")
+
+    signature = None
+    lookup_notice = None
     try:
         prepare_store(db_path)
         signature = lookup_signature(result["sha256"], db_path)
     except (sqlite3.Error, OSError):
         logger.exception("Signature lookup failed")
-        return {"status": "unavailable", "error": "Chưa mở được danh sách tệp đã biết. Hãy thử lại sau.", **result}
+        lookup_notice = "Chưa đối chiếu được với danh sách tệp đã biết của web."
 
+    engine_detail = ENGINE_MESSAGES[av_status]
     if progress:
-        progress("Đang đọc thông tin bên trong tệp…")
-    ghidra, ghidra_notice = read_ghidra(data)
-    result.update(status="match" if signature else "no_match", signature=signature, ghidra=ghidra, ghidra_notice=ghidra_notice)
+        progress(engine_detail)
+    ghidra = ghidra_notice = None
+    if result["bits"]:
+        if progress:
+            progress("Đang đọc thêm cấu trúc chương trình Windows…")
+        ghidra, ghidra_notice = read_ghidra(data)
+    status = av_status if av_flagged else "match" if signature else "no_match"
+    result.update(status=status, signature=signature, ghidra=ghidra, ghidra_notice=ghidra_notice, antivirus=antivirus)
     result["warning_reasons"] = warning_reasons(result)
     result["evidence"] = observations(result, ghidra, signature)
+    if lookup_notice:
+        result["evidence"][0]["detail"] = lookup_notice
+    result["evidence"].insert(0, {"id": "AV", "label": "Kết quả từ bộ quét virus", "detail": engine_detail})
     if progress:
         progress("AI đang chuẩn bị phần giải thích…")
     result["report"], result["report_notice"] = generate_report(result, api_key, ollama_url)

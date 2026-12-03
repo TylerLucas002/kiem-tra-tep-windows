@@ -8,6 +8,7 @@ import sqlite3
 
 import streamlit as st
 
+from antivirus import fetch_eicar
 from behaviors import PLAIN_INDICATORS, warning_reasons
 from scan_service import check_upload, recommended_action
 from signatures import FAMILY_DEMOS, MALWARE_FAMILIES
@@ -44,12 +45,18 @@ def clear_result():
     st.session_state.pop("scan_result", None)
 
 
+def upload_changed():
+    clear_result()
+    st.session_state.pop("scanned_upload_id", None)
+
+
 def run_scan(data, filename, visitor):
     with st.status("Đang kiểm tra tệp…", expanded=True) as status:
-        st.write("Đang tìm tệp trùng trong danh sách đã biết.")
         result = check_upload(data, groq_key(), os.environ.get("PE_OLLAMA_URL", ""), progress=st.write)
         if result["status"] == "unavailable":
             status.update(label="Chưa kiểm tra được", state="error", expanded=False)
+        elif result["antivirus"]["status"] in {"partial", "unavailable"}:
+            status.update(label="Đã có kết quả một phần", state="error", expanded=False)
         else:
             status.update(label="Đã kiểm tra tệp", state="complete", expanded=False)
     st.session_state["scan_result"] = (filename, result)
@@ -85,7 +92,7 @@ def render_explanation(result, reasons, family):
     if reasons:
         st.markdown("**Vì sao cần xem thêm?**")
         st.markdown("\n".join(f"- {reason}" for reason in reasons))
-    elif not signature:
+    elif not signature and not result.get("antivirus"):
         st.write("Web đã so dấu vân tay của tệp với danh sách đã biết và chưa tìm được tệp trùng.")
     elif family and not signature["simulated"]:
         st.write(f"Theo {family.publisher}, {family.description}")
@@ -107,18 +114,28 @@ def render_explanation(result, reasons, family):
     else:
         st.caption("Chưa có phần giải thích của AI cho lần kiểm tra này.")
 
-    if not signature or not signature["simulated"]:
+    if result.get("antivirus") or not signature or not signature["simulated"]:
         st.markdown("**Nên làm gì tiếp?**")
         st.write(recommended_action(result))
 
 
 def render_details(filename, result):
     with st.expander("Chi tiết kỹ thuật"):
-        st.caption(f"Tệp Windows · {result['bits']}-bit · {result['size']:,} byte")
+        if result["bits"]:
+            st.caption(f"Tệp Windows · {result['bits']}-bit · {result['size']:,} byte")
+        else:
+            st.caption(f"Kích thước tệp · {result['size']:,} byte")
         st.caption("Dấu vân tay của tệp (SHA-256)")
         st.code(result["sha256"], language=None)
-        st.write(f"Chương trình bắt đầu tại `{result['entry']}` (RVA).")
-        st.caption(f"{result['section_count']} vùng trong tệp · {result['import_count']} chức năng được khai báo")
+        if result["bits"]:
+            st.write(f"Chương trình bắt đầu tại `{result['entry']}` (RVA).")
+            st.caption(f"{result['section_count']} vùng trong tệp · {result['import_count']} chức năng được khai báo")
+        if antivirus := result.get("antivirus"):
+            if antivirus["signature"]:
+                st.text(f"Tên nhận diện ClamAV — {antivirus['signature']}")
+            if antivirus["database_checked_at"]:
+                checked = datetime.fromisoformat(antivirus["database_checked_at"]).astimezone(LOCAL_TIME)
+                st.caption(f"Dữ liệu ClamAV được kiểm tra lần cuối lúc {checked:%H:%M %d/%m/%Y} (giờ Việt Nam).")
         if signature := result["signature"]:
             st.text(f"Mã trong danh sách — {signature['label']}")
         if ghidra := result["ghidra"]:
@@ -156,6 +173,23 @@ def render_result(filename, result):
         signature = result["signature"]
         family = MALWARE_FAMILIES.get(signature["family"]) if signature else None
         reasons = warning_reasons(result)
+        antivirus = result.get("antivirus", {})
+        av_status = antivirus.get("status")
+        if av_status == "detected":
+            st.error("ClamAV phát hiện dấu hiệu mã độc")
+            st.write(f"Tên nhận diện do bộ quét trả về — **{antivirus['signature']}**.")
+        elif av_status == "test":
+            st.success("ClamAV đã nhận ra mẫu kiểm thử EICAR")
+            st.write("Đây là tệp lành chuẩn để kiểm tra bộ quét virus có hoạt động.")
+        elif av_status == "partial":
+            st.warning("ClamAV chưa quét được toàn bộ tệp")
+            st.write("Tệp có phần bị khóa hoặc vượt giới hạn đọc của bộ quét.")
+        elif av_status == "unavailable":
+            st.warning("ClamAV chưa trả kết quả quét")
+            st.write("Có thể thử lại bằng cách bỏ tệp rồi chọn lại.")
+        elif av_status == "clear":
+            st.info("ClamAV chưa phát hiện mã độc trong lần quét này")
+
         if signature and signature["simulated"]:
             st.info("Đã nhận ra tệp mẫu")
             st.write("Đây là tệp lành dùng để thử kiểm tra.")
@@ -170,19 +204,19 @@ def render_result(filename, result):
             if family:
                 st.write(f"Loại **{family.plain_type}**")
             st.link_button("Đọc cảnh báo gốc", signature["source"])
-        elif reasons:
+        elif reasons and av_status not in {"test", "detected"}:
             st.warning("Cần kiểm tra thêm")
             st.write("Web thấy một dấu hiệu bất thường. Cần thêm thông tin để biết tệp có gây hại hay không.")
-        else:
+        elif not av_status:
             st.info("Chưa thấy dấu hiệu đáng ngờ")
             st.write("Kết quả này áp dụng cho phần web đã đọc.")
 
         if result["ghidra_notice"]:
             st.caption("Web mới đọc được một phần thông tin của tệp.")
 
-        show_explanation = not signature or not signature["simulated"] or result["report"]
+        show_explanation = av_status or not signature or not signature["simulated"] or result["report"]
         if show_explanation:
-            with st.expander("Xem lý do và bước tiếp theo", expanded=not signature), st.container(key="explanation_card"):
+            with st.expander("Xem lý do và bước tiếp theo", expanded=bool(av_status) or not signature), st.container(key="explanation_card"):
                 render_explanation(result, reasons, family)
         render_details(filename, result)
 
@@ -224,16 +258,18 @@ def render_published_lookup():
 def render_scan(visitor):
     with st.container(border=True, key="upload_card"):
         st.subheader("Chọn tệp từ máy tính")
-        st.caption("Dùng tệp Windows có tên kết thúc bằng .exe.")
+        st.caption("Chọn một tệp tối đa 10 MB. Web tự quét ngay sau khi tệp được tải lên.")
         upload = st.file_uploader(
-            "Chọn tệp Windows để kiểm tra", type=["exe"], max_upload_size=10,
-            on_change=clear_result, label_visibility="collapsed",
+            "Chọn tệp để kiểm tra", max_upload_size=10,
+            on_change=upload_changed, label_visibility="collapsed",
         )
-        scan_upload = st.button("Kiểm tra ngay", type="primary", disabled=upload is None, width="stretch")
 
     results = st.container()
     with st.expander("Thử bằng tệp có sẵn"):
         st.write("Có thể thử ngay với tệp lành đã chuẩn bị sẵn.")
+        eicar_scan = st.button("Thử bộ quét bằng EICAR", key="eicar_scan", width="stretch")
+        st.caption("Web lấy mẫu EICAR chuẩn và quét ngay trên máy chủ.")
+        st.divider()
         quick_scan = choose_sample(QUICK_SAMPLES, "quick", "Chọn kết quả muốn thử")
     with st.expander("Thêm mẫu để thử"):
         more_scan = choose_sample(MORE_SAMPLES, "more", "Chọn tệp mẫu")
@@ -242,8 +278,15 @@ def render_scan(visitor):
         render_published_lookup()
 
     with results:
-        if scan_upload and upload is not None:
+        if upload is not None and st.session_state.get("scanned_upload_id") != upload.file_id:
             run_scan(upload.getvalue(), upload.name, visitor)
+            st.session_state["scanned_upload_id"] = upload.file_id
+        elif eicar_scan:
+            clear_result()
+            try:
+                run_scan(fetch_eicar(), "eicar.com.txt", visitor)
+            except (OSError, ValueError):
+                st.error("Chưa lấy được mẫu EICAR. Có thể thử lại sau.")
         elif sample := quick_scan or more_scan:
             data, filename = sample
             run_scan(data, filename, visitor)
@@ -306,7 +349,7 @@ view = st.segmented_control(
     default="Kiểm tra tệp", required=True, label_visibility="collapsed",
 )
 if view == "Kiểm tra tệp":
-    st.write("Xem tệp có dấu hiệu mã độc cần chú ý. Web kiểm tra bằng cách đọc tệp.")
+    st.write("Quét virus trong tệp bằng ClamAV và đọc kết quả bằng tiếng Việt. Web kiểm tra tệp trên máy chủ mà không mở chạy tệp.")
     render_scan(visitor)
 else:
     render_history(visitor)
