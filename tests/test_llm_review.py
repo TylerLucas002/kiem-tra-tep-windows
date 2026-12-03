@@ -15,11 +15,12 @@ def review_context(status="clear", alert=None, signature=None, indicator=False, 
     })
 
 
-def proposed_review(verdict, sources, malware_type="unknown"):
+def proposed_review(verdict, supporting, malware_type="unknown", secondary="none"):
     return {
         "verdict": verdict,
         "malware_type": malware_type,
-        "evidence_ids": sources,
+        "supporting_evidence": supporting,
+        "secondary_evidence": secondary,
         "assessment": "Nhận định cần đọc cùng các bằng chứng đã thu thập.",
         "missing_information": "Chưa có quan sát về hành vi của chương trình khi chạy.",
     }
@@ -36,16 +37,19 @@ class TestReviewGrounding(unittest.TestCase):
         self.assertNotIn("untrusted_string", str(facts))
         self.assertNotIn("SHA", facts)
         self.assertEqual(schema["properties"]["malware_type"]["enum"], ["unknown"])
-        proposal = proposed_review("suspicious", ["AV", "FLAG1", "GetSystemMetrics"])
-        self.assertEqual(validate_review(proposal, context)["verdict"], "suspicious")
-        for sources in (["AV"], ["AV", "FLAG1", "missing_source"]):
-            with self.subTest(sources=sources), self.assertRaises(ValueError):
-                validate_review(proposed_review("suspicious", sources), context)
+        self.assertEqual(schema["properties"]["supporting_evidence"]["enum"], ["FLAG1"])
+        proposal = proposed_review("suspicious", "FLAG1", secondary="GHIDRA")
+        review = validate_review(proposal, context)
+        self.assertEqual(review["verdict"], "suspicious")
+        self.assertEqual(review["evidence_ids"], ["AV", "FLAG1", "GHIDRA"])
+        for supporting, secondary in [("AV", "GHIDRA"), ("FLAG1", "missing_source")]:
+            with self.subTest(supporting=supporting, secondary=secondary), self.assertRaises(ValueError):
+                validate_review(proposed_review("suspicious", supporting, secondary=secondary), context)
 
     def test_known_trojan_category_requires_explicit_av_label(self):
         for alert, permitted in [("Win.Trojan.Example", True), ("Win.Malware.Generic", False)]:
             context = review_context("detected", alert)
-            proposal = proposed_review("malware_likely", ["AV"], "trojan")
+            proposal = proposed_review("malware_likely", "AV", "trojan")
             with self.subTest(alert=alert):
                 if permitted:
                     self.assertEqual(validate_review(proposal, context)["malware_type"], "trojan")
@@ -57,23 +61,23 @@ class TestReviewGrounding(unittest.TestCase):
         signature = {"simulated": False, "type": "Ransomware", "description": "Đối chiếu mẫu đã công bố."}
         context = review_context(signature=signature)
         with self.assertRaises(ValueError):
-            validate_review(proposed_review("malware_likely", ["AV"], "ransomware"), context)
-        report = validate_review(proposed_review("malware_likely", ["AV", "SHA"], "ransomware"), context)
+            validate_review(proposed_review("malware_likely", "AV", "ransomware"), context)
+        report = validate_review(proposed_review("malware_likely", "SHA", "ransomware"), context)
         self.assertEqual(report["malware_type"], "ransomware")
 
     def test_eicar_and_simulated_trojan_stay_under_test_samples(self):
         signature = {"simulated": True, "type": "Trojan", "description": "Trojan mô phỏng."}
-        for context, sources in [(review_context("test"), ["AV"]), (review_context(signature=signature), ["AV", "SHA"])]:
-            report = validate_review(proposed_review("test_sample", sources), context)
+        for context, supporting in [(review_context("test"), "AV"), (review_context(signature=signature), "SHA")]:
+            report = validate_review(proposed_review("test_sample", supporting), context)
             self.assertEqual(report["malware_type"], "unknown")
             with self.assertRaises(ValueError):
-                validate_review(proposed_review("malware_likely", sources, "trojan"), context)
+                validate_review(proposed_review("malware_likely", supporting, "trojan"), context)
 
     def test_incomplete_av_scan_cannot_return_no_signs_without_a_scan(self):
         for status in ("partial", "unavailable"):
             context = review_context(status)
             with self.subTest(status=status), self.assertRaises(ValueError):
-                validate_review(proposed_review("no_signs", ["AV"]), context)
+                validate_review(proposed_review("no_signs", "AV"), context)
 
 
 if __name__ == "__main__":

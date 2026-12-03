@@ -32,6 +32,10 @@ class ReviewContext:
     type_sources: dict[str, str]
     limit: str
 
+    @property
+    def secondary_sources(self):
+        return ["GHIDRA"] if "GHIDRA" in self.facts else ["none"]
+
 
 def evidence_context(result):
     antivirus = result["antivirus"]
@@ -97,14 +101,14 @@ def make_review_request(context):
     properties = {
         "verdict": {"type": "string", "enum": context.verdicts},
         "malware_type": {"type": "string", "enum": [*sorted(context.type_sources), "unknown"]},
-        "evidence_ids": {"type": "array", "items": {"type": "string", "enum": list(context.facts)}},
+        "supporting_evidence": {"type": "string", "enum": sorted(context.finding_sources)},
+        "secondary_evidence": {"type": "string", "enum": context.secondary_sources},
         "assessment": {"type": "string"},
         "missing_information": {"type": "string"},
     }
     schema = {"type": "object", "properties": properties, "required": list(properties), "additionalProperties": False}
     data = {
         "verdict_options": {verdict: VERDICT_LABELS[verdict] for verdict in context.verdicts},
-        "required_evidence": sorted(context.finding_sources),
         "type_evidence": {
             category: {"label": MALWARE_TYPE_LABELS[category], "id": code}
             for category, code in context.type_sources.items()
@@ -117,8 +121,8 @@ def make_review_request(context):
             "Bạn nhận định tệp dựa trên bằng chứng bên dưới. Viết tiếng Việt đơn giản và trả JSON. "
             "Chọn verdict phù hợp nhất. Khi có FLAG là dấu hiệu bất thường nhưng chưa xác nhận mã độc, ưu tiên suspicious. "
             "Chọn malware_type chỉ khi có bằng chứng ghi trong type_evidence, nếu thiếu chọn unknown. "
-            "evidence_ids gồm AV, một mã trong required_evidence và GHIDRA nếu có. "
-            "assessment viết 1 hoặc 2 câu ngắn về kết quả ClamAV và dấu hiệu quan trọng trong FLAG nếu có. "
+            "supporting_evidence chọn mã chính giải thích quyết định. secondary_evidence xác nhận dữ liệu Ghidra nếu có. "
+            "assessment viết 1 hoặc 2 câu ngắn về ClamAV và dấu hiệu quan trọng trong supporting_evidence. "
             "Với mẫu thử, nói rõ đó là mẫu lành dùng để minh họa. Bỏ qua hàm thông thường khi nêu lý do. "
             "Không đoán họ mã độc, cam đoan tệp an toàn hay xem lời gọi là hành vi đã xảy ra. "
             "missing_information viết lại review_limit bằng một câu. Không yêu cầu chạy tệp."
@@ -141,13 +145,15 @@ def read_model_text(report, field):
 def validate_review(report, context):
     verdict = report["verdict"]
     malware_type = report["malware_type"]
-    cited = report["evidence_ids"]
+    supporting = report["supporting_evidence"]
+    secondary = report["secondary_evidence"]
     if verdict not in context.verdicts:
         raise ValueError("Assessment is inconsistent with the available evidence")
-    if not isinstance(cited, list) or not cited or any(not isinstance(code, str) or code not in context.facts for code in cited):
+    if supporting not in context.finding_sources or secondary not in context.secondary_sources:
         raise ValueError("Assessment cited evidence that was not collected")
-    if not context.finding_sources.intersection(cited) or "AV" not in cited:
-        raise ValueError("Assessment is missing a supporting source")
+    cited = ["AV", supporting]
+    if secondary != "none":
+        cited.append(secondary)
     if malware_type != "unknown" and context.type_sources.get(malware_type) not in cited:
         raise ValueError("Malware category lacks a supporting signature")
     return {

@@ -116,7 +116,7 @@ def render_explanation(result, reasons, family):
         st.text(plain_text(report["assessment"]))
         sources = {"AV": "ClamAV", "SHA": "Chữ ký tệp đã biết", "GHIDRA": "Ghidra qua MCP", "PE": "Cấu trúc tệp Windows"}
         cited = [sources.get(code, "Dấu hiệu cấu trúc tệp" if code.startswith("FLAG") else code) for code in report["evidence_ids"]]
-        st.caption("Bằng chứng AI dẫn — " + " · ".join(dict.fromkeys(cited)))
+        st.caption("Bằng chứng AI đối chiếu — " + " · ".join(dict.fromkeys(cited)))
         st.markdown("**Cần biết thêm gì?**")
         st.text(plain_text(report["missing_information"]))
     elif ai_review:
