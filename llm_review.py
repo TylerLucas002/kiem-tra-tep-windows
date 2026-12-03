@@ -3,6 +3,7 @@ import json
 import re
 
 from behaviors import PLAIN_INDICATORS
+from signatures import TROJAN_DEMO_LABEL
 
 
 VERDICT_LABELS = {
@@ -31,10 +32,24 @@ class ReviewContext:
     finding_sources: set[str]
     type_sources: dict[str, str]
     limit: str
+    trojan_demo: bool
+
+    @property
+    def type_field(self):
+        return "simulated_type" if self.trojan_demo else "malware_type"
 
     @property
     def secondary_sources(self):
         return ["GHIDRA"] if "GHIDRA" in self.facts else ["none"]
+
+
+def is_trojan_demo(result):
+    signature = result.get("signature")
+    return bool(
+        signature and signature["simulated"] and signature.get("label") == TROJAN_DEMO_LABEL
+        and signature["type"] == "Trojan" and result.get("antivirus", {}).get("status") == "clear"
+        and not result.get("indicators")
+    )
 
 
 def evidence_context(result):
@@ -48,7 +63,13 @@ def evidence_context(result):
         facts[code] = f"Khi đọc cấu trúc tệp, web thấy {detail[0].lower()}{detail[1:]}"
     if av_status == "detected" and antivirus["signature"]:
         facts["AV"] += f" Tên nhận diện ClamAV là {antivirus['signature']}."
-    if signature and signature["simulated"]:
+    trojan_demo = is_trojan_demo(result)
+    if trojan_demo:
+        facts["SHA"] = (
+            f"Dấu vân tay SHA-256 khớp {TROJAN_DEMO_LABEL}, một mẫu lành trong kho mô phỏng của web. "
+            "Kho thử gắn nhãn Trojan cho mẫu này để minh họa cách AI đọc căn cứ phân loại."
+        )
+    elif signature and signature["simulated"]:
         facts["SHA"] = "Khớp dấu vân tay của một tệp lành dùng để minh họa."
     elif signature is None:
         # An unmatched hash describes the scope of the lookup and adds no evidence about harm.
@@ -56,7 +77,9 @@ def evidence_context(result):
 
     # An explicit class label can support a type. Generic alerts and individual API calls cannot.
     type_sources = {}
-    if signature and not signature["simulated"]:
+    if trojan_demo:
+        type_sources["trojan"] = "SHA"
+    elif signature and not signature["simulated"]:
         category = (signature["type"] or "").casefold()
         if category in MALWARE_TYPE_LABELS and category != "unknown":
             type_sources[category] = "SHA"
@@ -70,6 +93,8 @@ def evidence_context(result):
         verdicts = ["test_sample"]
         finding_sources = {"AV"} if av_status == "test" else {"SHA"}
         limit = "Ca này chỉ thử mẫu lành chuẩn bị sẵn. Chưa đo khả năng phát hiện mã độc thật."
+        if trojan_demo:
+            limit = "Ca này chỉ minh họa AI đọc nhãn Trojan từ kho mô phỏng. Chưa đo khả năng phát hiện Trojan thật."
     elif signature and not signature["simulated"]:
         verdicts = ["malware_likely", "suspicious"]
         finding_sources = {"SHA"}
@@ -95,13 +120,13 @@ def evidence_context(result):
     for item in result["evidence"]:
         if item["id"] not in {"AV", "GHIDRA", "PE", "SHA"} | flags:
             facts[item["id"]] += " Nguồn quan sát — " + item["label"].split(" · ", 1)[-1] + "."
-    return ReviewContext(facts, verdicts, finding_sources, type_sources, limit)
+    return ReviewContext(facts, verdicts, finding_sources, type_sources, limit, trojan_demo)
 
 
 def make_review_request(context):
     properties = {
         "verdict": {"type": "string", "enum": context.verdicts},
-        "malware_type": {"type": "string", "enum": [*sorted(context.type_sources), "unknown"]},
+        context.type_field: {"type": "string", "enum": [*sorted(context.type_sources), "unknown"]},
         "supporting_evidence": {"type": "string", "enum": sorted(context.finding_sources)},
         "secondary_evidence": {"type": "string", "enum": context.secondary_sources},
         "missing_information": {"type": "string"},
@@ -116,11 +141,17 @@ def make_review_request(context):
         "facts": context.facts,
         "review_limit": context.limit,
     }
+    type_instruction = "Chọn malware_type theo type_evidence nếu có căn cứ, nếu thiếu chọn unknown. "
+    if context.trojan_demo:
+        type_instruction = (
+            "Đây là bài thử phân loại nhãn mô phỏng. simulated_type ghi loại được gắn trong type_evidence, "
+            "chọn unknown chỉ khi danh sách type_evidence trống. verdict vẫn là test_sample cho tệp lành. "
+        )
     messages = [
         {"role": "system", "content": (
             "Bạn nhận định tệp dựa trên bằng chứng bên dưới. Viết tiếng Việt đơn giản và trả JSON. "
             "Chọn verdict phù hợp nhất. Khi có FLAG là dấu hiệu bất thường nhưng chưa xác nhận mã độc, ưu tiên suspicious. "
-            "Chọn malware_type chỉ khi có bằng chứng ghi trong type_evidence, nếu thiếu chọn unknown. "
+            f"{type_instruction}"
             "supporting_evidence chọn mã chính giải thích quyết định. secondary_evidence xác nhận dữ liệu Ghidra nếu có. "
             "Không đoán họ mã độc, cam đoan tệp an toàn hay xem lời gọi là hành vi đã xảy ra. "
             "missing_information viết lại review_limit bằng một câu. Không yêu cầu chạy tệp."
@@ -142,7 +173,7 @@ def read_model_text(report, field):
 
 def validate_review(report, context):
     verdict = report["verdict"]
-    malware_type = report["malware_type"]
+    category = report[context.type_field]
     supporting = report["supporting_evidence"]
     secondary = report["secondary_evidence"]
     if verdict not in context.verdicts:
@@ -152,12 +183,15 @@ def validate_review(report, context):
     cited = ["AV", supporting]
     if secondary != "none":
         cited.append(secondary)
-    if malware_type != "unknown" and context.type_sources.get(malware_type) not in cited:
+    if category != "unknown" and context.type_sources.get(category) not in cited:
         raise ValueError("Malware category lacks a supporting signature")
-    return {
+    review = {
         "verdict": verdict,
-        "malware_type": malware_type,
+        "malware_type": "unknown" if context.trojan_demo else category,
         "assessment": " ".join(context.facts[code] for code in dict.fromkeys(("AV", supporting))),
         "missing_information": read_model_text(report, "missing_information"),
         "evidence_ids": list(dict.fromkeys(cited)),
     }
+    if context.trojan_demo:
+        review["simulated_type"] = category
+    return review

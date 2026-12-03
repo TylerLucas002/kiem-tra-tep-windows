@@ -6,13 +6,13 @@ import os
 from pathlib import Path
 import sqlite3
 
-from signatures import FAMILY_DEMOS, MALWARE_FAMILIES
+from signatures import FAMILY_DEMOS, MALWARE_FAMILIES, TROJAN_DEMO_FILE, TROJAN_DEMO_LABEL
 
 HERE = Path(__file__).resolve().parent
 DB_PATH = Path(os.environ.get("PE_SCAN_DB", Path.home() / ".local/share/pe-review/scans.sqlite3"))
 DEMO_SIGNATURES = (
     ("entry_import_demo.exe", "DEMO-01", None, None, "SHA-256 khớp DEMO-01. Đây là chữ ký mô phỏng cho một tệp lành đọc kích thước màn hình."),
-    ("demo_trojan.exe", "DEMO-02", None, "Trojan", "SHA-256 khớp DEMO-02. Tệp lành này chỉ in một dòng chữ và được gắn nhãn Trojan để thử đối chiếu chữ ký."),
+    (TROJAN_DEMO_FILE, TROJAN_DEMO_LABEL, None, "Trojan", "SHA-256 khớp DEMO-02. Tệp lành này chỉ in một dòng chữ và được gắn nhãn Trojan để thử đối chiếu chữ ký."),
     *(
         (filename, label, family, MALWARE_FAMILIES[family].category, f"Tệp lành {label} chỉ in một dòng chữ và được gắn nhãn {family} để thử đối chiếu chữ ký.")
         for family, (filename, label) in FAMILY_DEMOS.items()

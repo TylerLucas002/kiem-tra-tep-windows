@@ -11,9 +11,9 @@ import streamlit as st
 
 from antivirus import fetch_eicar
 from behaviors import PLAIN_INDICATORS, warning_reasons
-from llm_review import MALWARE_TYPE_LABELS, VERDICT_LABELS
+from llm_review import MALWARE_TYPE_LABELS, VERDICT_LABELS, is_trojan_demo
 from scan_service import check_upload, recommended_action
-from signatures import FAMILY_DEMOS, MALWARE_FAMILIES
+from signatures import FAMILY_DEMOS, MALWARE_FAMILIES, TROJAN_DEMO_FILE, TROJAN_DEMO_LABEL
 from storage import list_scans, load_scan, lookup_signature, prepare_store, save_scan
 
 HERE = Path(__file__).resolve().parent
@@ -21,10 +21,10 @@ APP_TITLE = "Kiểm tra tệp virus"
 QUICK_SAMPLES = {
     "Chưa thấy dấu hiệu": ("hello.exe", "Tệp chỉ in một dòng chữ."),
     "Cần kiểm tra thêm": ("demo_can_kiem_tra.exe", "Tệp lành có một dấu hiệu để thử phần cảnh báo và giải thích của AI."),
-    "Nhận ra tệp đã biết": ("demo_trojan.exe", "Tệp chỉ in một dòng chữ và có sẵn tên trong danh sách thử."),
 }
 MORE_SAMPLES = {
     "Chỉ đọc kích thước màn hình": ("entry_import_demo.exe", "Thử xem web đọc được chức năng này từ tệp."),
+    "Trojan mô phỏng": (TROJAN_DEMO_FILE, "Tệp lành chỉ in một dòng chữ và có nhãn Trojan trong kho thử."),
     **{
         f"Thử nhãn {family}": (filename, "Tệp lành chỉ in một dòng chữ.")
         for family, (filename, _) in FAMILY_DEMOS.items()
@@ -104,17 +104,23 @@ def render_explanation(result, reasons, family):
         st.write(f"Theo {family.publisher}, {family.description}")
 
     if verdict:
+        trojan_demo = is_trojan_demo(result)
         st.markdown("**Nhận định của AI**")
         if verdict in {"suspicious", "malware_likely"}:
             st.warning(VERDICT_LABELS[verdict])
         else:
             st.info(VERDICT_LABELS[verdict])
-        if verdict in {"suspicious", "malware_likely", "inconclusive"}:
+        if trojan_demo:
+            st.markdown("**Loại AI chọn trong ca mô phỏng**")
+            st.text(MALWARE_TYPE_LABELS[report.get("simulated_type", "unknown")])
+        elif verdict in {"suspicious", "malware_likely", "inconclusive"}:
             st.markdown("**Loại mã độc nghi ngờ**")
             st.text(MALWARE_TYPE_LABELS[report["malware_type"]])
         st.markdown("**Vì sao AI nhận định như vậy?**")
         st.text(plain_text(report["assessment"]))
         sources = {"AV": "ClamAV", "SHA": "Chữ ký tệp đã biết", "GHIDRA": "Ghidra qua MCP", "PE": "Cấu trúc tệp Windows"}
+        if trojan_demo:
+            sources["SHA"] = f"Chữ ký mô phỏng {TROJAN_DEMO_LABEL} (SHA-256)"
         cited = [sources.get(code, "Dấu hiệu cấu trúc tệp" if code.startswith("FLAG") else code) for code in report["evidence_ids"]]
         st.caption("Bằng chứng AI đối chiếu — " + " · ".join(dict.fromkeys(cited)))
         st.markdown("**Cần biết thêm gì?**")
@@ -214,7 +220,10 @@ def render_result(filename, result):
         elif av_status == "clear":
             st.info("ClamAV chưa phát hiện mã độc trong lần quét này")
 
-        if signature and signature["simulated"]:
+        if is_trojan_demo(result):
+            st.info("Mô phỏng Trojan · tệp lành")
+            st.write("Tệp mẫu chỉ in một dòng chữ. Nhãn Trojan được lấy từ kho mô phỏng của web.")
+        elif signature and signature["simulated"]:
             st.info("Đã nhận ra tệp mẫu")
             st.write("Đây là tệp lành dùng để thử kiểm tra.")
             if family:
@@ -290,9 +299,13 @@ def render_scan(visitor):
 
     results = st.container()
     with st.expander("Thử bằng tệp có sẵn", icon=":material/science:"):
-        st.write("Có thể thử ngay với tệp lành đã chuẩn bị sẵn.")
-        eicar_scan = st.button("Thử bộ quét bằng EICAR", key="eicar_scan", width="stretch")
-        st.caption("Web lấy mẫu EICAR chuẩn và quét ngay trên máy chủ.")
+        eicar, trojan = st.columns(2)
+        with eicar:
+            eicar_scan = st.button("Thử bộ quét bằng EICAR", key="eicar_scan", width="stretch")
+            st.caption("Thử xem ClamAV có nhận ra mẫu kiểm thử chuẩn.")
+        with trojan:
+            trojan_scan = st.button("Thử mô phỏng Trojan", key="trojan_scan", width="stretch")
+            st.caption("Xem AI phân loại theo nhãn mô phỏng của một tệp lành.")
         st.divider()
         quick_scan = choose_sample(QUICK_SAMPLES, "quick", "Chọn kết quả muốn thử")
     with st.expander("Thêm mẫu để thử", icon=":material/folder_open:"):
@@ -311,6 +324,8 @@ def render_scan(visitor):
                 run_scan(fetch_eicar(), "eicar.com.txt", visitor)
             except (OSError, ValueError):
                 st.error("Chưa lấy được mẫu EICAR. Có thể thử lại sau.")
+        elif trojan_scan:
+            run_scan((HERE / "samples" / TROJAN_DEMO_FILE).read_bytes(), TROJAN_DEMO_FILE, visitor)
         elif sample := quick_scan or more_scan:
             data, filename = sample
             run_scan(data, filename, visitor)

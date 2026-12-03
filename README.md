@@ -13,9 +13,9 @@ Chọn một tệp tối đa 10 MB. Web tự quét bằng ClamAV ngay sau khi t�
 
 ## Demo và giới hạn
 
-- Mở **Thử bằng tệp có sẵn** rồi chọn **Chưa thấy dấu hiệu**, **Cần kiểm tra thêm** hoặc **Nhận ra tệp đã biết**. **Kiểm tra mẫu này** chạy toàn bộ luồng. **Tải tệp mẫu** cho phép thử lại bằng ô tải tệp.
+- Mở **Thử bằng tệp có sẵn** rồi chọn **Chưa thấy dấu hiệu** hoặc **Cần kiểm tra thêm**. **Kiểm tra mẫu này** chạy toàn bộ luồng. **Tải tệp mẫu** cho phép thử lại bằng ô tải tệp.
 - **Thử bộ quét bằng EICAR** tải mẫu lành EICAR chuẩn ngay trên máy chủ và đưa qua cùng luồng quét. Kết quả thử thành công cần có nhận diện EICAR từ chính ClamAV. [Tệp kiểm thử EICAR](https://www.eicar.org/download-anti-malware-testfile/)
-- Để thử nhận diện một loại mô phỏng, chọn `samples/demo_trojan.exe` trong ô tải lên. SHA-256 của chương trình in một dòng chữ này khớp **DEMO-02**, với nhãn mô phỏng **Trojan**.
+- **Thử mô phỏng Trojan** quét `samples/demo_trojan.exe`, tệp lành chỉ in một dòng chữ. Web hiển thị kết quả ClamAV thật và đối chiếu SHA-256 với **DEMO-02**. AI chọn loại trong mô phỏng và dẫn chữ ký thử làm căn cứ. Có thể tải tệp trong **Thêm mẫu để thử** để chạy lại bằng ô tải lên.
 - Để thử cảnh báo khi chưa có chữ ký khớp, tải `samples/demo_can_kiem_tra.exe` hoặc chọn **Cần kiểm tra thêm**. Chương trình chỉ đọc và in chiều rộng màn hình. Vùng `.lab` chỉ chứa chữ minh họa, được đặt quyền ghi và thực thi trong tệp mẫu để kích hoạt cảnh báo. Hash của tệp được để ngoài kho chữ ký.
 - Mở **Thêm mẫu để thử** để thử mẫu đọc kích thước màn hình hoặc chọn mẫu minh họa cho Akira, LummaC2 hoặc AsyncRAT. Ba tệp mô phỏng theo họ được tạo từ `samples/demo_family.c`, mỗi tệp chỉ in một dòng nhãn và có SHA-256 riêng trong kho mô phỏng.
 - **Xem thông tin mẫu đã biết** tra một SHA-256 đã công bố của họ được chọn. Kho hiện có 21 chữ ký công khai cho 3 họ mã độc. [Akira, 10 mã Windows từ CISA](https://www.cisa.gov/sites/default/files/2024-04/aa24-109a-stopransomware-akira-ransomware_2.pdf#page=7) · [LummaC2, 4 mã từ bảng 6 của FBI và CISA](https://www.fbi.gov/file-repository/cyber-alerts/threat-actors-deploy-lummac2-malware-to-exfiltrate-sensitive-data-from-organizations-052125.pdf#page=9) · [AsyncRAT, 7 mã từ mục AsyncRAT của Unit 42](https://unit42.paloaltonetworks.com/dll-hijacking-techniques/)

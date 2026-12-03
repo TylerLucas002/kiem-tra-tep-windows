@@ -4,6 +4,7 @@ import unittest
 from antivirus import ENGINE_MESSAGES
 from behaviors import SECTION_INDICATOR, observations
 from llm_review import evidence_context, make_review_request, validate_review
+from signatures import TROJAN_DEMO_LABEL
 
 
 def review_context(status="clear", alert=None, signature=None, indicator=False, ghidra=None):
@@ -11,6 +12,7 @@ def review_context(status="clear", alert=None, signature=None, indicator=False, 
     return evidence_context({
         "antivirus": {"status": status, "signature": alert},
         "signature": signature,
+        "indicators": pe["indicators"],
         "evidence": [{"id": "AV", "detail": ENGINE_MESSAGES[status]}] + observations(pe, ghidra, signature),
     })
 
@@ -66,13 +68,35 @@ class TestReviewGrounding(unittest.TestCase):
         report = validate_review(proposed_review("malware_likely", "SHA", "ransomware"), context)
         self.assertEqual(report["malware_type"], "ransomware")
 
-    def test_eicar_and_simulated_trojan_stay_under_test_samples(self):
+    def test_eicar_and_other_simulated_matches_stay_under_test_samples(self):
         signature = {"simulated": True, "type": "Trojan", "description": "Trojan mô phỏng."}
         for context, supporting in [(review_context("test"), "AV"), (review_context(signature=signature), "SHA")]:
             report = validate_review(proposed_review("test_sample", supporting), context)
             self.assertEqual(report["malware_type"], "unknown")
             with self.assertRaises(ValueError):
                 validate_review(proposed_review("malware_likely", supporting, "trojan"), context)
+
+    def test_trojan_demo_type_is_limited_to_the_verified_fixture_and_references_simulated_sha(self):
+        demo = {"simulated": True, "label": TROJAN_DEMO_LABEL, "type": "Trojan", "description": "Trojan mô phỏng."}
+        review = proposed_review("test_sample", "SHA", "trojan")
+        review["simulated_type"] = review.pop("malware_type")
+        context = review_context(signature=demo)
+        self.assertNotIn("malware_type", make_review_request(context)[1]["properties"])
+        result = validate_review(review, context)
+        self.assertEqual(result["evidence_ids"], ["AV", "SHA"])
+        self.assertEqual(result["verdict"], "test_sample")
+        self.assertEqual(result["simulated_type"], "trojan")
+        self.assertEqual(result["malware_type"], "unknown")
+        self.assertIn(TROJAN_DEMO_LABEL, result["assessment"])
+        self.assertIn("kho mô phỏng", result["assessment"])
+        for guarded in (
+            review_context(signature={**demo, "label": "DEMO-OTHER"}),
+            review_context("partial", signature=demo),
+            review_context(signature=demo, indicator=True),
+            review_context("detected", alert="Win.Malware.Generic", signature=demo),
+        ):
+            with self.assertRaises(ValueError):
+                validate_review(proposed_review("test_sample", "SHA", "trojan"), guarded)
 
     def test_incomplete_av_scan_cannot_return_no_signs_without_a_scan(self):
         for status in ("partial", "unavailable"):

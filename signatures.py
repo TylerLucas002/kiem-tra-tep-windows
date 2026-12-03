@@ -1,6 +1,10 @@
 from dataclasses import dataclass
 
 
+TROJAN_DEMO_FILE = "demo_trojan.exe"
+TROJAN_DEMO_LABEL = "DEMO-02"
+
+
 @dataclass(frozen=True)
 class MalwareFamily:
     category: str
