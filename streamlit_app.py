@@ -5,6 +5,7 @@ from pathlib import Path
 import re
 import secrets
 import sqlite3
+import string
 
 import streamlit as st
 
@@ -29,6 +30,7 @@ MORE_SAMPLES = {
 }
 STATUS_LABELS = {"match": "Có trong danh sách", "no_match": "Chưa có trong danh sách", "unavailable": "Chưa kiểm tra được"}
 LOCAL_TIME = timezone(timedelta(hours=7))
+FILENAME_ESCAPES = str.maketrans({character: f"\\{character}" for character in string.punctuation})
 
 
 def groq_key():
@@ -43,6 +45,7 @@ def groq_key():
 
 def clear_result():
     st.session_state.pop("scan_result", None)
+    st.session_state.pop("recent_scan_notice", None)
 
 
 def upload_changed():
@@ -292,14 +295,55 @@ def render_scan(visitor):
         elif sample := quick_scan or more_scan:
             data, filename = sample
             run_scan(data, filename, visitor)
+        if notice := st.session_state.pop("recent_scan_notice", None):
+            st.warning(notice)
         if saved := st.session_state.get("scan_result"):
             render_result(*saved)
 
 
-def history_label(row):
+def scan_time_label(row):
     scanned_at = datetime.fromisoformat(row["scanned_at"]).astimezone(LOCAL_TIME)
-    date = scanned_at.strftime("%H:%M · %d/%m/%Y")
-    return f"{row['filename']} · {date}"
+    return scanned_at.strftime("%H:%M · %d/%m/%Y")
+
+
+def open_recent_scan(scan_id):
+    try:
+        if saved := load_scan(st.session_state["visitor"], scan_id):
+            st.session_state["scan_result"] = saved
+            return
+    except (sqlite3.Error, OSError):
+        pass
+    st.session_state["recent_scan_notice"] = "Chưa mở lại được kết quả đã lưu."
+
+
+def render_scan_guide():
+    st.subheader("Web quét thế nào?")
+    st.markdown("**Quét tệp.** ClamAV đọc nội dung tệp để tìm dấu hiệu mã độc.")
+    st.markdown("**Xem thêm với tệp Windows.** Ghidra đọc cấu trúc chương trình để tìm điểm cần chú ý.")
+    st.markdown("**Giải thích kết quả.** AI nói rõ web tìm thấy gì và khi nào nên xem thêm.")
+    st.caption("Web chỉ đọc tệp trên máy chủ.")
+
+
+def render_recent_scans(visitor):
+    st.subheader("Tệp quét gần đây")
+    try:
+        prepare_store()
+        rows = list_scans(visitor)[:3]
+    except (sqlite3.Error, OSError):
+        st.caption("Chưa tải được danh sách tệp gần đây.")
+        return
+    if not rows:
+        st.caption("Danh sách sẽ hiện sau lần quét đầu tiên.")
+        return
+
+    for row in rows:
+        with st.container(gap=None):
+            filename = " ".join(row["filename"].splitlines()).translate(FILENAME_ESCAPES)
+            st.button(
+                filename, key=f"recent_scan_{row['id']}", icon=":material/description:",
+                width="stretch", on_click=open_recent_scan, args=(row["id"],),
+            )
+            st.caption(scan_time_label(row))
 
 
 def render_history(visitor):
@@ -312,7 +356,10 @@ def render_history(visitor):
         return
     if rows:
         options = {row["id"]: row for row in rows}
-        selected = st.selectbox("Chọn kết quả muốn xem lại", list(options), format_func=lambda key: history_label(options[key]))
+        selected = st.selectbox(
+            "Chọn kết quả muốn xem lại", list(options),
+            format_func=lambda key: f"{options[key]['filename']} · {scan_time_label(options[key])}",
+        )
         try:
             if saved := load_scan(visitor, selected):
                 render_result(*saved)
@@ -340,18 +387,25 @@ def render_history(visitor):
                         st.error("Chưa mở được lịch sử.")
 
 
-st.set_page_config(page_title="Kiểm tra tệp Windows", page_icon="🛡️", layout="centered")
+st.set_page_config(page_title="Kiểm tra tệp Windows", page_icon="🛡️", layout="wide")
 st.html(HERE / "upload_ui.html", unsafe_allow_javascript=True)
-st.title("Kiểm tra tệp Windows")
 if "visitor" not in st.session_state:
     st.session_state["visitor"] = secrets.token_hex(24)
 visitor = st.session_state["visitor"]
-view = st.segmented_control(
-    "Chọn trang", ["Kiểm tra tệp", "Lịch sử"],
-    default="Kiểm tra tệp", required=True, label_visibility="collapsed",
-)
+with st.container(key="page_intro"):
+    st.title("Kiểm tra tệp Windows")
+    view = st.segmented_control(
+        "Chọn trang", ["Kiểm tra tệp", "Lịch sử"],
+        default="Kiểm tra tệp", required=True, label_visibility="collapsed",
+    )
 if view == "Kiểm tra tệp":
-    st.write("Quét virus trong tệp bằng ClamAV và đọc kết quả bằng tiếng Việt. Web kiểm tra tệp trên máy chủ mà không mở chạy tệp.")
-    render_scan(visitor)
+    with st.container(key="scan_layout"):
+        with st.container(key="scan_core"):
+            render_scan(visitor)
+        with st.container(border=True, key="scan_guide"):
+            render_scan_guide()
+        with st.container(border=True, key="scan_recent"):
+            render_recent_scans(visitor)
 else:
-    render_history(visitor)
+    with st.container(key="history_page"):
+        render_history(visitor)

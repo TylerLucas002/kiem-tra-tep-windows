@@ -1,11 +1,52 @@
 <style>
   [data-testid="stMainBlockContainer"] {
-    max-width: 49rem;
+    max-width: 84rem;
     padding-top: clamp(3.5rem, 8vw, 5rem);
   }
+  :is(.st-key-page_intro, .st-key-history_page) {
+    max-width: 44rem;
+    margin-inline: auto;
+  }
+  [data-testid="stMainBlockContainer"]:has(.st-key-scan_layout) .st-key-page_intro {
+    max-width: calc((100% - 2.5rem) * 0.55);
+  }
+  .st-key-scan_layout {
+    display: grid;
+    grid-template: "guide core recent" / minmax(0, 1fr) minmax(0, 2.45fr) minmax(0, 1fr);
+    align-items: start;
+    gap: 1.25rem;
+  }
+  .st-key-scan_layout > :is(.st-key-scan_core, :has(> .st-key-scan_core)) { grid-area: core; }
+  .st-key-scan_layout > :is(.st-key-scan_guide, :has(> .st-key-scan_guide)) { grid-area: guide; }
+  .st-key-scan_layout > :is(.st-key-scan_recent, :has(> .st-key-scan_recent)) { grid-area: recent; }
+  .st-key-scan_layout > * { min-width: 0; }
+
+  .st-key-scan_guide, .st-key-scan_recent {
+    background: #fff;
+  }
+  :is(.st-key-scan_guide, .st-key-scan_recent) h3 {
+    font-size: 1.15rem;
+    padding: 0;
+  }
+  .st-key-scan_guide [data-testid="stMarkdownContainer"] p {
+    font-size: 0.94rem;
+    line-height: 1.55;
+  }
+  .st-key-scan_recent [data-testid="stButton"] button {
+    background: #f1f8f4;
+    justify-content: flex-start;
+    min-height: 2.75rem;
+    text-align: left;
+  }
+  .st-key-scan_recent [data-testid="stButton"] button [data-testid="stMarkdownContainer"] {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .st-key-scan_recent [data-testid="stCaptionContainer"] p { margin-top: 0.35rem; }
   .st-key-upload_card, .st-key-result_card {
     background: #fff;
   }
+  .st-key-result_card { scroll-margin-top: 3.5rem; }
   .st-key-upload_card [data-testid="stFileUploaderDropzone"] {
     background: #f1f8f4;
     border: 1px dashed #83a99a;
@@ -20,6 +61,18 @@
   }
   .st-key-explanation_card [data-testid="stText"] :is(div, p) {
     font-family: inherit;
+  }
+
+  @media (max-width: 68rem) {
+    [data-testid="stMainBlockContainer"] { max-width: 49rem; }
+    .st-key-scan_layout {
+      grid-template: "core core" "guide recent" / repeat(2, minmax(0, 1fr));
+    }
+    .st-key-history_page,
+    [data-testid="stMainBlockContainer"]:has(.st-key-page_intro) .st-key-page_intro { max-width: none; }
+  }
+  @media (max-width: 35rem) {
+    .st-key-scan_layout { grid-template: "core" "guide" "recent" / minmax(0, 1fr); }
   }
 </style>
 <script>
@@ -84,7 +137,24 @@
       }
     }
 
-    new MutationObserver(translateControls).observe(document.body, {
+    let requestedResultUntil = 0;
+    function revealRecentResult() {
+      if (Date.now() >= requestedResultUntil) return;
+      const result = document.querySelector(".st-key-result_card");
+      if (!result) return;
+      requestedResultUntil = 0;
+      result.scrollIntoView({ block: "start" });
+    }
+
+    document.addEventListener("click", event => {
+      if (!(event.target instanceof Element) || !event.target.closest(".st-key-scan_recent button")) return;
+      requestedResultUntil = Date.now() + 5000;
+      revealRecentResult();
+    });
+    new MutationObserver(() => {
+      translateControls();
+      revealRecentResult();
+    }).observe(document.body, {
       subtree: true,
       childList: true,
       characterData: true,
