@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from functools import lru_cache
 import json
 import logging
@@ -8,20 +9,38 @@ import subprocess
 import sys
 import time
 from urllib.error import HTTPError
+from urllib.parse import quote
 from urllib.request import Request, urlopen
 
 import yaml
 
 
 logger = logging.getLogger(__name__)
-PACKAGE = "OCBase.OCCT.Personal"
-PUBLISHER = "OCBASE"
-REFERENCE_VERSION = "17.2.7.0"
-MANIFEST_PATH = "manifests/o/OCBase/OCCT/Personal"
 GITHUB_REPO = "https://github.com/microsoft/winget-pkgs/blob/master"
 GITHUB_CONTENTS = "https://api.github.com/repos/microsoft/winget-pkgs/contents"
 GITHUB_RAW = "https://raw.githubusercontent.com/microsoft/winget-pkgs/master"
 RECENT_VERSIONS = 6
+
+
+@dataclass(frozen=True)
+class WingetPackage:
+    identifier: str
+    display_name: str
+    publisher: str
+    reference_version: str
+
+    @property
+    def manifest_path(self):
+        publisher_path = "/".join(quote(part, safe="") for part in self.identifier.split("."))
+        return f"manifests/{self.identifier[0].lower()}/{publisher_path}"
+
+
+WINGET_PACKAGES = (
+    WingetPackage("OCBase.OCCT.Personal", "OCCT Personal", "OCBASE", "17.2.7.0"),
+    WingetPackage("Notepad++.Notepad++", "Notepad++", "Notepad++", "8.9.9.1"),
+    WingetPackage("VideoLAN.VLC", "VLC", "VideoLAN", "3.0.24"),
+    WingetPackage("Python.Python.3.14", "Python 3.14", "Python Software Foundation", "3.14.10"),
+)
 
 
 def verify_authenticode(sample):
@@ -70,19 +89,20 @@ def reference_bytes(url, maximum):
     return body
 
 
-def manifest_hashes(version):
-    relative_path = f"{MANIFEST_PATH}/{version}/{PACKAGE}.installer.yaml"
+def manifest_hashes(package, version):
+    file_name = quote(f"{package.identifier}.installer.yaml", safe="")
+    relative_path = f"{package.manifest_path}/{version}/{file_name}"
     try:
         document = yaml.safe_load(reference_bytes(f"{GITHUB_RAW}/{relative_path}", 64 * 1024))
     except HTTPError as error:
         if error.code == 404:
             return {}
         raise
-    if document["PackageIdentifier"] != PACKAGE or str(document["PackageVersion"]) != version:
+    if document["PackageIdentifier"] != package.identifier or str(document["PackageVersion"]) != version:
         raise ValueError("Unexpected WinGet manifest")
     release = {
-        "status": "matched", "package": PACKAGE, "version": version,
-        "publisher": PUBLISHER, "source": f"{GITHUB_REPO}/{relative_path}",
+        "status": "matched", "package": package.identifier, "version": version,
+        "publisher": package.publisher, "source": f"{GITHUB_REPO}/{relative_path}",
     }
     return {
         digest.casefold(): release
@@ -91,23 +111,33 @@ def manifest_hashes(version):
     }
 
 
-@lru_cache(maxsize=2)
-def winget_catalog(window):
-    complete = True
-    versions = {REFERENCE_VERSION}
+def version_key(version):
+    return tuple(map(int, version.split(".")))
+
+
+def recent_versions(package):
+    versions = {package.reference_version}
     try:
-        folders = json.loads(reference_bytes(f"{GITHUB_CONTENTS}/{MANIFEST_PATH}", 1024 * 1024))
+        folders = json.loads(reference_bytes(f"{GITHUB_CONTENTS}/{package.manifest_path}", 1024 * 1024))
         discovered = [
             item["name"] for item in folders
             if item["type"] == "dir" and re.fullmatch(r"[0-9]+(?:\.[0-9]+){1,4}", item["name"])
         ]
-        versions.update(sorted(discovered, key=lambda value: tuple(map(int, value.split("."))), reverse=True)[:RECENT_VERSIONS])
+        versions.update(sorted(discovered, key=version_key, reverse=True)[:RECENT_VERSIONS])
     except (OSError, KeyError, TypeError, ValueError):
-        complete = False
+        return [package.reference_version], False
+    return sorted(versions, key=version_key, reverse=True), True
 
+
+@lru_cache(maxsize=2)
+def winget_catalog(window):
     catalog = {}
-    with ThreadPoolExecutor(max_workers=4) as pool:
-        jobs = [pool.submit(manifest_hashes, version) for version in sorted(versions)]
+    complete = True
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        jobs = []
+        for package, (versions, discovered) in zip(WINGET_PACKAGES, pool.map(recent_versions, WINGET_PACKAGES)):
+            complete = complete and discovered
+            jobs.extend(pool.submit(manifest_hashes, package, version) for version in versions)
         for job in jobs:
             try:
                 hashes = job.result()
@@ -116,16 +146,17 @@ def winget_catalog(window):
             else:
                 if not hashes:
                     complete = False
-                catalog.update(hashes)
+                for digest, release in hashes.items():
+                    catalog.setdefault(digest, release)
     return catalog, complete
 
 
 def lookup_winget_release(digest):
     # Only public package metadata is fetched. The file and digest stay on this server.
     catalog, complete = winget_catalog(int(time.time()) // 3600)
-    return catalog.get(digest) or {
+    return catalog.get(digest.casefold()) or {
         "status": "no_match" if complete else "unavailable",
-        "package": PACKAGE,
+        "catalog_scope": ", ".join(package.display_name for package in WINGET_PACKAGES),
     }
 
 

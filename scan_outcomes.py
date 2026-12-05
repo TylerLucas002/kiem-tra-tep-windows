@@ -57,12 +57,13 @@ def provenance_rows(result):
             }[state]
         rows.append({"id": "CERT", "source": "Chữ ký số", "status": outcome[0], "detail": outcome[1]})
     if release := result.get("winget"):
+        scope = release.get("catalog_scope") or release.get("package", "các ứng dụng đang hỗ trợ")
         if release["status"] == "matched":
             outcome = ("verified", f"SHA-256 khớp chính xác gói {release['package']} phiên bản {release['version']} trong WinGet.")
         elif release["status"] == "no_match":
-            outcome = ("no_match", f"Chưa khớp SHA-256 trong các manifest WinGet đang đối chiếu của {release['package']}.")
+            outcome = ("no_match", f"Chưa khớp SHA-256 trong các phiên bản WinGet đã đối chiếu của {scope}.")
         else:
-            outcome = ("failure", f"Chưa tải đủ manifest WinGet của {release['package']} để đối chiếu.")
+            outcome = ("failure", f"Chưa tải đủ manifest WinGet của {scope} để đối chiếu.")
         rows.append({"id": "WINGET", "source": "Nguồn WinGet", "status": outcome[0], "detail": outcome[1]})
     return rows
 
