@@ -12,10 +12,11 @@ import streamlit as st
 from antivirus import fetch_eicar
 from behaviors import PLAIN_INDICATORS, warning_reasons
 from llm_review import MALWARE_TYPE_LABELS, VERDICT_LABELS, is_trojan_demo
-from scan_limits import MAX_PE_ANALYSIS_MB, MAX_UPLOAD_MB
-from scan_service import check_upload, recommended_action
+from scan_limits import MAX_DIRECT_UPLOAD_MB, MAX_PE_ANALYSIS_MB, MAX_UPLOAD_BYTES, MAX_UPLOAD_MB, UPLOAD_PART_BYTES
+from scan_service import check_upload, recommended_action, scan_staged_file
 from signatures import FAMILY_DEMOS, MALWARE_FAMILIES, TROJAN_DEMO_FILE, TROJAN_DEMO_LABEL
 from storage import list_scans, load_scan, lookup_signature, prepare_store, save_scan
+from upload_parts import UploadParts, read_part
 
 HERE = Path(__file__).resolve().parent
 APP_TITLE = "Kiểm tra tệp virus"
@@ -34,6 +35,30 @@ MORE_SAMPLES = {
 STATUS_LABELS = {"match": "Có trong danh sách", "no_match": "Chưa có trong danh sách", "unavailable": "Chưa kiểm tra được"}
 LOCAL_TIME = timezone(timedelta(hours=7))
 FILENAME_ESCAPES = str.maketrans({character: f"\\{character}" for character in string.punctuation})
+LARGE_UPLOAD = st.components.v2.component(
+    "large_upload",
+    html="""<div data-large-upload>
+        <input type="file" hidden>
+        <div class="buttons">
+            <button type="button" data-select>Chọn tệp lớn</button>
+            <button type="button" data-retry hidden>Thử lại phần đang tải</button>
+            <button type="button" data-cancel hidden>Hủy tải</button>
+        </div>
+        <progress aria-label="Tiến độ tải tệp" hidden></progress>
+        <p role="status"></p>
+    </div>""",
+    css="""[data-large-upload] { font: inherit; }
+        .buttons { display: flex; flex-wrap: wrap; gap: .5rem; }
+        button { padding: .5rem .75rem; border: 1px solid var(--st-primary-color, #07865f);
+            border-radius: .5rem; font: inherit; cursor: pointer; }
+        [data-select] { background: var(--st-primary-color, #07865f); color: white; }
+        button:disabled { opacity: .65; cursor: default; }
+        progress { width: 100%; margin-top: .5rem; accent-color: var(--st-primary-color, #07865f); }
+        p { margin: .25rem 0 0; font-size: .85rem; overflow-wrap: anywhere; }
+        p:empty { display: none; }
+        [hidden] { display: none !important; }""",
+    js=(HERE / "large_upload.js").read_text(encoding="utf-8"),
+)
 
 
 def groq_key():
@@ -56,9 +81,60 @@ def upload_changed():
     st.session_state.pop("scanned_upload_id", None)
 
 
+def receive_large_part():
+    packet = st.session_state["large_uploader"].get("part")
+    if not isinstance(packet, dict):
+        return
+    receipt = st.session_state.get("large_receipt", {})
+    staged = st.session_state.get("large_staging")
+    upload_id = packet.get("id")
+    if receipt.get("id") == upload_id and receipt.get("phase") in {"canceled", "scanning", "done", "error"}:
+        return
+    try:
+        upload_id, size, offset = read_part(packet)
+        if staged is None or staged.id != upload_id:
+            if offset != 0:
+                raise ValueError("Phiên tải đã hết. Hãy chọn lại tệp để tải từ đầu.")
+            if staged is not None:
+                staged.close()
+            staged = UploadParts(upload_id, size, packet.get("name"))
+            st.session_state["large_staging"] = staged
+            clear_result()
+        staged.append(packet, size, offset)
+    except (OSError, ValueError) as error:
+        message = str(error) if isinstance(error, ValueError) else "Web chưa lưu được phần tải. Hãy thử lại."
+        if staged is not None and staged.id == upload_id:
+            st.session_state.pop("large_staging", None)
+            staged.close()
+        if isinstance(upload_id, str):
+            st.session_state["large_receipt"] = {"id": upload_id[:32], "phase": "error", "message": message}
+        return
+    phase = "scanning" if staged.received == staged.size else "receiving"
+    st.session_state["large_receipt"] = {"id": staged.id, "received": staged.received, "phase": phase}
+
+
+def cancel_large_upload():
+    upload_id = st.session_state["large_uploader"].get("cancel")
+    if not isinstance(upload_id, str) or not re.fullmatch(r"[a-f0-9]{32}", upload_id):
+        return
+    receipt = st.session_state.get("large_receipt", {})
+    staged = st.session_state.get("large_staging")
+    if receipt.get("id") == upload_id and receipt.get("phase") in {"scanning", "done"}:
+        return
+    if staged is not None:
+        if staged.id != upload_id:
+            return
+        st.session_state.pop("large_staging").close()
+    st.session_state["large_receipt"] = {"id": upload_id, "phase": "canceled"}
+
+
 def run_scan(data, filename, visitor):
     with st.status("Đang kiểm tra tệp…", expanded=True) as status:
-        result = check_upload(data, groq_key(), os.environ.get("PE_OLLAMA_URL", ""), progress=st.write)
+        options = {"api_key": groq_key(), "ollama_url": os.environ.get("PE_OLLAMA_URL", ""), "progress": st.write}
+        if isinstance(data, UploadParts):
+            result = scan_staged_file(data.path, data.size, data.digest.hexdigest(), data.looks_like_pe, **options)
+        else:
+            result = check_upload(data, **options)
         if result["status"] == "unavailable":
             status.update(label="Chưa kiểm tra được", state="error", expanded=False)
         elif result["antivirus"]["status"] in {"partial", "unavailable"}:
@@ -292,7 +368,7 @@ def render_published_lookup():
 
 
 def render_scan(visitor):
-    upload_limit = min(MAX_UPLOAD_MB, st.get_option("server.maxUploadSize"))
+    upload_limit = min(MAX_DIRECT_UPLOAD_MB, st.get_option("server.maxUploadSize"))
     with st.container(border=True, key="upload_card"):
         st.subheader("Chọn tệp để quét", anchor=False)
         st.caption("Web tự quét ngay khi tệp được tải lên.")
@@ -300,6 +376,13 @@ def render_scan(visitor):
             "Chọn tệp để kiểm tra", max_upload_size=upload_limit,
             on_change=upload_changed, label_visibility="collapsed",
         )
+        with st.expander(f"Tải tệp lớn đến {MAX_UPLOAD_MB} MB", icon=":material/upload_file:"):
+            st.caption("Web gửi từng phần và tự quét khi nhận đủ. Giữ tab này mở trong lúc tải.")
+            LARGE_UPLOAD(
+                key="large_uploader",
+                data={"maxSize": MAX_UPLOAD_BYTES, "partSize": UPLOAD_PART_BYTES, "receipt": st.session_state.get("large_receipt")},
+                on_part_change=receive_large_part, on_cancel_change=cancel_large_upload,
+            )
         st.caption(f"Ghidra phân tích sâu tệp Windows tối đa {MAX_PE_ANALYSIS_MB} MB.")
 
     results = st.container()
@@ -320,7 +403,16 @@ def render_scan(visitor):
         render_published_lookup()
 
     with results:
-        if upload is not None and st.session_state.get("scanned_upload_id") != upload.file_id:
+        staged = st.session_state.get("large_staging")
+        if staged and staged.received == staged.size:
+            st.session_state.pop("large_staging")
+            try:
+                run_scan(staged, staged.name, visitor)
+            finally:
+                staged.close()
+                st.session_state["large_receipt"] = {"id": staged.id, "received": staged.size, "phase": "done"}
+            st.rerun()
+        elif upload is not None and st.session_state.get("scanned_upload_id") != upload.file_id:
             run_scan(upload, upload.name, visitor)
             st.session_state["scanned_upload_id"] = upload.file_id
         elif eicar_scan:

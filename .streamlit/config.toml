@@ -1,5 +1,6 @@
 [server]
 maxUploadSize = 500
+maxMessageSize = 16
 
 [browser]
 gatherUsageStats = false

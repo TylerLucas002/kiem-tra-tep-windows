@@ -167,7 +167,7 @@ def check_upload(data, api_key="", ollama_url="", db_path=DB_PATH, progress=None
         return scan_staged_file(sample, size, digest, looks_like_pe, api_key, ollama_url, db_path, progress)
 
 
-def scan_staged_file(sample, size, digest, looks_like_pe, api_key, ollama_url, db_path, progress):
+def scan_staged_file(sample, size, digest, looks_like_pe, api_key="", ollama_url="", db_path=DB_PATH, progress=None):
     if progress:
         progress("ClamAV đang quét virus. Lần đầu có thể mất thêm thời gian để tải dữ liệu nhận diện…")
     if runtime_slot.acquire(timeout=12):
