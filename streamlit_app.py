@@ -13,6 +13,7 @@ import streamlit as st
 from antivirus import fetch_eicar
 from behaviors import PLAIN_INDICATORS, warning_reasons
 from llm_review import MALWARE_TYPE_LABELS, VERDICT_LABELS, is_trojan_demo
+from release_provenance import WINGET_PACKAGES
 from scan_limits import MAX_DIRECT_UPLOAD_MB, MAX_PE_ANALYSIS_MB, MAX_UPLOAD_BYTES, MAX_UPLOAD_MB, UPLOAD_PART_BYTES
 from scan_outcomes import CHECK_LABELS, LIMITED_CHECKS, coverage_notes, scan_rows
 from scan_service import check_upload, generate_report, known_zip_bomb_result, recommended_action, scan_staged_file
@@ -559,6 +560,8 @@ def render_scan_guide():
     st.subheader("Web quét thế nào?", icon=":material/policy:", anchor=False)
     st.markdown("**Quét virus**  \nClamAV tìm dấu hiệu mã độc trong tệp.")
     st.markdown("**Đọc cấu trúc tệp Windows**  \nGhidra tìm thêm điểm cần chú ý trong chương trình.")
+    packages = ", ".join(package.display_name for package in WINGET_PACKAGES)
+    st.markdown(f"**Kiểm tra nguồn bộ cài**  \nWinGet giúp đối chiếu các phiên bản được hỗ trợ của {packages}.")
     st.markdown("**Nhận định của AI**  \nAI dựa vào kết quả quét và dữ liệu đã đọc để nêu dấu hiệu và loại nghi ngờ nếu có căn cứ.")
     st.caption("Web chỉ đọc tệp trên máy chủ.")
 
