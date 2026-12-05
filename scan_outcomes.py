@@ -130,9 +130,10 @@ def scan_rows(result):
     rows[2:2] = provenance_rows(result)
     if report := result.get("vendor_report"):
         flagged, missing = vendor_findings(report)
+        completed = len(report["engines"]) - missing
         rows.append({
             "source": "VirusTotal", "status": "suspicious" if flagged else "completed",
-            "detail": f"Báo cáo cùng SHA-256 có {len(flagged)}/{len(report['engines'])} bộ quét gắn cờ, {missing} mục thiếu kết quả.",
+            "detail": f"Báo cáo cùng SHA-256 có {len(flagged)}/{completed} bộ quét có kết quả đã gắn cờ, {missing} mục thiếu kết quả.",
         })
     elif lookup := result.get("vendor_lookup"):
         rows.append({"source": "VirusTotal", **lookup})

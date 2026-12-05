@@ -57,6 +57,7 @@ class VendorReviewTests(unittest.TestCase):
             "missing_information": "Cần đối chiếu dấu vân tay từ nguồn tải chính thức.",
         }, context)
         self.assertEqual(review["evidence_ids"], ["AV", "VT"])
+        self.assertIn("2/62 bộ quét có kết quả", review["assessment"])
         self.assertIn("2 mục thiếu kết quả", review["assessment"])
         self.assertIn("quá thời gian", review["coverage"][0])
         result["antivirus"].update(status="unavailable", reason="timeout")

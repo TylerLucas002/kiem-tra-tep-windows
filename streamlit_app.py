@@ -326,7 +326,8 @@ def render_vendor_comparison(filename, result, visitor):
     with st.expander("Đối chiếu nhiều bộ quét với VirusTotal", expanded=bool(report) or partial):
         if report:
             flagged, missing = vendor_findings(report)
-            st.markdown(f"**{len(flagged)}/{len(report['engines'])} bộ quét gắn cờ** · {missing} mục thiếu kết quả")
+            completed = len(report["engines"]) - missing
+            st.markdown(f"**{len(flagged)}/{completed} bộ quét có kết quả đã gắn cờ** · {missing} mục thiếu kết quả")
             st.caption(f"Nguồn · {report['source']}")
             if report.get("date"):
                 date = datetime.fromtimestamp(report["date"], LOCAL_TIME)

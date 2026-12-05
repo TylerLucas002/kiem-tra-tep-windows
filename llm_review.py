@@ -86,16 +86,16 @@ def evidence_context(result):
     generic_flags = False
     if vendor_report:
         flagged, missing = vendor_findings(vendor_report)
-        total = len(vendor_report["engines"])
+        completed = len(vendor_report["engines"]) - missing
         generic_flags = heuristic_only(flagged)
         if generic_flags:
             warning = " Tên các cảnh báo đều là nhãn suy đoán hoặc nhãn chung."
-        elif flagged:
-            warning = " Các bộ quét này đã gắn cờ đúng tệp theo SHA-256. Xem tên cảnh báo gốc trong bảng VirusTotal."
+        elif any(row["label"] and not heuristic_only((row,)) for row in flagged):
+            warning = " Có bộ quét đưa ra tên nhận diện cụ thể. Xem tên cảnh báo gốc trong bảng VirusTotal."
         else:
             warning = ""
         source = "Báo cáo VirusTotal" if vendor_report["source"] == "VirusTotal API" else "Báo cáo JSON đã nhập"
-        facts["VT"] = f"{source} ghi {len(flagged)}/{total} bộ quét gắn cờ, {missing} mục thiếu kết quả.{warning}"
+        facts["VT"] = f"{source} ghi {len(flagged)}/{completed} bộ quét có kết quả đã gắn cờ, {missing} mục thiếu kết quả.{warning}"
         if missing:
             coverage.append(f"VirusTotal · {missing} bộ quét bị lỗi, quá thời gian, không hỗ trợ hoặc chưa phân loại.")
     flags = {item["id"] for item in result["evidence"] if item["id"].startswith("FLAG")}
@@ -257,6 +257,11 @@ def make_review_request(context):
             "Đây là trường hợp có ít cảnh báo chung, ClamAV chưa phát hiện và chưa có dấu hiệu khác hỗ trợ cảnh báo. "
             "Chọn possible_false_positive nếu các bằng chứng này gợi ý khả năng báo nhầm; "
             "chọn inconclusive nếu thấy còn có thông tin mâu thuẫn. "
+        )
+    elif "VT" in context.finding_sources:
+        decision_instruction = (
+            "Dẫn VT. Ưu tiên suspicious khi báo cáo có cảnh báo về đúng SHA-256 cần xác minh. "
+            "Cân nhắc dấu hiệu mâu thuẫn, nguồn bộ cài và phạm vi kiểm tra trước khi nhận định. "
         )
     if context.known_zip_bomb:
         decision_instruction = "SHA-256 khớp chính xác một mẫu ZIP bomb đã biết. Chọn known_zip_bomb và dẫn bằng chứng SHA. "
