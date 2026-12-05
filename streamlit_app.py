@@ -307,8 +307,8 @@ def render_check_table(result):
         for row in rows
     )
     st.caption("Các bước kiểm tra của web")
-    st.html(f'<div class="scan-overview"><strong>Cảnh báo <span>{flagged}</span></strong>'
-            f'<strong>Thiếu dữ liệu <span>{limited}</span></strong></div>'
+    st.html(f'<div class="scan-overview"><strong>Bước có cảnh báo <span>{flagged}</span></strong>'
+            f'<strong>Bước còn thiếu dữ liệu <span>{limited}</span></strong></div>'
             '<div class="scan-table-wrap"><table class="scan-results-table" aria-label="Kết quả từng bước kiểm tra">'
             '<thead><tr><th scope="col">Nguồn</th><th scope="col">Trạng thái</th><th scope="col">Ghi nhận</th>'
             f'</tr></thead><tbody>{body}</tbody></table></div>')

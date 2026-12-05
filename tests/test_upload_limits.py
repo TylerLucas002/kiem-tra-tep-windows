@@ -7,8 +7,8 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from antivirus import scan_antivirus
-from scan_limits import MAX_PE_ANALYSIS_BYTES, MAX_UPLOAD_MB
-from scan_outcomes import scan_rows
+from scan_limits import MAX_CLAMAV_FILES, MAX_CLAMAV_SCAN_MB, MAX_PE_ANALYSIS_BYTES, MAX_UPLOAD_MB
+from scan_outcomes import antivirus_detail, scan_rows
 from scan_service import HERE, check_upload, stage_upload
 
 
@@ -55,8 +55,24 @@ class UploadLimitTests(TestCase):
             run.return_value = CompletedProcess([], 0, "Scanned files: 0\nData scanned: 0.00 MB\n", "")
             self.assertEqual(scan_antivirus(Path("sample.bin"), "digest")["status"], "partial")
             self.assertIn(f"--max-filesize={MAX_UPLOAD_MB}M", run.call_args.args[0])
+            self.assertIn(f"--max-files={MAX_CLAMAV_FILES}", run.call_args.args[0])
+            self.assertIn(f"--max-scansize={MAX_CLAMAV_SCAN_MB}M", run.call_args.args[0])
 
             run.return_value = CompletedProcess([], 0, "Scanned files: 1\nData scanned: 500.00 MB\n", "")
             result = scan_antivirus(Path("sample.bin"), "digest")
             self.assertEqual(result["status"], "clear")
             self.assertEqual(result["data_scanned"], "500.00 MB")
+
+    def test_max_files_reports_an_incomplete_scan_and_the_configured_cap(self):
+        result_text = "sample.bin: Heuristics.Limits.Exceeded.MaxFiles FOUND\n"
+        with patch("antivirus.shutil.which", return_value="clamscan"), \
+            patch("antivirus.select_database", return_value=(Path("defs"), None)), \
+            patch("antivirus.subprocess.run", return_value=CompletedProcess([], 1, result_text, "")):
+            result = scan_antivirus(Path("sample.bin"), "digest")
+
+        self.assertEqual(result["status"], "partial")
+        self.assertEqual(result["reason"], "file_count")
+        self.assertIn(f"{MAX_CLAMAV_FILES:,}".replace(",", "."), antivirus_detail(result))
+        previous = {**result, "reason": "scan_limit"}
+        self.assertIn("giới hạn số mục", antivirus_detail(previous))
+        self.assertNotIn(f"{MAX_CLAMAV_FILES:,}".replace(",", "."), antivirus_detail(previous))

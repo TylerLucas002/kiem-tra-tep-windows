@@ -9,7 +9,7 @@ import subprocess
 import time
 from urllib.request import urlopen
 
-from scan_limits import MAX_CLAMAV_SCAN_MB, MAX_UPLOAD_MB
+from scan_limits import MAX_CLAMAV_FILES, MAX_CLAMAV_SCAN_MB, MAX_UPLOAD_MB
 
 
 logger = logging.getLogger(__name__)
@@ -22,6 +22,12 @@ ENGINE_MESSAGES = {
     "partial": "ClamAV chưa kiểm tra được toàn bộ nội dung do tệp có phần bị khóa hoặc vượt giới hạn đọc.",
     "unavailable": "ClamAV chưa quét xong tệp. Chưa có kết quả từ bộ quét virus.",
     "skipped": "Web dừng trước bước ClamAV vì SHA-256 đã khớp mẫu ZIP bomb.",
+}
+CLAMAV_LIMIT_REASONS = {
+    "maxfiles": "file_count",
+    "maxfilesize": "file_size",
+    "maxscansize": "scan_size",
+    "maxrecursion": "recursion",
 }
 
 
@@ -95,7 +101,7 @@ def scan_antivirus(sample, sha256):
         result["database_checked_at"] = checked
         process = subprocess.run(
             [scanner, f"--database={database}", "--stdout", "--infected",
-             f"--max-filesize={MAX_UPLOAD_MB}M", f"--max-scansize={MAX_CLAMAV_SCAN_MB}M", "--max-files=1000",
+             f"--max-filesize={MAX_UPLOAD_MB}M", f"--max-scansize={MAX_CLAMAV_SCAN_MB}M", f"--max-files={MAX_CLAMAV_FILES}",
              "--max-scantime=180000", "--alert-exceeds-max=yes", "--alert-encrypted=yes", "--", str(sample)],
             capture_output=True, text=True, errors="replace", timeout=240, check=False,
             env={**os.environ, "LC_ALL": "C"},
@@ -116,9 +122,13 @@ def scan_antivirus(sample, sha256):
                 result["status"] = "test" if sha256 == EICAR_SHA256 and "eicar" in alert.casefold() else "detected"
             elif findings:
                 signature = findings[0]
-                reason = "encrypted" if signature.startswith("Heuristics.Encrypted.") else "scan_limit"
-                if "time" in signature.casefold():
+                limit_name = signature.rsplit(".", 1)[-1].casefold()
+                if signature.startswith("Heuristics.Encrypted."):
+                    reason = "encrypted"
+                elif "time" in limit_name:
                     reason = "timeout"
+                else:
+                    reason = CLAMAV_LIMIT_REASONS.get(limit_name, "scan_limit")
                 result.update(status="partial", signature=signature, reason=reason)
         else:
             logger.warning("ClamAV scan failed (%s) %s", process.returncode, (process.stderr or process.stdout)[-800:])
