@@ -5,8 +5,8 @@ import sys
 import pefile
 
 from behaviors import MONITORED_APIS, PROCESS_INDICATOR, SECTION_INDICATOR
+from scan_limits import MAX_PE_ANALYSIS_BYTES, MAX_PE_ANALYSIS_MB
 
-MAX_FILE_SIZE = 10 * 1024 * 1024
 IMPORT_LIMIT = 120
 
 
@@ -15,8 +15,8 @@ def display_name(data):
 
 
 def inspect_exe(data):
-    if len(data) > MAX_FILE_SIZE:
-        raise ValueError("Tệp vượt quá 10 MB. Hãy chọn tệp nhỏ hơn.")
+    if len(data) > MAX_PE_ANALYSIS_BYTES:
+        raise ValueError(f"Phân tích cấu trúc PE áp dụng cho tệp tối đa {MAX_PE_ANALYSIS_MB} MB.")
     digest = hashlib.sha256(data).hexdigest()
 
     try:
@@ -65,7 +65,7 @@ def inspect_exe(data):
 
 if __name__ == "__main__":
     try:
-        result = inspect_exe(sys.stdin.buffer.read(MAX_FILE_SIZE + 1))
+        result = inspect_exe(sys.stdin.buffer.read(MAX_PE_ANALYSIS_BYTES + 1))
     except (ValueError, pefile.PEFormatError) as error:
         result = {"error": str(error)}
     sys.stdout.buffer.write(json.dumps(result, ensure_ascii=False).encode("utf-8"))

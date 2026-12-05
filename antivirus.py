@@ -6,9 +6,10 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
-import tempfile
 import time
 from urllib.request import urlopen
+
+from scan_limits import MAX_CLAMAV_SCAN_MB, MAX_UPLOAD_MB
 
 
 logger = logging.getLogger(__name__)
@@ -78,7 +79,7 @@ def select_database():
     return (system_database, None) if has_database(system_database) else (None, None)
 
 
-def scan_antivirus(data):
+def scan_antivirus(sample, sha256):
     result = {"engine": "ClamAV", "status": "unavailable", "signature": None, "database_checked_at": None}
     scanner = shutil.which("clamscan")
     if not scanner:
@@ -89,23 +90,25 @@ def scan_antivirus(data):
         if not database:
             return result
         result["database_checked_at"] = checked
-        with tempfile.TemporaryDirectory(prefix="clam-upload-") as directory:
-            sample = Path(directory) / "sample.bin"
-            sample.write_bytes(data)
-            process = subprocess.run(
-                [scanner, f"--database={database}", "--stdout", "--no-summary", "--infected",
-                 "--max-filesize=10M", "--max-scansize=30M", "--max-files=1000",
-                 "--alert-exceeds-max=yes", "--alert-encrypted=yes", "--", str(sample)],
-                capture_output=True, text=True, errors="replace", timeout=60, check=False,
-            )
+        process = subprocess.run(
+            [scanner, f"--database={database}", "--stdout", "--infected",
+             f"--max-filesize={MAX_UPLOAD_MB}M", f"--max-scansize={MAX_CLAMAV_SCAN_MB}M", "--max-files=1000",
+             "--max-scantime=180000", "--alert-exceeds-max=yes", "--alert-encrypted=yes", "--", str(sample)],
+            capture_output=True, text=True, errors="replace", timeout=240, check=False,
+            env={**os.environ, "LC_ALL": "C"},
+        )
+        statistics = re.search(r"^Data scanned:\s+(\d+(?:\.\d+)? [KMGT]?B)\s*$", process.stdout, re.MULTILINE)
+        if statistics:
+            result["data_scanned"] = statistics.group(1)
         if process.returncode == 0:
-            result["status"] = "clear"
+            count = re.search(r"^Scanned files:[ \t]+(\d+)\s*$", process.stdout, re.MULTILINE)
+            result["status"] = "clear" if count and int(count.group(1)) > 0 else "partial"
         elif process.returncode == 1:
             findings = re.findall(r"^.*: ([A-Za-z0-9_.-]+) FOUND\r?$", process.stdout, re.MULTILINE)
             alert = next((name for name in findings if not name.startswith(("Heuristics.Limits.", "Heuristics.Encrypted."))), None)
             if alert:
                 result["signature"] = alert
-                result["status"] = "test" if hashlib.sha256(data).hexdigest() == EICAR_SHA256 and "eicar" in alert.casefold() else "detected"
+                result["status"] = "test" if sha256 == EICAR_SHA256 and "eicar" in alert.casefold() else "detected"
             elif findings:
                 result.update(status="partial", signature=findings[0])
         else:

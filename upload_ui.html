@@ -172,8 +172,6 @@
       ["Upload", "Chọn tệp"],
       ["Drag and drop a file here", "Thả tệp vào đây"],
       ["per file", "mỗi tệp"],
-      ["10MB per file", "Tối đa 10 MB"],
-      ["10 MB per file", "Tối đa 10 MB"],
       ["Open", "Mở danh sách"],
       ["Clear value", "Bỏ lựa chọn"],
       ["file upload", "Chọn tệp"],
@@ -200,7 +198,10 @@
 
       const dropzone = uploader.querySelector("[data-testid='stFileUploaderDropzone']");
       if (dropzone) {
-        translateText(dropzone, text => labels.get(text));
+        translateText(dropzone, text => {
+          const limit = /^(\d+(?:\.\d+)?)\s*(MB|GB) per file$/i.exec(text);
+          return limit ? `Tối đa ${limit[1]} ${limit[2].toUpperCase()}` : labels.get(text);
+        });
       }
       for (const control of uploader.querySelectorAll("[aria-label]")) {
         const translated = labels.get(control.getAttribute("aria-label"));
@@ -209,7 +210,7 @@
       for (const alert of uploader.querySelectorAll("[role='alert']")) {
         translateText(alert, text => {
           if (text.endsWith("files are not allowed.")) return "Web chưa nhận được loại tệp này.";
-          if (text.startsWith("File must be ") || text.startsWith("File exceeds ")) return "Tệp vượt quá 10 MB. Hãy chọn tệp nhỏ hơn.";
+          if (text.startsWith("File must be ") || text.startsWith("File exceeds ")) return "Tệp vượt giới hạn tải lên. Hãy chọn tệp nhỏ hơn.";
           if (text === "Error: ") return "Lỗi · ";
         });
         if (alert.getAttribute("aria-label") === "Error") {

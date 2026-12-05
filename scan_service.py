@@ -1,6 +1,7 @@
 import asyncio
 from datetime import timedelta
 import hashlib
+from io import BytesIO
 import json
 import logging
 import os
@@ -21,7 +22,7 @@ from antivirus import ENGINE_MESSAGES, scan_antivirus
 from behaviors import observations, warning_reasons
 from cloud_model import REVIEW_TOKENS, run_model
 from llm_review import evidence_context, make_review_request, validate_review
-from pe_scan import MAX_FILE_SIZE
+from scan_limits import MAX_PE_ANALYSIS_BYTES, MAX_PE_ANALYSIS_MB, MAX_UPLOAD_BYTES, MAX_UPLOAD_MB, MIB
 from storage import DB_PATH, lookup_signature, prepare_store
 
 HERE = Path(__file__).resolve().parent
@@ -30,8 +31,9 @@ runtime_slot = Lock()
 GROQ_MODEL = "openai/gpt-oss-20b"
 
 
-def inspect_file(data):
-    process = subprocess.run([sys.executable, str(HERE / "pe_scan.py")], input=data, capture_output=True, timeout=10, check=True)
+def inspect_file(sample):
+    with sample.open("rb") as source:
+        process = subprocess.run([sys.executable, str(HERE / "pe_scan.py")], stdin=source, capture_output=True, timeout=10, check=True)
     return json.loads(process.stdout)
 
 
@@ -56,18 +58,14 @@ async def call_ghidra_mcp(sample):
             return result
 
 
-def read_ghidra(data):
+def read_ghidra(sample):
     if not runtime_slot.acquire(timeout=3):
         return None, "Ghidra đang xử lý một lượt khác. Có thể thử lại sau."
     try:
-        with tempfile.TemporaryDirectory(prefix="pe-upload-") as temporary:
-            sample = Path(temporary) / "sample.exe"
-            sample.write_bytes(data)
-            result = asyncio.run(call_ghidra_mcp(sample))
-            return result, None
+        return asyncio.run(call_ghidra_mcp(sample)), None
     except Exception:
         logger.exception("Ghidra MCP analysis failed")
-        return None, "Ghidra/MCP chưa trả bằng chứng. Báo cáo chỉ sử dụng dữ liệu PE và chữ ký đã đọc được."
+        return None, "Ghidra qua MCP chưa trả dữ liệu. Báo cáo dựa trên các kết quả đã có."
     finally:
         runtime_slot.release()
 
@@ -137,30 +135,58 @@ def request_provider(messages, schema, api_key, ollama_url):
     return json.loads(message["content"]), model
 
 
+def stage_upload(source, sample):
+    size = 0
+    digest = hashlib.sha256()
+    with sample.open("wb") as target:
+        while chunk := source.read(min(MIB, MAX_UPLOAD_BYTES - size + 1)):
+            size += len(chunk)
+            if size > MAX_UPLOAD_BYTES:
+                raise ValueError(f"Tệp vượt quá {MAX_UPLOAD_MB} MB. Hãy chọn tệp nhỏ hơn.")
+            digest.update(chunk)
+            target.write(chunk)
+    if not size:
+        raise ValueError("Tệp trống. Hãy chọn một tệp có nội dung.")
+    return size, digest.hexdigest()
+
+
 def check_upload(data, api_key="", ollama_url="", db_path=DB_PATH, progress=None):
-    if not data:
-        return {"status": "unavailable", "error": "Tệp trống. Hãy chọn một tệp có nội dung."}
-    if len(data) > MAX_FILE_SIZE:
-        return {"status": "unavailable", "error": "Tệp vượt quá 10 MB. Hãy chọn tệp nhỏ hơn."}
+    source = BytesIO(data) if isinstance(data, bytes) else data
+    with tempfile.TemporaryDirectory(prefix="scan-upload-") as directory:
+        try:
+            source.seek(0)
+            looks_like_pe = source.read(2) == b"MZ"
+            source.seek(0)
+            sample = Path(directory) / ("sample.exe" if looks_like_pe else "sample.bin")
+            size, digest = stage_upload(source, sample)
+        except ValueError as error:
+            return {"status": "unavailable", "error": str(error)}
+        except OSError:
+            logger.exception("Staging the upload failed")
+            return {"status": "unavailable", "error": "Chưa chuẩn bị được tệp để quét. Hãy thử lại sau."}
+        return scan_staged_file(sample, size, digest, looks_like_pe, api_key, ollama_url, db_path, progress)
+
+
+def scan_staged_file(sample, size, digest, looks_like_pe, api_key, ollama_url, db_path, progress):
     if progress:
         progress("ClamAV đang quét virus. Lần đầu có thể mất thêm thời gian để tải dữ liệu nhận diện…")
     if runtime_slot.acquire(timeout=12):
         try:
-            antivirus = scan_antivirus(data)
+            antivirus = scan_antivirus(sample, digest)
         finally:
             runtime_slot.release()
     else:
         antivirus = {"engine": "ClamAV", "status": "unavailable", "signature": None, "database_checked_at": None}
     av_status = antivirus["status"]
     result = {
-        "sha256": hashlib.sha256(data).hexdigest(), "size": len(data), "type": "Tệp tải lên",
+        "sha256": digest, "size": size, "type": "Tệp tải lên",
         "bits": None, "entry": None, "section_count": 0, "import_count": 0,
         "indicators": [], "api_names": [], "imports": [],
     }
     av_flagged = av_status in {"test", "detected"}
-    if not av_flagged and data.startswith(b"MZ"):
+    if not av_flagged and looks_like_pe and size <= MAX_PE_ANALYSIS_BYTES:
         try:
-            pe = inspect_file(data)
+            pe = inspect_file(sample)
             if "error" not in pe:
                 result = pe
         except (OSError, subprocess.SubprocessError, ValueError):
@@ -179,10 +205,12 @@ def check_upload(data, api_key="", ollama_url="", db_path=DB_PATH, progress=None
     if progress:
         progress(engine_detail)
     ghidra = ghidra_notice = None
+    if looks_like_pe and size > MAX_PE_ANALYSIS_BYTES:
+        ghidra_notice = f"Phân tích cấu trúc PE và Ghidra áp dụng cho tệp tối đa {MAX_PE_ANALYSIS_MB} MB. Xem kết quả ClamAV và đối chiếu dấu vân tay của tệp này."
     if result["bits"]:
         if progress:
             progress("Đang đọc thêm cấu trúc chương trình Windows…")
-        ghidra, ghidra_notice = read_ghidra(data)
+        ghidra, ghidra_notice = read_ghidra(sample)
     status = av_status if av_flagged else "match" if signature else "no_match"
     result.update(status=status, signature=signature, ghidra=ghidra, ghidra_notice=ghidra_notice, antivirus=antivirus)
     result["warning_reasons"] = warning_reasons(result)

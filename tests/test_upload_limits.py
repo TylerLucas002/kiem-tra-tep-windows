@@ -1,0 +1,56 @@
+from hashlib import sha256
+from io import BytesIO
+from pathlib import Path
+from subprocess import CompletedProcess
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+from unittest.mock import patch
+
+from antivirus import scan_antivirus
+from scan_limits import MAX_PE_ANALYSIS_BYTES, MAX_UPLOAD_MB
+from scan_service import check_upload, stage_upload
+
+
+class UploadLimitTests(TestCase):
+    def test_stream_is_staged_up_to_the_limit_and_rejected_one_byte_over(self):
+        with TemporaryDirectory() as directory, patch("scan_service.MAX_UPLOAD_BYTES", 9), patch("scan_service.MIB", 4):
+            sample = Path(directory) / "sample.bin"
+            data = b"123456789"
+            self.assertEqual(stage_upload(BytesIO(data), sample), (len(data), sha256(data).hexdigest()))
+            self.assertEqual(sample.read_bytes(), data)
+            with self.assertRaisesRegex(ValueError, "vượt quá"):
+                stage_upload(BytesIO(data + b"0"), sample)
+
+    def test_large_pe_header_still_reaches_clamav_but_skips_deeper_analysis(self):
+        data = b"MZ" + bytes(MAX_PE_ANALYSIS_BYTES)
+        engine = {"engine": "ClamAV", "status": "clear", "signature": None}
+        staged_paths = []
+
+        def inspect_stage(sample, digest):
+            self.assertEqual(sample.stat().st_size, len(data))
+            self.assertEqual(digest, sha256(data).hexdigest())
+            staged_paths.append(sample)
+            return engine
+
+        with TemporaryDirectory() as directory, patch("scan_service.scan_antivirus", side_effect=inspect_stage), \
+            patch("scan_service.inspect_file") as inspect_pe, patch("scan_service.read_ghidra") as ghidra, \
+            patch("scan_service.generate_report", return_value=(None, None)):
+            result = check_upload(BytesIO(data), db_path=Path(directory) / "scans.sqlite3")
+        inspect_pe.assert_not_called()
+        ghidra.assert_not_called()
+        self.assertEqual(result["antivirus"]["status"], "clear")
+        self.assertIn("10 MB", result["ghidra_notice"])
+        self.assertFalse(staged_paths[0].exists())
+
+    def test_clamav_needs_a_scanned_file_to_report_no_detection(self):
+        with patch("antivirus.shutil.which", return_value="clamscan"), \
+            patch("antivirus.select_database", return_value=(Path("defs"), None)), \
+            patch("antivirus.subprocess.run") as run:
+            run.return_value = CompletedProcess([], 0, "Scanned files: 0\nData scanned: 0.00 MB\n", "")
+            self.assertEqual(scan_antivirus(Path("sample.bin"), "digest")["status"], "partial")
+            self.assertIn(f"--max-filesize={MAX_UPLOAD_MB}M", run.call_args.args[0])
+
+            run.return_value = CompletedProcess([], 0, "Scanned files: 1\nData scanned: 500.00 MB\n", "")
+            result = scan_antivirus(Path("sample.bin"), "digest")
+            self.assertEqual(result["status"], "clear")
+            self.assertEqual(result["data_scanned"], "500.00 MB")

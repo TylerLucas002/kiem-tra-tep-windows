@@ -1,11 +1,11 @@
 # Kiểm tra tệp virus
 
-Chọn một tệp tối đa 10 MB. Web tự quét bằng ClamAV ngay sau khi tệp được tải lên. LLM đọc bằng chứng để nhận định tệp có dấu hiệu mã độc, nghi thuộc loại nào nếu đủ căn cứ và vì sao. Tệp chỉ được đọc trên máy chủ.
+Chọn một tệp tối đa 500 MB. Web tự quét bằng ClamAV ngay sau khi tệp được tải lên. LLM đọc bằng chứng để nhận định tệp có dấu hiệu mã độc, nghi thuộc loại nào nếu đủ căn cứ và vì sao. Tệp chỉ được đọc trên máy chủ.
 
 ## Luồng phân tích
 
-1. Streamlit chạy `clamscan` với cơ sở dữ liệu do `freshclam` tải từ ClamAV. Web đọc trạng thái quét và tên nhận diện. Tệp khóa hoặc vượt giới hạn bên trong có thể cho kết quả một phần. [Tài liệu ClamAV](https://docs.clamav.net/manual/Usage/Scanning.html)
-2. SQLite đối chiếu SHA-256 với danh sách tệp đã biết. Với chương trình Windows đủ điều kiện phân tích thêm, web gọi `analyze_uploaded_pe` qua MCP stdio. Ghidra Headless lấy điểm vào, chức năng được khai báo và lời gọi trực tiếp trong hàm được chọn. Mỗi lượt dùng thư mục tạm và có giới hạn thời gian.
+1. Web chép dữ liệu theo từng đoạn vào một tệp tạm và tính SHA-256 trong cùng lượt đọc. Streamlit chạy `clamscan` với cơ sở dữ liệu do `freshclam` tải từ ClamAV. ClamAV nhận tệp tối đa 500 MB và giới hạn tổng dữ liệu đọc trong mỗi tệp chứa ở 750 MB. Tệp khóa hoặc vượt giới hạn có thể cho kết quả một phần. [Tài liệu ClamAV](https://docs.clamav.net/manual/Usage/Scanning.html)
+2. SQLite đối chiếu SHA-256 với danh sách tệp đã biết. Phân tích cấu trúc PE và Ghidra dành cho chương trình Windows đủ điều kiện, tối đa 10 MB. Web gọi `analyze_uploaded_pe` qua MCP stdio. Ghidra Headless lấy điểm vào, chức năng được khai báo và lời gọi trực tiếp trong hàm được chọn. Mỗi lượt dùng thư mục tạm và có giới hạn thời gian.
 3. LLM nhận kết quả ClamAV, đối chiếu SHA-256 và các bằng chứng cấu trúc hoặc lời gọi từ Ghidra nếu có. LLM chọn mức nhận định, nêu loại nghi ngờ, dẫn mã bằng chứng và giải thích giới hạn. Loại cụ thể cần căn cứ từ chữ ký công khai hoặc nhãn rõ ràng của bộ quét. Một quyền trong cấu trúc hay một lời gọi đơn lẻ chỉ hỗ trợ đánh giá dấu hiệu. Web gửi thông tin có cấu trúc cho LLM và giữ tệp, tên tệp, dấu vân tay, chuỗi tùy ý và mã dịch ngược trong phạm vi xử lý nội bộ. Kết quả bộ quét vẫn hiển thị khi chưa có nhận định AI.
 4. SQLite lưu kết quả, thời gian và báo cáo để mở lại bằng mã lịch sử riêng. Lịch sử mặc định giữ 30 lượt gần nhất cho mỗi mã. Streamlit Community Cloud có thể đặt lại ổ lưu trữ. Nút tải JSON giữ một bản sao của kết quả. [Lưu trữ trên Streamlit Community Cloud](https://docs.streamlit.io/develop/concepts/connections/connecting-to-data)
 

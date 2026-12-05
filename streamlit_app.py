@@ -12,6 +12,7 @@ import streamlit as st
 from antivirus import fetch_eicar
 from behaviors import PLAIN_INDICATORS, warning_reasons
 from llm_review import MALWARE_TYPE_LABELS, VERDICT_LABELS, is_trojan_demo
+from scan_limits import MAX_PE_ANALYSIS_MB, MAX_UPLOAD_MB
 from scan_service import check_upload, recommended_action
 from signatures import FAMILY_DEMOS, MALWARE_FAMILIES, TROJAN_DEMO_FILE, TROJAN_DEMO_LABEL
 from storage import list_scans, load_scan, lookup_signature, prepare_store, save_scan
@@ -163,6 +164,8 @@ def render_details(filename, result):
         if antivirus := result.get("antivirus"):
             if antivirus["signature"]:
                 st.text(f"Tên nhận diện ClamAV — {antivirus['signature']}")
+            if scanned := antivirus.get("data_scanned"):
+                st.caption(f"Dung lượng ClamAV báo đã quét · {scanned}")
             if antivirus["database_checked_at"]:
                 checked = datetime.fromisoformat(antivirus["database_checked_at"]).astimezone(LOCAL_TIME)
                 st.caption(f"Dữ liệu ClamAV được kiểm tra lần cuối lúc {checked:%H:%M %d/%m/%Y} (giờ Việt Nam).")
@@ -175,7 +178,7 @@ def render_details(filename, result):
             if ghidra.get("calls"):
                 st.text("Các hàm được gọi trực tiếp — " + ", ".join(ghidra["calls"]))
         elif result["ghidra_notice"]:
-            st.caption("Ghidra chưa gửi lại dữ liệu qua MCP.")
+            st.caption(result["ghidra_notice"])
         if report := result["report"]:
             st.caption(f"Mô hình AI · {report['model']}")
             st.text("Mã bằng chứng — " + ", ".join(report["evidence_ids"]))
@@ -245,7 +248,7 @@ def render_result(filename, result):
             st.write("Kết quả này áp dụng cho phần web đã đọc.")
 
         if result["ghidra_notice"]:
-            st.caption("Web mới đọc được một phần thông tin của tệp.")
+            st.caption(result["ghidra_notice"])
 
         show_explanation = av_status or not signature or not signature["simulated"] or result["report"]
         if show_explanation:
@@ -289,13 +292,15 @@ def render_published_lookup():
 
 
 def render_scan(visitor):
+    upload_limit = min(MAX_UPLOAD_MB, st.get_option("server.maxUploadSize"))
     with st.container(border=True, key="upload_card"):
         st.subheader("Chọn tệp để quét", anchor=False)
         st.caption("Web tự quét ngay khi tệp được tải lên.")
         upload = st.file_uploader(
-            "Chọn tệp để kiểm tra", max_upload_size=10,
+            "Chọn tệp để kiểm tra", max_upload_size=upload_limit,
             on_change=upload_changed, label_visibility="collapsed",
         )
+        st.caption(f"Ghidra phân tích sâu tệp Windows tối đa {MAX_PE_ANALYSIS_MB} MB.")
 
     results = st.container()
     with st.expander("Thử bằng tệp có sẵn", icon=":material/science:"):
@@ -316,7 +321,7 @@ def render_scan(visitor):
 
     with results:
         if upload is not None and st.session_state.get("scanned_upload_id") != upload.file_id:
-            run_scan(upload.getvalue(), upload.name, visitor)
+            run_scan(upload, upload.name, visitor)
             st.session_state["scanned_upload_id"] = upload.file_id
         elif eicar_scan:
             clear_result()
