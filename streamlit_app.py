@@ -280,6 +280,8 @@ def render_details(filename, result):
                 st.caption(f"Dung lượng ClamAV báo đã quét · {scanned}")
             if limit_seconds := antivirus.get("time_limit_seconds"):
                 st.caption(f"Giới hạn thời gian quét của ClamAV · {limit_seconds // 60} phút")
+            if limit_items := antivirus.get("file_count_limit"):
+                st.caption(f"Giới hạn số mục ClamAV kiểm tra · {limit_items:,}".replace(",", "."))
             if antivirus["database_checked_at"]:
                 checked = datetime.fromisoformat(antivirus["database_checked_at"]).astimezone(LOCAL_TIME)
                 st.caption(f"Dữ liệu ClamAV được kiểm tra lần cuối lúc {checked:%H:%M %d/%m/%Y} (giờ Việt Nam).")
