@@ -59,18 +59,27 @@ Installers:
         result["evidence"].extend(
             {"id": row["id"], "label": row["source"], "detail": row["detail"]} for row in provenance_rows(result)
         )
+        self.assertEqual(evidence_context(result).verdicts, ["inconclusive"])
+        result["vendor_report"] = {
+            "source": "VirusTotal API",
+            "engines": [{"engine": "Demo engine", "category": "suspicious", "label": "Example.Generic"}],
+            "counts": {"suspicious": 1},
+        }
         context = evidence_context(result)
         report = validate_review({
             "verdict": "possible_false_positive", "malware_type": "unknown",
-            "supporting_evidence": "WINGET", "secondary_evidence": "none",
+            "supporting_evidence": "VT", "secondary_evidence": "none",
         }, context)
 
-        self.assertEqual(report["evidence_ids"], ["AV", "CERT", "WINGET"])
+        self.assertEqual(report["evidence_ids"], ["AV", "VT", "CERT", "WINGET"])
+        self.assertIn("nhãn chung", report["assessment"])
         self.assertIn(VERSION, report["assessment"])
         self.assertIn("OCBASE", report["assessment"])
         self.assertIn("chưa được quét đầy đủ", report["missing_information"])
+        result["vendor_report"]["engines"][0]["label"] = "Trojan.PSW.Example"
+        self.assertEqual(evidence_context(result).verdicts, ["suspicious", "inconclusive"])
         result["authenticode"]["publisher"] = "Other publisher"
-        self.assertEqual(evidence_context(result).verdicts, ["inconclusive"])
+        self.assertNotIn("possible_false_positive", evidence_context(result).verdicts)
         result["authenticode"]["publisher"] = "OCBASE"
         result["antivirus"].update(status="detected", reason=None, signature="Win.Trojan.Example")
         context = evidence_context(result)
@@ -80,7 +89,7 @@ Installers:
             "supporting_evidence": "AV", "secondary_evidence": "none",
         }, context)
         self.assertIn("Win.Trojan.Example", report["assessment"])
-        self.assertEqual(report["evidence_ids"], ["AV", "CERT", "WINGET"])
+        self.assertEqual(report["evidence_ids"], ["AV", "CERT", "WINGET", "VT"])
 
     def test_clean_verified_installer_explains_signer_fingerprint_and_scan_limit(self):
         package = next(package for package in WINGET_PACKAGES if package.display_name == "Notepad++")

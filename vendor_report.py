@@ -16,6 +16,10 @@ VENDOR_CATEGORIES = {
 HEURISTIC = re.compile(r"(?<![a-z])(?:heur(?:istic)?|generic|gen|ml|ai)(?![a-z])", re.I)
 
 
+class VendorReportNotFound(ValueError):
+    pass
+
+
 def parse_vendor_report(data, digest, *, source):
     if len(data) > MAX_REPORT_BYTES:
         raise ValueError("Báo cáo JSON vượt quá 512 KB.")
@@ -52,13 +56,13 @@ def parse_vendor_report(data, digest, *, source):
 def lookup_vendor_report(digest, api_key):
     if not isinstance(digest, str) or not SHA256.fullmatch(digest):
         raise ValueError("SHA-256 của tệp không hợp lệ.")
-    request = Request(f"https://www.virustotal.com/api/v3/files/{digest}", headers={"x-apikey": api_key})
+    request = Request(f"https://www.virustotal.com/api/v3/files/{digest}", headers={"x-apikey": api_key}, method="GET")
     try:
         with urlopen(request, timeout=12) as response:
             data = response.read(MAX_REPORT_BYTES + 1)
     except HTTPError as error:
         if error.code == 404:
-            raise ValueError("VirusTotal chưa có báo cáo cho SHA-256 này.") from error
+            raise VendorReportNotFound("VirusTotal chưa có báo cáo cho SHA-256 của tệp này.") from error
         if error.code == 429:
             raise ValueError("VirusTotal đã chạm giới hạn lượt tra cứu. Hãy thử lại sau.") from error
         if error.code in {401, 403}:

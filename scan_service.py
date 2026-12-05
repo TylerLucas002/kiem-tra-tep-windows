@@ -27,7 +27,7 @@ from scan_limits import MAX_PE_ANALYSIS_BYTES, MAX_PE_ANALYSIS_MB, MAX_UPLOAD_BY
 from scan_outcomes import antivirus_detail, provenance_rows
 from signatures import ZIP_BOMB_TYPE
 from storage import DB_PATH, lookup_signature, prepare_store, published_zip_bomb
-from vendor_report import vendor_findings
+from vendor_report import VendorReportNotFound, lookup_vendor_report, vendor_findings
 from zip_profile import inspect_zip_profile
 
 HERE = Path(__file__).resolve().parent
@@ -170,7 +170,7 @@ def stage_upload(source, sample):
     return size, digest.hexdigest()
 
 
-def check_upload(data, api_key="", ollama_url="", db_path=DB_PATH, progress=None):
+def check_upload(data, api_key="", ollama_url="", db_path=DB_PATH, progress=None, *, vt_api_key=""):
     source = BytesIO(data) if isinstance(data, bytes) else data
     with tempfile.TemporaryDirectory(prefix="scan-upload-") as directory:
         try:
@@ -184,7 +184,7 @@ def check_upload(data, api_key="", ollama_url="", db_path=DB_PATH, progress=None
         except OSError:
             logger.exception("Staging the upload failed")
             return {"status": "unavailable", "error": "Chưa chuẩn bị được tệp để quét. Hãy thử lại sau."}
-        return scan_staged_file(sample, size, digest, looks_like_pe, api_key, ollama_url, db_path, progress)
+        return scan_staged_file(sample, size, digest, looks_like_pe, api_key, ollama_url, db_path, progress, vt_api_key=vt_api_key)
 
 
 def scan_result(size, digest):
@@ -211,7 +211,7 @@ def known_zip_bomb_result(signature, size=None):
     return result
 
 
-def scan_staged_file(sample, size, digest, looks_like_pe, api_key="", ollama_url="", db_path=DB_PATH, progress=None):
+def scan_staged_file(sample, size, digest, looks_like_pe, api_key="", ollama_url="", db_path=DB_PATH, progress=None, *, vt_api_key=""):
     if progress:
         progress("Đang đối chiếu dấu vân tay SHA-256…")
     signature = published_zip_bomb(digest)
@@ -242,7 +242,22 @@ def scan_staged_file(sample, size, digest, looks_like_pe, api_key="", ollama_url
     else:
         antivirus = {"engine": "ClamAV", "status": "unavailable", "signature": None, "database_checked_at": None, "reason": "runtime"}
     av_status = antivirus["status"]
+    engine_detail = antivirus_detail(antivirus)
+    if progress:
+        progress(engine_detail)
     result = scan_result(size, digest)
+    if antivirus.get("reason") == "timeout":
+        if vt_api_key:
+            if progress:
+                progress("Đang tra báo cáo VirusTotal bằng SHA-256 của tệp…")
+            try:
+                result["vendor_report"] = lookup_vendor_report(digest, vt_api_key)
+            except VendorReportNotFound as error:
+                result["vendor_lookup"] = {"status": "no_report", "detail": str(error)}
+            except ValueError as error:
+                result["vendor_lookup"] = {"status": "failure", "detail": str(error)}
+        else:
+            result["vendor_lookup"] = {"status": "unknown", "detail": "Máy chủ chưa có khóa API để tự tra cứu VirusTotal."}
     av_flagged = av_status in {"test", "detected"}
     pe_state = "unsupported"
     if looks_like_pe and av_flagged:
@@ -268,9 +283,6 @@ def scan_staged_file(sample, size, digest, looks_like_pe, api_key="", ollama_url
         except OSError:
             logger.warning("ZIP metadata inspection failed")
 
-    engine_detail = antivirus_detail(antivirus)
-    if progress:
-        progress(engine_detail)
     if result["bits"]:
         if progress:
             progress("Đang kiểm tra chữ ký số và đối chiếu SHA-256 với manifest WinGet…")

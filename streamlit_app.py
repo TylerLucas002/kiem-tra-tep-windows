@@ -134,7 +134,10 @@ def cancel_large_upload():
 
 def run_scan(data, filename, visitor):
     with st.status("Đang kiểm tra tệp…", expanded=True) as status:
-        options = {"api_key": configured_key("GROQ_API_KEY"), "ollama_url": os.environ.get("PE_OLLAMA_URL", ""), "progress": st.write}
+        options = {
+            "api_key": configured_key("GROQ_API_KEY"), "ollama_url": os.environ.get("PE_OLLAMA_URL", ""),
+            "vt_api_key": configured_key("VIRUSTOTAL_API_KEY"), "progress": st.write,
+        }
         if isinstance(data, UploadParts):
             result = scan_staged_file(data.path, data.size, data.digest.hexdigest(), data.looks_like_pe, **options)
         else:
@@ -335,7 +338,7 @@ def render_vendor_comparison(filename, result, visitor):
         st.link_button("Xem dấu vân tay này trên VirusTotal", f"https://www.virustotal.com/gui/file/{digest}/detection")
         if visitor is None:
             return
-        st.caption("Web đối chiếu báo cáo có cùng SHA-256. Khi tra cứu, chỉ mã SHA-256 được gửi tới VirusTotal.")
+        st.caption("Khi ClamAV hết thời gian, web tự tra báo cáo có sẵn nếu đã cấu hình VirusTotal. Lượt tra cứu chỉ gửi mã SHA-256 của tệp.")
         vt_key = configured_key("VIRUSTOTAL_API_KEY")
         fetch = bool(vt_key) and st.button("Lấy báo cáo bằng mã SHA-256")
         with st.form(f"vendor_report_{digest}"):
@@ -415,7 +418,7 @@ def render_result(filename, result, visitor=None):
             st.write(reasons[0])
         elif av_status in {"partial", "unavailable"}:
             st.warning("Chưa quét đủ để kết luận về tệp")
-            st.write("Có thể xem nguyên nhân trong bảng bên trên và đối chiếu thêm bằng dấu vân tay trong mục VirusTotal.")
+            st.write("Bảng trên ghi lý do ClamAV dừng và kết quả đối chiếu VirusTotal nếu có.")
         elif not av_status:
             st.info("Chưa thấy dấu hiệu đáng ngờ")
             st.write("Kết quả này áp dụng cho phần web đã đọc.")

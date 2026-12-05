@@ -1,8 +1,15 @@
 import json
+from hashlib import sha256
+from io import BytesIO
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
+from urllib.error import HTTPError
 
 from llm_review import evidence_context, validate_review
 from scan_outcomes import coverage_notes, scan_rows
+from scan_service import check_upload
 from vendor_report import parse_vendor_report, vendor_findings
 
 
@@ -56,6 +63,51 @@ class VendorReviewTests(unittest.TestCase):
         self.assertNotIn("possible_false_positive", evidence_context(result).verdicts)
         self.assertEqual(scan_rows(result)[0]["status"], "timeout")
         self.assertTrue(any("ClamAV hết thời gian" in item for item in coverage_notes(result)))
+
+    def test_automatic_lookup_sends_a_hash_only_get_and_reaches_the_ai(self):
+        data = b"Benign upload fixture"
+        digest = sha256(data).hexdigest()
+        antivirus = {"status": "partial", "reason": "timeout", "signature": None}
+        vendor_response = fake_vendor_report("Example.Generic").replace(DIGEST.encode(), digest.encode())
+
+        def mock_http(request, timeout):
+            self.assertEqual(request.get_method(), "GET")
+            self.assertEqual(request.full_url, f"https://www.virustotal.com/api/v3/files/{digest}")
+            self.assertIsNone(request.data)
+            return BytesIO(vendor_response)
+
+        def review_input(result, *_):
+            self.assertIn("VirusTotal", evidence_context(result).facts["VT"])
+            return None, None
+
+        with TemporaryDirectory() as directory, patch("scan_service.scan_antivirus", return_value=antivirus), \
+            patch("vendor_report.urlopen", side_effect=mock_http) as http, \
+            patch("scan_service.generate_report", side_effect=review_input):
+            result = check_upload(data, db_path=Path(directory) / "scans.sqlite3", vt_api_key="test-key")
+        http.assert_called_once()
+        self.assertEqual(scan_rows(result)[-1]["status"], "suspicious")
+
+    def test_lookup_skips_completed_scans_and_reports_a_missing_hash_as_missing_data(self):
+        antivirus = {"status": "clear", "signature": None}
+        not_found = HTTPError("https://www.virustotal.com", 404, "Not found", None, None)
+        with TemporaryDirectory() as directory, patch("scan_service.scan_antivirus", return_value=antivirus), \
+            patch("vendor_report.urlopen", side_effect=not_found) as http, \
+            patch("scan_service.generate_report", return_value=(None, None)):
+            options = {"db_path": Path(directory) / "scans.sqlite3"}
+            check_upload(b"Benign fixture", **options, vt_api_key="test-key")
+            http.assert_not_called()
+
+            antivirus.update(status="unavailable", reason="timeout")
+            unconfigured = check_upload(b"Benign fixture", **options)
+            http.assert_not_called()
+            self.assertEqual(unconfigured["vendor_lookup"]["status"], "unknown")
+
+            missing = check_upload(b"Benign fixture", **options, vt_api_key="test-key")
+        http.assert_called_once()
+        self.assertEqual(missing["vendor_lookup"]["status"], "no_report")
+        self.assertNotIn("vendor_report", missing)
+        self.assertEqual(evidence_context(missing).verdicts, ["inconclusive"])
+        self.assertIn("VirusTotal chưa có báo cáo", evidence_context(missing).limit)
 
 
 if __name__ == "__main__":

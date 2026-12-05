@@ -1,5 +1,6 @@
 from antivirus import CLAMAV_LIMIT_REASONS, ENGINE_MESSAGES
 from scan_limits import MAX_CLAMAV_FILES, MAX_CLAMAV_SCAN_MB, MAX_PE_ANALYSIS_MB, MAX_UPLOAD_MB
+from vendor_report import vendor_findings
 
 
 CHECK_LABELS = {
@@ -9,8 +10,9 @@ CHECK_LABELS = {
     "limited": "Vượt phạm vi", "unsupported": "Không áp dụng", "skipped": "Đã bỏ qua",
     "unknown": "Chưa có dữ liệu",
     "verified": "Đã xác minh",
+    "no_report": "Chưa có báo cáo",
 }
-LIMITED_CHECKS = {"partial", "failure", "timeout", "limited", "unknown"}
+LIMITED_CHECKS = {"partial", "failure", "timeout", "limited", "unknown", "no_report"}
 AV_REASON = {
     "timeout": "ClamAV hết thời gian, lượt quét thiếu dữ liệu.",
     "database": "Máy chủ chưa tải được cơ sở dữ liệu của ClamAV.",
@@ -126,6 +128,14 @@ def scan_rows(result):
     if profile := result.get("zip_profile"):
         rows.insert(2, {"source": "Thông tin ZIP", **profile})
     rows[2:2] = provenance_rows(result)
+    if report := result.get("vendor_report"):
+        flagged, missing = vendor_findings(report)
+        rows.append({
+            "source": "VirusTotal", "status": "suspicious" if flagged else "completed",
+            "detail": f"Báo cáo cùng SHA-256 có {len(flagged)}/{len(report['engines'])} bộ quét gắn cờ, {missing} mục thiếu kết quả.",
+        })
+    elif lookup := result.get("vendor_lookup"):
+        rows.append({"source": "VirusTotal", **lookup})
     return rows
 
 
