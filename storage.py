@@ -34,9 +34,26 @@ def database(path=DB_PATH):
         connection.close()
 
 
+def published_signature(digest, family):
+    info = MALWARE_FAMILIES[family]
+    description = f"SHA-256 trùng một mẫu {family} do {info.publisher} công bố."
+    if family == "Zip bomb":
+        description = "SHA-256 của tệp trùng hoàn toàn với mẫu 42.zip (ZOD) đã được nhận diện là ZIP bomb."
+    return {
+        "sha256": digest, "label": family, "family": family, "type": info.category,
+        "description": description, "source": info.source, "simulated": 0,
+    }
+
+
+def published_zip_bomb(digest):
+    if digest in MALWARE_FAMILIES["Zip bomb"].hashes:
+        return published_signature(digest, "Zip bomb")
+    return None
+
+
 def prepare_store(path=DB_PATH):
     published_entries = [
-        (digest, family, family, info.category, f"SHA-256 trùng một mẫu {family} do {info.publisher} công bố.", info.source, 0)
+        published_signature(digest, family)
         for family, info in MALWARE_FAMILIES.items()
         for digest in info.hashes
     ]
@@ -58,9 +75,10 @@ def prepare_store(path=DB_PATH):
             CREATE INDEX IF NOT EXISTS scan_record_visitor ON scan_record(visitor, id DESC);
         """)
         db.executemany(
-            "INSERT OR IGNORE INTO signature VALUES (?, ?, ?, ?, ?, ?, ?)",
-            published_entries + demo_entries,
+            "INSERT OR IGNORE INTO signature VALUES (:sha256, :label, :family, :type, :description, :source, :simulated)",
+            published_entries,
         )
+        db.executemany("INSERT OR IGNORE INTO signature VALUES (?, ?, ?, ?, ?, ?, ?)", demo_entries)
 
 
 def lookup_signature(digest, path=DB_PATH):

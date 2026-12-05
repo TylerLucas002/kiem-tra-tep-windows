@@ -24,7 +24,8 @@ from cloud_model import REVIEW_TOKENS, run_model
 from llm_review import evidence_context, make_review_request, validate_review
 from scan_limits import MAX_PE_ANALYSIS_BYTES, MAX_PE_ANALYSIS_MB, MAX_UPLOAD_BYTES, MAX_UPLOAD_MB, MIB
 from scan_outcomes import antivirus_detail
-from storage import DB_PATH, lookup_signature, prepare_store
+from signatures import ZIP_BOMB_TYPE
+from storage import DB_PATH, lookup_signature, prepare_store, published_zip_bomb
 from vendor_report import vendor_findings
 from zip_profile import inspect_zip_profile
 
@@ -87,7 +88,7 @@ def recommended_action(result, review=None):
         return "Giữ tệp ở nguyên vị trí, đừng mở và nhờ người phụ trách an toàn thông tin kiểm tra."
     if signature and signature["simulated"]:
         return "Thử một tệp mẫu khác để xem kết quả khi danh sách chưa có tệp trùng."
-    if (signature and signature["type"] == "ZipBomb") or (result.get("zip_profile") or {}).get("status") == "suspicious":
+    if (signature and signature["type"] == ZIP_BOMB_TYPE) or (result.get("zip_profile") or {}).get("status") == "suspicious":
         return "Giữ nguyên tệp và không giải nén. Nhờ người phụ trách an toàn thông tin kiểm tra nếu cần xử lý."
     if signature:
         return "Để riêng tệp và đọc cảnh báo gốc trước khi xử lý."
@@ -181,7 +182,51 @@ def check_upload(data, api_key="", ollama_url="", db_path=DB_PATH, progress=None
         return scan_staged_file(sample, size, digest, looks_like_pe, api_key, ollama_url, db_path, progress)
 
 
+def scan_result(size, digest):
+    return {
+        "sha256": digest, "size": size, "type": "Tệp tải lên",
+        "bits": None, "entry": None, "section_count": 0, "import_count": 0,
+        "indicators": [], "api_names": [], "imports": [],
+    }
+
+
+def known_zip_bomb_result(signature, size=None):
+    result = scan_result(size, signature["sha256"])
+    antivirus = {"engine": "ClamAV", "status": "skipped", "signature": None, "database_checked_at": None}
+    result.update(
+        type="Tệp nén ZIP", status="match", signature=signature, antivirus=antivirus,
+        zip_profile={"status": "skipped", "detail": "Web dừng ở bước nhận diện SHA-256 và giữ nguyên nội dung nén."},
+        pe_state="unsupported", ghidra=None, ghidra_notice=None, ghidra_state=None, lookup_failed=False,
+        warning_reasons=[], report=None, report_notice=None,
+    )
+    result["evidence"] = [
+        {"id": "AV", "label": "Trạng thái bộ quét virus", "detail": antivirus_detail(antivirus)},
+        *observations(result, None, signature),
+    ]
+    return result
+
+
 def scan_staged_file(sample, size, digest, looks_like_pe, api_key="", ollama_url="", db_path=DB_PATH, progress=None):
+    if progress:
+        progress("Đang đối chiếu dấu vân tay SHA-256…")
+    signature = published_zip_bomb(digest)
+    lookup_notice = None
+    try:
+        prepare_store(db_path)
+        if signature is None:
+            signature = lookup_signature(digest, db_path)
+    except (sqlite3.Error, OSError):
+        logger.exception("Signature lookup failed")
+        if signature is None:
+            lookup_notice = "Chưa đối chiếu được với danh sách tệp đã biết của web."
+
+    if signature and not signature["simulated"] and signature["type"] == ZIP_BOMB_TYPE:
+        result = known_zip_bomb_result(signature, size)
+        if progress:
+            progress("Đã nhận diện ZIP bomb theo SHA-256. AI đang giải thích kết quả…")
+        result["report"], result["report_notice"] = generate_report(result, api_key, ollama_url)
+        return result
+
     if progress:
         progress("ClamAV đang quét virus. Lần đầu có thể mất thêm thời gian để tải dữ liệu nhận diện…")
     if runtime_slot.acquire(timeout=12):
@@ -192,11 +237,7 @@ def scan_staged_file(sample, size, digest, looks_like_pe, api_key="", ollama_url
     else:
         antivirus = {"engine": "ClamAV", "status": "unavailable", "signature": None, "database_checked_at": None, "reason": "runtime"}
     av_status = antivirus["status"]
-    result = {
-        "sha256": digest, "size": size, "type": "Tệp tải lên",
-        "bits": None, "entry": None, "section_count": 0, "import_count": 0,
-        "indicators": [], "api_names": [], "imports": [],
-    }
+    result = scan_result(size, digest)
     av_flagged = av_status in {"test", "detected"}
     pe_state = "unsupported"
     if looks_like_pe and av_flagged:
@@ -221,15 +262,6 @@ def scan_staged_file(sample, size, digest, looks_like_pe, api_key="", ollama_url
                     result["indicators"].append(profile["detail"])
         except OSError:
             logger.warning("ZIP metadata inspection failed")
-
-    signature = None
-    lookup_notice = None
-    try:
-        prepare_store(db_path)
-        signature = lookup_signature(result["sha256"], db_path)
-    except (sqlite3.Error, OSError):
-        logger.exception("Signature lookup failed")
-        lookup_notice = "Chưa đối chiếu được với danh sách tệp đã biết của web."
 
     engine_detail = antivirus_detail(antivirus)
     if progress:

@@ -4,7 +4,7 @@ import re
 
 from behaviors import PLAIN_INDICATORS
 from scan_outcomes import coverage_notes
-from signatures import TROJAN_DEMO_LABEL
+from signatures import TROJAN_DEMO_LABEL, ZIP_BOMB_TYPE
 from vendor_report import heuristic_only, vendor_findings
 
 
@@ -13,6 +13,7 @@ VERDICT_LABELS = {
     "suspicious": "Có dấu hiệu đáng ngờ",
     "malware_likely": "Có căn cứ cho thấy tệp có thể chứa mã độc",
     "possible_false_positive": "Có thể là báo nhầm",
+    "known_zip_bomb": "Khớp mẫu ZIP bomb đã biết",
     "inconclusive": "Chưa đủ dữ liệu để nhận định",
     "test_sample": "Mẫu kiểm thử lành",
 }
@@ -46,6 +47,10 @@ class ReviewContext:
     @property
     def secondary_sources(self):
         return ["GHIDRA"] if "GHIDRA" in self.facts else ["none"]
+
+    @property
+    def known_zip_bomb(self):
+        return self.verdicts == ["known_zip_bomb"]
 
 
 def is_trojan_demo(result):
@@ -111,7 +116,11 @@ def evidence_context(result):
         if len(categories) == 1:
             type_sources[categories.pop()] = "AV"
 
-    if av_status == "test" or (signature and signature["simulated"] and av_status == "clear" and not flags):
+    if signature and not signature["simulated"] and signature["type"] == ZIP_BOMB_TYPE and av_status == "skipped":
+        verdicts = ["known_zip_bomb"]
+        finding_sources = {"SHA"}
+        limit = "Web dừng sau khi đối chiếu SHA-256. ClamAV chưa chạy và nội dung nén được giữ nguyên."
+    elif av_status == "test" or (signature and signature["simulated"] and av_status == "clear" and not flags):
         verdicts = ["test_sample"]
         finding_sources = {"AV"} if av_status == "test" else {"SHA"}
         limit = "Ca này chỉ thử mẫu lành chuẩn bị sẵn. Chưa đo khả năng phát hiện mã độc thật."
@@ -120,7 +129,7 @@ def evidence_context(result):
     elif signature and not signature["simulated"]:
         verdicts = ["malware_likely", "suspicious"]
         finding_sources = {"SHA"}
-        if signature["type"] == "ZipBomb":
+        if signature["type"] == ZIP_BOMB_TYPE:
             limit = "Dấu vân tay khớp tệp ZIP bomb đã biết. Nội dung bên trong vẫn được giữ nguyên và chưa được giải nén để kiểm tra."
         else:
             limit = "Chưa quan sát chương trình thực sự làm gì khi chạy."
@@ -160,13 +169,16 @@ def evidence_context(result):
 
 
 def make_review_request(context):
+    types = sorted(context.type_sources)
+    if not context.known_zip_bomb:
+        types.append("unknown")
     properties = {
         "verdict": {"type": "string", "enum": context.verdicts},
-        context.type_field: {"type": "string", "enum": [*sorted(context.type_sources), "unknown"]},
+        context.type_field: {"type": "string", "enum": types},
         "supporting_evidence": {"type": "string", "enum": sorted(context.finding_sources)},
         "secondary_evidence": {"type": "string", "enum": context.secondary_sources},
     }
-    if not context.trojan_demo:
+    if not context.trojan_demo and not context.known_zip_bomb:
         properties["missing_information"] = {"type": "string"}
     schema = {"type": "object", "properties": properties, "required": list(properties), "additionalProperties": False}
     data = {
@@ -194,6 +206,10 @@ def make_review_request(context):
             "Chọn possible_false_positive nếu các bằng chứng này gợi ý khả năng báo nhầm; "
             "chọn inconclusive nếu thấy còn có thông tin mâu thuẫn. "
         )
+    if context.known_zip_bomb:
+        decision_instruction = "SHA-256 khớp chính xác một mẫu ZIP bomb đã biết. Chọn known_zip_bomb và dẫn bằng chứng SHA. "
+        type_instruction = "Chọn zipbomb theo bằng chứng SHA. "
+        limit_instruction = ""
     messages = [
         {"role": "system", "content": (
             "Bạn nhận định tệp dựa trên bằng chứng bên dưới. Viết tiếng Việt đơn giản và trả JSON. "
@@ -229,21 +245,22 @@ def validate_review(report, context):
         raise ValueError("Assessment is inconsistent with the available evidence")
     if supporting not in context.finding_sources or secondary not in context.secondary_sources:
         raise ValueError("Assessment cited evidence that was not collected")
-    cited = ["AV", supporting]
+    cited = [supporting] if context.known_zip_bomb else ["AV", supporting]
     if secondary != "none":
         cited.append(secondary)
-    if category != "unknown" and context.type_sources.get(category) not in cited:
+    if (category != "unknown" or context.known_zip_bomb) and context.type_sources.get(category) not in cited:
         raise ValueError("Malware category lacks a supporting signature")
     missing = context.limit
-    if not context.trojan_demo:
+    if not context.trojan_demo and not context.known_zip_bomb:
         try:
             missing = read_model_text(report, "missing_information")
         except (KeyError, ValueError):
             pass
+    assessment_sources = (supporting,) if context.known_zip_bomb else ("AV", supporting)
     review = {
         "verdict": verdict,
         "malware_type": "unknown" if context.trojan_demo else category,
-        "assessment": " ".join(context.facts[code] for code in dict.fromkeys(("AV", supporting))),
+        "assessment": " ".join(context.facts[code] for code in dict.fromkeys(assessment_sources)),
         "missing_information": missing,
         "coverage": list(context.coverage),
         "evidence_ids": list(dict.fromkeys(cited)),

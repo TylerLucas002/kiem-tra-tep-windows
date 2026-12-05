@@ -21,6 +21,7 @@ ENGINE_MESSAGES = {
     "test": "ClamAV nhận ra EICAR, tệp lành chuẩn dùng để thử bộ quét virus.",
     "partial": "ClamAV chưa kiểm tra được toàn bộ nội dung do tệp có phần bị khóa hoặc vượt giới hạn đọc.",
     "unavailable": "ClamAV chưa quét xong tệp. Chưa có kết quả từ bộ quét virus.",
+    "skipped": "Web dừng trước bước ClamAV vì SHA-256 đã khớp mẫu ZIP bomb.",
 }
 
 

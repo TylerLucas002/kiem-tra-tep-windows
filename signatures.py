@@ -3,6 +3,7 @@ from dataclasses import dataclass
 
 TROJAN_DEMO_FILE = "demo_trojan.exe"
 TROJAN_DEMO_LABEL = "DEMO-02"
+ZIP_BOMB_TYPE = "ZipBomb"
 
 
 @dataclass(frozen=True)
@@ -17,7 +18,7 @@ class MalwareFamily:
 
 MALWARE_FAMILIES = {
     "Zip bomb": MalwareFamily(
-        category="ZipBomb",
+        category=ZIP_BOMB_TYPE,
         plain_type="Tệp nén có thể làm cạn tài nguyên khi giải nén",
         description="Mẫu 42.zip đã biết có thể làm đầy ổ đĩa hoặc khiến máy quá tải khi giải nén.",
         publisher="VirusTotal",

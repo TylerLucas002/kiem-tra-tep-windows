@@ -15,9 +15,9 @@ from behaviors import PLAIN_INDICATORS, warning_reasons
 from llm_review import MALWARE_TYPE_LABELS, VERDICT_LABELS, is_trojan_demo
 from scan_limits import MAX_DIRECT_UPLOAD_MB, MAX_PE_ANALYSIS_MB, MAX_UPLOAD_BYTES, MAX_UPLOAD_MB, UPLOAD_PART_BYTES
 from scan_outcomes import CHECK_LABELS, LIMITED_CHECKS, coverage_notes, scan_rows
-from scan_service import check_upload, generate_report, recommended_action, scan_staged_file
-from signatures import FAMILY_DEMOS, MALWARE_FAMILIES, TROJAN_DEMO_FILE, TROJAN_DEMO_LABEL
-from storage import list_scans, load_scan, lookup_signature, prepare_store, save_scan, update_scan_report
+from scan_service import check_upload, generate_report, known_zip_bomb_result, recommended_action, scan_staged_file
+from signatures import FAMILY_DEMOS, MALWARE_FAMILIES, TROJAN_DEMO_FILE, TROJAN_DEMO_LABEL, ZIP_BOMB_TYPE
+from storage import list_scans, load_scan, lookup_signature, prepare_store, published_zip_bomb, save_scan, update_scan_report
 from upload_parts import UploadParts, read_part
 from vendor_report import MAX_REPORT_BYTES, VENDOR_CATEGORIES, lookup_vendor_report, parse_vendor_report, vendor_findings
 
@@ -140,6 +140,8 @@ def run_scan(data, filename, visitor):
             result = check_upload(data, **options)
         if result["status"] == "unavailable":
             status.update(label="Chưa kiểm tra được", state="error", expanded=False)
+        elif result["antivirus"]["status"] == "skipped":
+            status.update(label="Đã nhận diện ZIP bomb theo SHA-256", state="complete", expanded=False)
         elif result["antivirus"]["status"] in {"partial", "unavailable"}:
             status.update(label="Đã có kết quả một phần", state="error", expanded=False)
         else:
@@ -187,13 +189,16 @@ def render_explanation(result, reasons, family):
     if verdict:
         trojan_demo = is_trojan_demo(result)
         st.markdown("**Nhận định của AI**")
-        if verdict in {"suspicious", "malware_likely", "inconclusive"}:
+        if verdict in {"suspicious", "malware_likely", "inconclusive", "known_zip_bomb"}:
             st.warning(VERDICT_LABELS[verdict])
         else:
             st.info(VERDICT_LABELS[verdict])
         if trojan_demo:
             st.markdown("**Loại AI chọn trong ca mô phỏng**")
             st.text(MALWARE_TYPE_LABELS[report.get("simulated_type", "unknown")])
+        elif verdict == "known_zip_bomb":
+            st.markdown("**Loại tệp nguy hiểm**")
+            st.text(MALWARE_TYPE_LABELS[report["malware_type"]])
         elif verdict in {"suspicious", "malware_likely", "inconclusive"}:
             st.markdown("**Loại mã độc nghi ngờ**")
             st.text(MALWARE_TYPE_LABELS[report["malware_type"]])
@@ -291,6 +296,8 @@ def render_details(filename, result):
 
 def render_check_table(result):
     rows = scan_rows(result)
+    if result.get("antivirus", {}).get("status") == "skipped":
+        rows.sort(key=lambda row: row["source"] != "Chữ ký SHA-256")
     flagged = sum(row["status"] in {"detected", "suspicious"} for row in rows)
     limited = sum(row["status"] in LIMITED_CHECKS for row in rows)
     body = "".join(
@@ -393,7 +400,7 @@ def render_result(filename, result, visitor=None):
             elif signature["type"]:
                 st.write(f"Loại minh họa **{signature['type']}**")
         elif signature:
-            title = "Trùng tệp nén nguy hiểm đã biết" if signature["type"] == "ZipBomb" else "Trùng tệp mã độc đã biết"
+            title = "Trùng tệp nén nguy hiểm đã biết" if signature["type"] == ZIP_BOMB_TYPE else "Trùng tệp mã độc đã biết"
             st.error(f"{title} · {signature['family']}")
             if family:
                 st.write(f"Loại **{family.plain_type}**")
@@ -437,12 +444,25 @@ def render_published_lookup():
     if not st.button("Xem thông tin mẫu đã biết"):
         return
     try:
-        prepare_store()
         info = MALWARE_FAMILIES[public_family]
-        if entry := lookup_signature(info.hashes[0]):
+        entry = published_zip_bomb(info.hashes[0])
+        if entry is None:
+            prepare_store()
+            entry = lookup_signature(info.hashes[0])
+        if entry:
             st.success(f"Có trong danh sách đã công bố · {entry['family']}")
-            st.write(info.description)
-            st.caption("Đây là kết quả tìm một dấu vân tay đã biết trong danh sách.")
+            if entry["type"] == ZIP_BOMB_TYPE:
+                st.caption("Ca thử này dùng dấu vân tay đã công bố.")
+                result = known_zip_bomb_result(entry)
+                render_check_table(result)
+                with st.spinner("AI đang giải thích kết quả đối chiếu…"):
+                    result["report"], result["report_notice"] = generate_report(
+                        result, configured_key("GROQ_API_KEY"), os.environ.get("PE_OLLAMA_URL", ""),
+                    )
+                render_explanation(result, [], info)
+            else:
+                st.write(info.description)
+                st.caption("Đây là kết quả tìm một dấu vân tay đã biết trong danh sách.")
             st.link_button("Đọc cảnh báo gốc", entry["source"])
         else:
             st.info(STATUS_LABELS["no_match"])

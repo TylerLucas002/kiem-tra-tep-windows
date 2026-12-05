@@ -34,7 +34,9 @@ def antivirus_detail(antivirus):
 def scan_rows(result):
     antivirus = result.get("antivirus") or {}
     status = antivirus.get("status", "unavailable")
-    av_label = {"clear": "undetected", "detected": "detected", "test": "test", "partial": "partial"}.get(status, "failure")
+    av_label = {
+        "clear": "undetected", "detected": "detected", "test": "test", "partial": "partial", "skipped": "skipped",
+    }.get(status, "failure")
     if antivirus.get("reason") == "timeout":
         av_label = "timeout"
     av_detail = antivirus_detail(antivirus)
