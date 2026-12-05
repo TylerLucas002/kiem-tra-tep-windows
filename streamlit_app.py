@@ -17,7 +17,7 @@ from scan_limits import MAX_DIRECT_UPLOAD_MB, MAX_PE_ANALYSIS_MB, MAX_UPLOAD_BYT
 from scan_outcomes import CHECK_LABELS, LIMITED_CHECKS, coverage_notes, scan_rows
 from scan_service import check_upload, generate_report, recommended_action, scan_staged_file
 from signatures import FAMILY_DEMOS, MALWARE_FAMILIES, TROJAN_DEMO_FILE, TROJAN_DEMO_LABEL
-from storage import list_scans, load_scan, lookup_signature, prepare_store, save_scan
+from storage import list_scans, load_scan, lookup_signature, prepare_store, save_scan, update_scan_report
 from upload_parts import UploadParts, read_part
 from vendor_report import MAX_REPORT_BYTES, VENDOR_CATEGORIES, lookup_vendor_report, parse_vendor_report, vendor_findings
 
@@ -145,8 +145,9 @@ def run_scan(data, filename, visitor):
         else:
             status.update(label="Đã kiểm tra tệp", state="complete", expanded=False)
     st.session_state["scan_result"] = (filename, result)
+    st.session_state["active_scan_id"] = None
     try:
-        save_scan(visitor, filename, result)
+        st.session_state["active_scan_id"] = save_scan(visitor, filename, result)
     except (sqlite3.Error, OSError):
         st.warning("Chưa lưu được lần kiểm tra này. Có thể tải bản sao trong mục Chi tiết kỹ thuật.")
 
@@ -198,7 +199,11 @@ def render_explanation(result, reasons, family):
             st.text(MALWARE_TYPE_LABELS[report["malware_type"]])
         st.markdown("**Vì sao AI nhận định như vậy?**")
         st.text(plain_text(report["assessment"]))
-        sources = {"AV": "ClamAV", "SHA": "Chữ ký tệp đã biết", "GHIDRA": "Ghidra qua MCP", "PE": "Cấu trúc tệp Windows", "VT": "Báo cáo VirusTotal"}
+        vendor_source = (result.get("vendor_report") or {}).get("source")
+        sources = {
+            "AV": "ClamAV", "SHA": "Chữ ký tệp đã biết", "GHIDRA": "Ghidra qua MCP", "PE": "Cấu trúc tệp Windows",
+            "VT": "Báo cáo VirusTotal" if vendor_source == "VirusTotal API" else "Báo cáo JSON đã nhập",
+        }
         if trojan_demo:
             sources["SHA"] = f"Chữ ký mô phỏng {TROJAN_DEMO_LABEL} (SHA-256)"
         cited = [sources.get(code, "Dấu hiệu cấu trúc tệp" if code.startswith("FLAG") else code) for code in report["evidence_ids"]]
@@ -291,6 +296,7 @@ def render_check_table(result):
         f'<td>{escape(row["detail"])}</td></tr>'
         for row in rows
     )
+    st.caption("Các bước kiểm tra của web")
     st.html(f'<div class="scan-overview"><strong>Cảnh báo <span>{flagged}</span></strong>'
             f'<strong>Thiếu dữ liệu <span>{limited}</span></strong></div>'
             '<div class="scan-table-wrap"><table class="scan-results-table" aria-label="Kết quả từng bước kiểm tra">'
@@ -342,7 +348,9 @@ def render_vendor_comparison(filename, result, visitor):
             )
         st.session_state["scan_result"] = (filename, updated)
         try:
-            save_scan(visitor, filename, updated)
+            scan_id = st.session_state.get("active_scan_id")
+            if not scan_id or not update_scan_report(visitor, scan_id, updated):
+                st.session_state["active_scan_id"] = save_scan(visitor, filename, updated)
         except (sqlite3.Error, OSError):
             st.session_state["recent_scan_notice"] = "Chưa lưu được báo cáo đối chiếu vào lịch sử."
         st.rerun()
@@ -508,6 +516,7 @@ def open_recent_scan(scan_id):
     try:
         if saved := load_scan(st.session_state["visitor"], scan_id):
             st.session_state["scan_result"] = saved
+            st.session_state["active_scan_id"] = scan_id
             return
     except (sqlite3.Error, OSError):
         pass

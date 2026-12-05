@@ -62,13 +62,20 @@ def evidence_context(result):
     signature = result["signature"]
     facts = {item["id"]: item["detail"] for item in result["evidence"]}
     coverage = coverage_notes(result) if "pe_state" in result else []
+    local_checks_limited = bool(coverage)
     vendor_report = result.get("vendor_report")
     flagged = []
     if vendor_report:
         flagged, missing = vendor_findings(vendor_report)
         total = len(vendor_report["engines"])
-        warning = " Các tên cảnh báo đều mang nhãn suy đoán hoặc chữ ký chung." if heuristic_only(flagged) else ""
-        facts["VT"] = f"Báo cáo VirusTotal ghi {len(flagged)}/{total} bộ quét gắn cờ, {missing} mục thiếu kết quả.{warning}"
+        if heuristic_only(flagged):
+            warning = " Tên các cảnh báo đều là nhãn suy đoán hoặc nhãn chung."
+        elif flagged:
+            warning = " Có cảnh báo chưa thể xem là nhãn suy đoán hoặc nhãn chung. Xem tên cảnh báo trong bảng bên dưới."
+        else:
+            warning = ""
+        source = "Báo cáo VirusTotal" if vendor_report["source"] == "VirusTotal API" else "Báo cáo JSON đã nhập"
+        facts["VT"] = f"{source} ghi {len(flagged)}/{total} bộ quét gắn cờ, {missing} mục thiếu kết quả.{warning}"
         if missing:
             coverage.append(f"VirusTotal · {missing} bộ quét bị lỗi, quá thời gian, không hỗ trợ hoặc chưa phân loại.")
     flags = {item["id"] for item in result["evidence"] if item["id"].startswith("FLAG")}
@@ -121,7 +128,7 @@ def evidence_context(result):
         verdicts = ["suspicious", "inconclusive"]
         finding_sources = {"VT"}
         limit = "Cần kiểm tra nguồn tải, chữ ký số hoặc dấu vân tay từ nhà phát hành để phân biệt báo nhầm với mã độc."
-        if av_status == "clear" and not flags and not result.get("lookup_failed") and len(flagged) <= 2 and heuristic_only(flagged):
+        if av_status == "clear" and not flags and not local_checks_limited and len(flagged) <= 2 and heuristic_only(flagged):
             unflagged = vendor_report["counts"].get("undetected", 0) + vendor_report["counts"].get("harmless", 0)
             if unflagged >= 10:
                 verdicts = ["possible_false_positive", "inconclusive"]
@@ -173,14 +180,20 @@ def make_review_request(context):
             "chọn unknown chỉ khi danh sách type_evidence trống. verdict vẫn là test_sample cho tệp lành. "
         )
         limit_instruction = ""
+    decision_instruction = "Chọn verdict phù hợp nhất. Khi có FLAG là dấu hiệu bất thường nhưng chưa xác nhận mã độc, ưu tiên suspicious. "
+    if "possible_false_positive" in context.verdicts:
+        decision_instruction = (
+            "Đây là trường hợp có ít cảnh báo chung, ClamAV chưa phát hiện và chưa có dấu hiệu khác hỗ trợ cảnh báo. "
+            "Chọn possible_false_positive nếu các bằng chứng này gợi ý khả năng báo nhầm; "
+            "chọn inconclusive nếu thấy còn có thông tin mâu thuẫn. "
+        )
     messages = [
         {"role": "system", "content": (
             "Bạn nhận định tệp dựa trên bằng chứng bên dưới. Viết tiếng Việt đơn giản và trả JSON. "
-            "Chọn verdict phù hợp nhất. Khi có FLAG là dấu hiệu bất thường nhưng chưa xác nhận mã độc, ưu tiên suspicious. "
+            f"{decision_instruction}"
             f"{type_instruction}"
             "supporting_evidence chọn mã chính giải thích quyết định. secondary_evidence xác nhận dữ liệu Ghidra nếu có. "
             "Một mục bị lỗi, quá thời gian hoặc không hỗ trợ là thiếu dữ liệu. Tỷ lệ gắn cờ thấp tự nó chưa đủ để kết luận báo nhầm. "
-            "Nếu có lựa chọn possible_false_positive, ưu tiên dùng khi ClamAV chưa phát hiện và cảnh báo bên ngoài đều là dấu hiệu chung. "
             "Khả năng báo nhầm vẫn cần đối chiếu với nguồn chính thức. "
             "Không đoán họ mã độc, cam đoan tệp an toàn hay xem lời gọi là hành vi đã xảy ra. "
             f"{limit_instruction}Không yêu cầu chạy tệp."

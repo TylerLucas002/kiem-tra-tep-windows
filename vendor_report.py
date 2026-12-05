@@ -24,7 +24,7 @@ def parse_vendor_report(data, digest, *, source):
         attributes = item["attributes"]
         report_hash = attributes.get("sha256") or item["id"]
         raw = attributes["last_analysis_results"]
-    except (ValueError, KeyError, TypeError, AttributeError) as error:
+    except (ValueError, KeyError, TypeError, AttributeError, RecursionError) as error:
         raise ValueError("Cần báo cáo JSON tệp từ VirusTotal API v3 có kết quả của từng bộ quét.") from error
     if not isinstance(digest, str) or not SHA256.fullmatch(digest) or str(report_hash).lower() != digest:
         raise ValueError("SHA-256 của báo cáo khác với SHA-256 của tệp đang xem.")

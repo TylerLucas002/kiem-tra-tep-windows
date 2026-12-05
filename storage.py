@@ -73,11 +73,21 @@ def save_scan(visitor, filename, result, path=DB_PATH):
     signature_hash = result.get("signature", {}).get("sha256") if result.get("signature") else None
     timestamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
     with database(path) as db:
-        db.execute(
+        record = db.execute(
             "INSERT INTO scan_record (visitor, scanned_at, filename, status, signature_hash, payload) VALUES (?, ?, ?, ?, ?, ?)",
             (visitor, timestamp, filename, result["status"], signature_hash, json.dumps(result, ensure_ascii=False)),
         )
         db.execute("DELETE FROM scan_record WHERE visitor = ? AND id NOT IN (SELECT id FROM scan_record WHERE visitor = ? ORDER BY id DESC LIMIT 30)", (visitor, visitor))
+        return record.lastrowid
+
+
+def update_scan_report(visitor, scan_id, result, path=DB_PATH):
+    with database(path) as db:
+        record = db.execute(
+            "UPDATE scan_record SET payload = ? WHERE visitor = ? AND id = ?",
+            (json.dumps(result, ensure_ascii=False), visitor, scan_id),
+        )
+        return record.rowcount == 1
 
 
 def list_scans(visitor, path=DB_PATH):
