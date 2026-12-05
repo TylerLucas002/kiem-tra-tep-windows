@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta, timezone
+from html import escape
 import json
 import os
 from pathlib import Path
@@ -13,10 +14,12 @@ from antivirus import fetch_eicar
 from behaviors import PLAIN_INDICATORS, warning_reasons
 from llm_review import MALWARE_TYPE_LABELS, VERDICT_LABELS, is_trojan_demo
 from scan_limits import MAX_DIRECT_UPLOAD_MB, MAX_PE_ANALYSIS_MB, MAX_UPLOAD_BYTES, MAX_UPLOAD_MB, UPLOAD_PART_BYTES
-from scan_service import check_upload, recommended_action, scan_staged_file
+from scan_outcomes import CHECK_LABELS, LIMITED_CHECKS, coverage_notes, scan_rows
+from scan_service import check_upload, generate_report, recommended_action, scan_staged_file
 from signatures import FAMILY_DEMOS, MALWARE_FAMILIES, TROJAN_DEMO_FILE, TROJAN_DEMO_LABEL
 from storage import list_scans, load_scan, lookup_signature, prepare_store, save_scan
 from upload_parts import UploadParts, read_part
+from vendor_report import MAX_REPORT_BYTES, VENDOR_CATEGORIES, lookup_vendor_report, parse_vendor_report, vendor_findings
 
 HERE = Path(__file__).resolve().parent
 APP_TITLE = "Kiểm tra tệp virus"
@@ -61,12 +64,12 @@ LARGE_UPLOAD = st.components.v2.component(
 )
 
 
-def groq_key():
-    key = os.environ.get("GROQ_API_KEY", "").strip()
+def configured_key(name):
+    key = os.environ.get(name, "").strip()
     if key:
         return key
     try:
-        return str(st.secrets.get("GROQ_API_KEY", "") or "").strip()
+        return str(st.secrets.get(name, "") or "").strip()
     except FileNotFoundError:
         return ""
 
@@ -130,7 +133,7 @@ def cancel_large_upload():
 
 def run_scan(data, filename, visitor):
     with st.status("Đang kiểm tra tệp…", expanded=True) as status:
-        options = {"api_key": groq_key(), "ollama_url": os.environ.get("PE_OLLAMA_URL", ""), "progress": st.write}
+        options = {"api_key": configured_key("GROQ_API_KEY"), "ollama_url": os.environ.get("PE_OLLAMA_URL", ""), "progress": st.write}
         if isinstance(data, UploadParts):
             result = scan_staged_file(data.path, data.size, data.digest.hexdigest(), data.looks_like_pe, **options)
         else:
@@ -183,7 +186,7 @@ def render_explanation(result, reasons, family):
     if verdict:
         trojan_demo = is_trojan_demo(result)
         st.markdown("**Nhận định của AI**")
-        if verdict in {"suspicious", "malware_likely"}:
+        if verdict in {"suspicious", "malware_likely", "inconclusive"}:
             st.warning(VERDICT_LABELS[verdict])
         else:
             st.info(VERDICT_LABELS[verdict])
@@ -195,7 +198,7 @@ def render_explanation(result, reasons, family):
             st.text(MALWARE_TYPE_LABELS[report["malware_type"]])
         st.markdown("**Vì sao AI nhận định như vậy?**")
         st.text(plain_text(report["assessment"]))
-        sources = {"AV": "ClamAV", "SHA": "Chữ ký tệp đã biết", "GHIDRA": "Ghidra qua MCP", "PE": "Cấu trúc tệp Windows"}
+        sources = {"AV": "ClamAV", "SHA": "Chữ ký tệp đã biết", "GHIDRA": "Ghidra qua MCP", "PE": "Cấu trúc tệp Windows", "VT": "Báo cáo VirusTotal"}
         if trojan_demo:
             sources["SHA"] = f"Chữ ký mô phỏng {TROJAN_DEMO_LABEL} (SHA-256)"
         cited = [sources.get(code, "Dấu hiệu cấu trúc tệp" if code.startswith("FLAG") else code) for code in report["evidence_ids"]]
@@ -221,9 +224,17 @@ def render_explanation(result, reasons, family):
     else:
         st.caption("Chưa có nhận định từ AI cho lần kiểm tra này.")
 
+    notes = report.get("coverage", []) if report else []
+    if not notes and "pe_state" in result:
+        notes = coverage_notes(result)
+    if notes:
+        st.markdown("**Những mục còn thiếu dữ liệu**")
+        for note in notes:
+            st.text(note)
+        st.caption("Các mục chưa hoàn tất vẫn để ngỏ kết quả kiểm tra.")
     if result.get("antivirus") or not signature or not signature["simulated"]:
         st.markdown("**Nên làm gì tiếp?**")
-        st.write(recommended_action(result))
+        st.write(report.get("next_step", recommended_action(result, report)) if report else recommended_action(result))
 
 
 def render_details(filename, result):
@@ -270,7 +281,74 @@ def render_details(filename, result):
         )
 
 
-def render_result(filename, result):
+def render_check_table(result):
+    rows = scan_rows(result)
+    flagged = sum(row["status"] in {"detected", "suspicious"} for row in rows)
+    limited = sum(row["status"] in LIMITED_CHECKS for row in rows)
+    body = "".join(
+        f'<tr><th scope="row">{escape(row["source"])}</th>'
+        f'<td><span class="scan-tag scan-{row["status"]}">{escape(CHECK_LABELS[row["status"]])}</span></td>'
+        f'<td>{escape(row["detail"])}</td></tr>'
+        for row in rows
+    )
+    st.html(f'<div class="scan-overview"><strong>Cảnh báo <span>{flagged}</span></strong>'
+            f'<strong>Thiếu dữ liệu <span>{limited}</span></strong></div>'
+            '<div class="scan-table-wrap"><table class="scan-results-table" aria-label="Kết quả từng bước kiểm tra">'
+            '<thead><tr><th scope="col">Nguồn</th><th scope="col">Trạng thái</th><th scope="col">Ghi nhận</th>'
+            f'</tr></thead><tbody>{body}</tbody></table></div>')
+
+
+def render_vendor_comparison(filename, result, visitor):
+    report = result.get("vendor_report")
+    digest = result["sha256"]
+    with st.expander("Đối chiếu nhiều bộ quét với VirusTotal", expanded=bool(report)):
+        if report:
+            flagged, missing = vendor_findings(report)
+            st.markdown(f"**{len(flagged)}/{len(report['engines'])} bộ quét gắn cờ** · {missing} mục thiếu kết quả")
+            st.caption(f"Nguồn · {report['source']}")
+            if report.get("date"):
+                date = datetime.fromtimestamp(report["date"], LOCAL_TIME)
+                st.caption(f"Lần phân tích ghi trong báo cáo · {date:%d/%m/%Y %H:%M} (giờ Việt Nam)")
+            st.dataframe([
+                {"Bộ quét": row["engine"], "Trạng thái": VENDOR_CATEGORIES[row["category"]], "Tên cảnh báo": row["label"] or "—"}
+                for row in report["engines"]
+            ], hide_index=True, width="stretch", height=260)
+        st.link_button("Xem dấu vân tay này trên VirusTotal", f"https://www.virustotal.com/gui/file/{digest}/detection")
+        if visitor is None:
+            return
+        st.caption("Web đối chiếu báo cáo có cùng SHA-256. Khi tra cứu, chỉ mã SHA-256 được gửi tới VirusTotal.")
+        vt_key = configured_key("VIRUSTOTAL_API_KEY")
+        fetch = bool(vt_key) and st.button("Lấy báo cáo bằng mã SHA-256")
+        with st.form(f"vendor_report_{digest}"):
+            json_file = st.file_uploader("Hoặc nhập báo cáo JSON của VirusTotal API v3", type=["json"], max_upload_size=1)
+            imported = st.form_submit_button("Đối chiếu JSON và cập nhật nhận định AI")
+        if not fetch and not imported:
+            return
+        try:
+            if fetch:
+                imported_report = lookup_vendor_report(digest, vt_key)
+            elif json_file is not None:
+                imported_report = parse_vendor_report(json_file.read(MAX_REPORT_BYTES + 1), digest, source="JSON do người dùng nhập")
+            else:
+                st.warning("Hãy chọn báo cáo JSON để đối chiếu.")
+                return
+        except ValueError as error:
+            st.warning(str(error))
+            return
+        updated = {**result, "vendor_report": imported_report}
+        with st.spinner("AI đang đối chiếu cảnh báo và phạm vi kiểm tra…"):
+            updated["report"], updated["report_notice"] = generate_report(
+                updated, configured_key("GROQ_API_KEY"), os.environ.get("PE_OLLAMA_URL", ""),
+            )
+        st.session_state["scan_result"] = (filename, updated)
+        try:
+            save_scan(visitor, filename, updated)
+        except (sqlite3.Error, OSError):
+            st.session_state["recent_scan_notice"] = "Chưa lưu được báo cáo đối chiếu vào lịch sử."
+        st.rerun()
+
+
+def render_result(filename, result, visitor=None):
     with st.container(border=True, key="result_card"):
         st.subheader("Kết quả kiểm tra", icon=":material/fact_check:", anchor=False)
         st.text(filename)
@@ -278,26 +356,17 @@ def render_result(filename, result):
             st.error(STATUS_LABELS["unavailable"])
             st.write(plain_text(result["error"]))
             return
+        st.caption(f"{result['type']} · {result['size']:,} byte")
+        render_check_table(result)
 
         signature = result["signature"]
         family = MALWARE_FAMILIES.get(signature["family"]) if signature else None
         reasons = warning_reasons(result)
         antivirus = result.get("antivirus", {})
         av_status = antivirus.get("status")
-        if av_status == "detected":
-            st.error("ClamAV phát hiện dấu hiệu mã độc")
-            st.write(f"Tên nhận diện do bộ quét trả về — **{antivirus['signature']}**.")
-        elif av_status == "test":
+        if av_status == "test":
             st.success("ClamAV đã nhận ra mẫu kiểm thử EICAR")
             st.write("Đây là tệp lành chuẩn để kiểm tra bộ quét virus có hoạt động.")
-        elif av_status == "partial":
-            st.warning("ClamAV chưa quét được toàn bộ tệp")
-            st.write("Tệp có phần bị khóa hoặc vượt giới hạn đọc của bộ quét.")
-        elif av_status == "unavailable":
-            st.warning("ClamAV chưa trả kết quả quét")
-            st.write("Có thể thử lại bằng cách bỏ tệp rồi chọn lại.")
-        elif av_status == "clear":
-            st.info("ClamAV chưa phát hiện mã độc trong lần quét này")
 
         if is_trojan_demo(result):
             st.info("Mô phỏng Trojan · tệp lành")
@@ -323,13 +392,11 @@ def render_result(filename, result):
             st.info("Chưa thấy dấu hiệu đáng ngờ")
             st.write("Kết quả này áp dụng cho phần web đã đọc.")
 
-        if result["ghidra_notice"]:
-            st.caption(result["ghidra_notice"])
-
         show_explanation = av_status or not signature or not signature["simulated"] or result["report"]
         if show_explanation:
             with st.expander("Xem lý do và bước tiếp theo", expanded=bool(av_status) or not signature), st.container(key="explanation_card"):
                 render_explanation(result, reasons, family)
+        render_vendor_comparison(filename, result, visitor)
         render_details(filename, result)
 
 
@@ -429,7 +496,7 @@ def render_scan(visitor):
         if notice := st.session_state.pop("recent_scan_notice", None):
             st.warning(notice)
         if saved := st.session_state.get("scan_result"):
-            render_result(*saved)
+            render_result(*saved, visitor=visitor)
 
 
 def scan_time_label(row):

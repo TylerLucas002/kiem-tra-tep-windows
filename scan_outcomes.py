@@ -1,0 +1,73 @@
+from antivirus import ENGINE_MESSAGES
+from scan_limits import MAX_PE_ANALYSIS_MB
+
+
+CHECK_LABELS = {
+    "detected": "Phát hiện", "suspicious": "Đáng ngờ", "undetected": "Chưa phát hiện",
+    "no_match": "Chưa khớp", "completed": "Đã phân tích", "test": "Mẫu kiểm thử",
+    "partial": "Quét một phần", "failure": "Lỗi kiểm tra", "timeout": "Quá thời gian",
+    "limited": "Vượt phạm vi", "unsupported": "Không áp dụng", "skipped": "Đã bỏ qua",
+    "unknown": "Chưa có dữ liệu",
+}
+LIMITED_CHECKS = {"partial", "failure", "timeout", "limited", "unknown"}
+AV_REASON = {
+    "timeout": "ClamAV hết thời gian, lượt quét thiếu dữ liệu.",
+    "database": "Máy chủ chưa tải được cơ sở dữ liệu của ClamAV.",
+    "runtime": "ClamAV chưa sẵn sàng hoặc đang phục vụ lượt quét khác.",
+    "encrypted": "Tệp chứa nội dung bị khóa mà ClamAV chưa đọc được.",
+    "scan_limit": "ClamAV gặp giới hạn dữ liệu hoặc độ sâu khi đọc nội dung bên trong.",
+    "empty_scan": "ClamAV không ghi nhận đã quét tệp. Chưa có kết luận.",
+}
+
+
+def scan_rows(result):
+    antivirus = result.get("antivirus") or {}
+    status = antivirus.get("status", "unavailable")
+    reason = antivirus.get("reason")
+    av_label = {"clear": "undetected", "detected": "detected", "test": "test", "partial": "partial"}.get(status, "failure")
+    if reason == "timeout":
+        av_label = "timeout"
+    av_detail = AV_REASON.get(reason, ENGINE_MESSAGES[status])
+    if status in {"detected", "test"} and antivirus.get("signature"):
+        av_detail += f" Tên nhận diện {antivirus['signature']}."
+    signature = result.get("signature")
+    hash_unavailable = any(
+        item["id"] == "SHA" and item["detail"].startswith("Chưa đối chiếu được")
+        for item in result.get("evidence", [])
+    )
+    if signature:
+        sha = ("test" if signature["simulated"] else "detected", signature["description"])
+    elif result.get("lookup_failed", hash_unavailable):
+        sha = ("failure", "Kho chữ ký SHA-256 chưa trả kết quả đối chiếu.")
+    else:
+        sha = ("no_match", "Dấu vân tay của tệp chưa khớp mục nào trong kho chữ ký đang dùng.")
+
+    if result.get("bits"):
+        pe = ("suspicious", "Bộ đọc PE ghi nhận dấu hiệu cần xem thêm.") if result.get("indicators") else ("completed", "Đã đọc cấu trúc tệp Windows; các quy tắc PE hiện có chưa ghi nhận dấu hiệu.")
+    else:
+        pe = {
+            "unsupported": ("unsupported", "Bộ đọc PE dành cho chương trình Windows phù hợp."),
+            "limited": ("limited", f"Phân tích sâu áp dụng cho tệp Windows tối đa {MAX_PE_ANALYSIS_MB} MB."),
+            "skipped": ("skipped", "Quy trình kết thúc bước phân tích sâu sau nhận diện của ClamAV."),
+            "timeout": ("timeout", "Bộ đọc cấu trúc PE hết thời gian xử lý."),
+            "failure": ("failure", "Bộ đọc PE chưa phân tích được cấu trúc tệp."),
+        }.get(result.get("pe_state"), ("unknown", "Chưa có dữ liệu về bước đọc cấu trúc tệp."))
+
+    if result.get("ghidra"):
+        ghidra = ("completed", "Ghidra qua MCP đã trả dữ liệu về mã và lời gọi hàm.")
+    elif result.get("ghidra_state") == "timeout":
+        ghidra = ("timeout", "Ghidra qua MCP hết thời gian phân tích.")
+    elif result.get("ghidra_state") == "failure" or result.get("bits"):
+        ghidra = ("failure", result.get("ghidra_notice") or "Ghidra qua MCP chưa trả dữ liệu.")
+    elif pe[0] in {"timeout", "failure"}:
+        ghidra = ("skipped", "Chưa có cấu trúc PE hợp lệ để chuyển sang Ghidra.")
+    else:
+        ghidra = pe
+    return [
+        {"source": name, "status": value[0], "detail": value[1]}
+        for name, value in (("ClamAV", (av_label, av_detail)), ("Chữ ký SHA-256", sha), ("Đọc cấu trúc PE", pe), ("Ghidra qua MCP", ghidra))
+    ]
+
+
+def coverage_notes(result):
+    return [f"{row['source']} · {row['detail']}" for row in scan_rows(result) if row["status"] in LIMITED_CHECKS]

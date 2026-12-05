@@ -84,10 +84,12 @@ def scan_antivirus(sample, sha256):
     scanner = shutil.which("clamscan")
     if not scanner:
         logger.warning("ClamAV executable not installed")
+        result["reason"] = "runtime"
         return result
     try:
         database, checked = select_database()
         if not database:
+            result["reason"] = "database"
             return result
         result["database_checked_at"] = checked
         process = subprocess.run(
@@ -103,6 +105,8 @@ def scan_antivirus(sample, sha256):
         if process.returncode == 0:
             count = re.search(r"^Scanned files:[ \t]+(\d+)\s*$", process.stdout, re.MULTILINE)
             result["status"] = "clear" if count and int(count.group(1)) > 0 else "partial"
+            if result["status"] == "partial":
+                result["reason"] = "empty_scan"
         elif process.returncode == 1:
             findings = re.findall(r"^.*: ([A-Za-z0-9_.-]+) FOUND\r?$", process.stdout, re.MULTILINE)
             alert = next((name for name in findings if not name.startswith(("Heuristics.Limits.", "Heuristics.Encrypted."))), None)
@@ -110,9 +114,15 @@ def scan_antivirus(sample, sha256):
                 result["signature"] = alert
                 result["status"] = "test" if sha256 == EICAR_SHA256 and "eicar" in alert.casefold() else "detected"
             elif findings:
-                result.update(status="partial", signature=findings[0])
+                signature = findings[0]
+                reason = "encrypted" if signature.startswith("Heuristics.Encrypted.") else "scan_limit"
+                if "time" in signature.casefold():
+                    reason = "timeout"
+                result.update(status="partial", signature=signature, reason=reason)
         else:
             logger.warning("ClamAV scan failed (%s) %s", process.returncode, (process.stderr or process.stdout)[-800:])
     except (OSError, subprocess.TimeoutExpired) as error:
+        if isinstance(error, subprocess.TimeoutExpired):
+            result["reason"] = "timeout"
         logger.warning("ClamAV scan unavailable (%s)", type(error).__name__)
     return result

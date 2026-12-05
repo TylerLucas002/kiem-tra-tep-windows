@@ -3,13 +3,16 @@ import json
 import re
 
 from behaviors import PLAIN_INDICATORS
+from scan_outcomes import coverage_notes
 from signatures import TROJAN_DEMO_LABEL
+from vendor_report import heuristic_only, vendor_findings
 
 
 VERDICT_LABELS = {
     "no_signs": "Chưa thấy dấu hiệu mã độc",
     "suspicious": "Có dấu hiệu đáng ngờ",
     "malware_likely": "Có căn cứ cho thấy tệp có thể chứa mã độc",
+    "possible_false_positive": "Có thể là báo nhầm",
     "inconclusive": "Chưa đủ dữ liệu để nhận định",
     "test_sample": "Mẫu kiểm thử lành",
 }
@@ -33,6 +36,7 @@ class ReviewContext:
     type_sources: dict[str, str]
     limit: str
     trojan_demo: bool
+    coverage: tuple[str, ...]
 
     @property
     def type_field(self):
@@ -57,6 +61,16 @@ def evidence_context(result):
     av_status = antivirus["status"]
     signature = result["signature"]
     facts = {item["id"]: item["detail"] for item in result["evidence"]}
+    coverage = coverage_notes(result) if "pe_state" in result else []
+    vendor_report = result.get("vendor_report")
+    flagged = []
+    if vendor_report:
+        flagged, missing = vendor_findings(vendor_report)
+        total = len(vendor_report["engines"])
+        warning = " Các tên cảnh báo đều mang nhãn suy đoán hoặc chữ ký chung." if heuristic_only(flagged) else ""
+        facts["VT"] = f"Báo cáo VirusTotal ghi {len(flagged)}/{total} bộ quét gắn cờ, {missing} mục thiếu kết quả.{warning}"
+        if missing:
+            coverage.append(f"VirusTotal · {missing} bộ quét bị lỗi, quá thời gian, không hỗ trợ hoặc chưa phân loại.")
     flags = {item["id"] for item in result["evidence"] if item["id"].startswith("FLAG")}
     for code in flags:
         detail = PLAIN_INDICATORS.get(facts[code], facts[code])
@@ -103,11 +117,19 @@ def evidence_context(result):
         verdicts = ["malware_likely", "suspicious"]
         finding_sources = {"AV"}
         limit = "Chưa quan sát chương trình thực sự làm gì khi chạy."
+    elif flagged:
+        verdicts = ["suspicious", "inconclusive"]
+        finding_sources = {"VT"}
+        limit = "Cần kiểm tra nguồn tải, chữ ký số hoặc dấu vân tay từ nhà phát hành để phân biệt báo nhầm với mã độc."
+        if av_status == "clear" and not flags and not result.get("lookup_failed") and len(flagged) <= 2 and heuristic_only(flagged):
+            unflagged = vendor_report["counts"].get("undetected", 0) + vendor_report["counts"].get("harmless", 0)
+            if unflagged >= 10:
+                verdicts = ["possible_false_positive", "inconclusive"]
     elif flags:
         verdicts = ["suspicious", "inconclusive"]
         finding_sources = flags
         limit = "Chưa biết tệp có thực sự dùng dấu hiệu này khi chạy, nên chưa đủ căn cứ để xác định loại mã độc."
-    elif av_status == "clear":
+    elif av_status == "clear" and not result.get("lookup_failed"):
         verdicts = ["no_signs", "inconclusive"]
         finding_sources = {"AV"}
         limit = "Chưa biết nguồn tệp hoặc hành vi thực tế khi chạy. Kết quả chỉ áp dụng cho lượt quét này."
@@ -120,7 +142,7 @@ def evidence_context(result):
     for item in result["evidence"]:
         if item["id"] not in {"AV", "GHIDRA", "PE", "SHA"} | flags:
             facts[item["id"]] += " Nguồn quan sát — " + item["label"].split(" · ", 1)[-1] + "."
-    return ReviewContext(facts, verdicts, finding_sources, type_sources, limit, trojan_demo)
+    return ReviewContext(facts, verdicts, finding_sources, type_sources, limit, trojan_demo, tuple(coverage))
 
 
 def make_review_request(context):
@@ -141,6 +163,7 @@ def make_review_request(context):
         },
         "facts": context.facts,
         "review_limit": context.limit,
+        "unavailable_checks": context.coverage,
     }
     type_instruction = "Chọn malware_type theo type_evidence nếu có căn cứ, nếu thiếu chọn unknown. "
     limit_instruction = "missing_information viết lại review_limit bằng một câu. "
@@ -156,6 +179,9 @@ def make_review_request(context):
             "Chọn verdict phù hợp nhất. Khi có FLAG là dấu hiệu bất thường nhưng chưa xác nhận mã độc, ưu tiên suspicious. "
             f"{type_instruction}"
             "supporting_evidence chọn mã chính giải thích quyết định. secondary_evidence xác nhận dữ liệu Ghidra nếu có. "
+            "Một mục bị lỗi, quá thời gian hoặc không hỗ trợ là thiếu dữ liệu. Tỷ lệ gắn cờ thấp tự nó chưa đủ để kết luận báo nhầm. "
+            "Nếu có lựa chọn possible_false_positive, ưu tiên dùng khi ClamAV chưa phát hiện và cảnh báo bên ngoài đều là dấu hiệu chung. "
+            "Khả năng báo nhầm vẫn cần đối chiếu với nguồn chính thức. "
             "Không đoán họ mã độc, cam đoan tệp an toàn hay xem lời gọi là hành vi đã xảy ra. "
             f"{limit_instruction}Không yêu cầu chạy tệp."
         )},
@@ -188,11 +214,18 @@ def validate_review(report, context):
         cited.append(secondary)
     if category != "unknown" and context.type_sources.get(category) not in cited:
         raise ValueError("Malware category lacks a supporting signature")
+    missing = context.limit
+    if not context.trojan_demo:
+        try:
+            missing = read_model_text(report, "missing_information")
+        except (KeyError, ValueError):
+            pass
     review = {
         "verdict": verdict,
         "malware_type": "unknown" if context.trojan_demo else category,
         "assessment": " ".join(context.facts[code] for code in dict.fromkeys(("AV", supporting))),
-        "missing_information": context.limit if context.trojan_demo else read_model_text(report, "missing_information"),
+        "missing_information": missing,
+        "coverage": list(context.coverage),
         "evidence_ids": list(dict.fromkeys(cited)),
     }
     if context.trojan_demo:

@@ -29,6 +29,12 @@ Trong **Chi tiết kỹ thuật** của hai tệp Windows, chỉ dòng `analyze_
 - Có thể suy luận một số khả năng từ import và đường gọi đã đọc. Phân tích tĩnh trong luồng này không chứng minh một hành vi đã xảy ra và không phủ được mọi hàm hoặc biến thể.
 - **Xem lý do và bước tiếp theo** hiển thị nhận định AI, lý do, nguồn được dẫn và thông tin còn thiếu. Tệp có dấu hiệu bất thường có thể nhận cảnh báo mà loại mã độc vẫn là **Chưa xác định**. Dữ liệu Ghidra qua MCP và nút tải bản sao nằm trong **Chi tiết kỹ thuật**.
 
+### Đọc bảng kết quả và đối chiếu VirusTotal
+
+- Bảng phân biệt ClamAV, kho SHA-256, bộ đọc PE và Ghidra qua MCP. **Chưa phát hiện** là kết quả trong lượt quét. **Lỗi kiểm tra**, **Quá thời gian** và **Quét một phần** biểu thị dữ liệu còn thiếu. **Không áp dụng** xuất hiện ở bước dành cho định dạng khác.
+- Trong **Đối chiếu nhiều bộ quét với VirusTotal**, có thể nhập báo cáo tệp JSON v3 có `last_analysis_results`. Web kiểm tra SHA-256 của báo cáo trùng tệp đang xem. Muốn lấy báo cáo trực tiếp bằng SHA-256, cấu hình `VIRUSTOTAL_API_KEY` trong Secrets của Streamlit. Lệnh tra cứu chỉ gửi SHA-256 và lấy báo cáo đã có. [Get a file report](https://docs.virustotal.com/reference/file-info)
+- AI đối chiếu số bộ quét gắn cờ, loại cảnh báo và kết quả tại chỗ. Nhận định **Có thể là báo nhầm** chỉ xuất hiện khi số cảnh báo ít, tất cả có nhãn suy đoán hoặc chung, và lượt kiểm tra tại chỗ không có bằng chứng đối nghịch. Việc xác nhận cần thêm nguồn tải, chữ ký số hoặc bằng chứng đáng tin cậy khác. Kết quả lỗi, quá thời gian hoặc không hỗ trợ được tính là dữ liệu thiếu. [VirusTotal analysis categories](https://docs.virustotal.com/reference/analyses-object)
+
 Hai tham chiếu cho giao diện gồm [giải thích chỉ dấu và trạng thái phân tích của VirusTotal](https://docs.virustotal.com/reference/analyses-object) và [quy trình Microsoft Defender gửi metadata khi cần thêm ngữ cảnh](https://learn.microsoft.com/en-us/defender-endpoint/cloud-protection-microsoft-antivirus-sample-submission). Giao diện tách trạng thái đối chiếu khỏi nhận định LLM và nêu giới hạn của kết quả chưa khớp.
 
 ## Triển khai trên Streamlit

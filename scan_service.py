@@ -24,6 +24,7 @@ from cloud_model import REVIEW_TOKENS, run_model
 from llm_review import evidence_context, make_review_request, validate_review
 from scan_limits import MAX_PE_ANALYSIS_BYTES, MAX_PE_ANALYSIS_MB, MAX_UPLOAD_BYTES, MAX_UPLOAD_MB, MIB
 from storage import DB_PATH, lookup_signature, prepare_store
+from vendor_report import vendor_findings
 
 HERE = Path(__file__).resolve().parent
 logger = logging.getLogger(__name__)
@@ -63,6 +64,8 @@ def read_ghidra(sample):
         return None, "Ghidra đang xử lý một lượt khác. Có thể thử lại sau."
     try:
         return asyncio.run(call_ghidra_mcp(sample)), None
+    except TimeoutError:
+        return None, "Ghidra qua MCP hết thời gian phân tích."
     except Exception:
         logger.exception("Ghidra MCP analysis failed")
         return None, "Ghidra qua MCP chưa trả dữ liệu. Báo cáo dựa trên các kết quả đã có."
@@ -70,7 +73,7 @@ def read_ghidra(sample):
         runtime_slot.release()
 
 
-def recommended_action(result):
+def recommended_action(result, review=None):
     signature = result["signature"]
     antivirus = result.get("antivirus", {}).get("status")
     if antivirus == "test":
@@ -81,6 +84,10 @@ def recommended_action(result):
         return "Thử một tệp mẫu khác để xem kết quả khi danh sách chưa có tệp trùng."
     if signature:
         return "Để riêng tệp và đọc cảnh báo gốc trước khi xử lý."
+    if review and review.get("verdict") == "possible_false_positive":
+        return "Đối chiếu SHA-256 hoặc chữ ký số với nguồn tải chính thức trước khi quyết định xử lý cảnh báo."
+    if result.get("vendor_report") and vendor_findings(result["vendor_report"])[0]:
+        return "Kiểm tra nguồn tải, chữ ký số của tệp và tên cảnh báo của từng bộ quét trước khi mở."
     if antivirus in {"partial", "unavailable"}:
         return "Có thể thử lại hoặc dùng bộ quét virus trên máy tính trước khi mở tệp."
     return "Nếu chưa biết tệp đến từ đâu, hãy hỏi người gửi hoặc kiểm tra lại nơi tải trước khi mở."
@@ -102,7 +109,7 @@ def generate_report(result, api_key, ollama_url=""):
         else:
             return None, "Chưa cấu hình LLM. Kết quả quét vẫn hiển thị ở trên."
         review = validate_review(report, context)
-        review.update(model=model, next_step=recommended_action(result))
+        review.update(model=model, next_step=recommended_action(result, review))
         return review, None
     except (OSError, RuntimeError, subprocess.SubprocessError, KeyError, IndexError, AttributeError, TypeError, ValueError) as error:
         logger.warning("LLM report unavailable (%s, HTTP status %s)", type(error).__name__, getattr(error, "code", None))
@@ -176,7 +183,7 @@ def scan_staged_file(sample, size, digest, looks_like_pe, api_key="", ollama_url
         finally:
             runtime_slot.release()
     else:
-        antivirus = {"engine": "ClamAV", "status": "unavailable", "signature": None, "database_checked_at": None}
+        antivirus = {"engine": "ClamAV", "status": "unavailable", "signature": None, "database_checked_at": None, "reason": "runtime"}
     av_status = antivirus["status"]
     result = {
         "sha256": digest, "size": size, "type": "Tệp tải lên",
@@ -184,11 +191,20 @@ def scan_staged_file(sample, size, digest, looks_like_pe, api_key="", ollama_url
         "indicators": [], "api_names": [], "imports": [],
     }
     av_flagged = av_status in {"test", "detected"}
-    if not av_flagged and looks_like_pe and size <= MAX_PE_ANALYSIS_BYTES:
+    pe_state = "unsupported"
+    if looks_like_pe and av_flagged:
+        pe_state = "skipped"
+    elif looks_like_pe and size > MAX_PE_ANALYSIS_BYTES:
+        pe_state = "limited"
+    elif looks_like_pe:
+        pe_state = "failure"
         try:
             pe = inspect_file(sample)
             if "error" not in pe:
                 result = pe
+                pe_state = "completed"
+        except subprocess.TimeoutExpired:
+            pe_state = "timeout"
         except (OSError, subprocess.SubprocessError, ValueError):
             logger.warning("Additional PE inspection failed")
 
@@ -205,14 +221,19 @@ def scan_staged_file(sample, size, digest, looks_like_pe, api_key="", ollama_url
     if progress:
         progress(engine_detail)
     ghidra = ghidra_notice = None
-    if looks_like_pe and size > MAX_PE_ANALYSIS_BYTES:
+    ghidra_state = None
+    if pe_state == "limited":
         ghidra_notice = f"Phân tích cấu trúc PE và Ghidra áp dụng cho tệp tối đa {MAX_PE_ANALYSIS_MB} MB. Xem kết quả ClamAV và đối chiếu dấu vân tay của tệp này."
     if result["bits"]:
         if progress:
             progress("Đang đọc thêm cấu trúc chương trình Windows…")
         ghidra, ghidra_notice = read_ghidra(sample)
+        ghidra_state = "completed" if ghidra else "failure"
+        if ghidra_notice == "Ghidra qua MCP hết thời gian phân tích.":
+            ghidra_state = "timeout"
     status = av_status if av_flagged else "match" if signature else "no_match"
     result.update(status=status, signature=signature, ghidra=ghidra, ghidra_notice=ghidra_notice, antivirus=antivirus)
+    result.update(pe_state=pe_state, ghidra_state=ghidra_state, lookup_failed=bool(lookup_notice))
     result["warning_reasons"] = warning_reasons(result)
     result["evidence"] = observations(result, ghidra, signature)
     if lookup_notice:

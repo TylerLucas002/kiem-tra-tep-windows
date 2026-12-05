@@ -105,6 +105,19 @@
   .st-key-result_card {
     scroll-margin-top: 3.5rem;
   }
+  .scan-overview { display: flex; gap: .75rem; flex-wrap: wrap; margin-bottom: .65rem; }
+  .scan-overview strong { color: #23483e; background: #edf7f2; border-radius: .5rem; padding: .35rem .6rem; font-size: .875rem; }
+  .scan-overview span { margin-left: .3rem; font-variant-numeric: tabular-nums; }
+  .scan-table-wrap { overflow-x: auto; }
+  .scan-results-table { border-collapse: collapse; width: 100%; font-size: .84rem; color: #23483e; }
+  .scan-results-table th, .scan-results-table td { padding: .55rem .4rem; border-bottom: 1px solid #e1ebe6; text-align: left; vertical-align: top; }
+  .scan-results-table thead th { color: #466359; font-weight: 650; }
+  .scan-results-table tbody th { min-width: 6.4rem; }
+  .scan-tag { display: inline-block; font-weight: 650; background: #edf2f1; color: #39544c; border-radius: .35rem; padding: .16rem .38rem; }
+  .scan-detected { color: #9a2828; background: #ffebeb; }
+  .scan-suspicious, .scan-failure, .scan-timeout, .scan-partial, .scan-limited { color: #6f4810; background: #fff0d2; }
+  .scan-completed, .scan-undetected { color: #15634e; background: #e0f4eb; }
+  .scan-test { color: #255082; background: #e6f1fb; }
   .st-key-result_card [data-testid="stText"] :is(pre, div, p) {
     overflow-wrap: anywhere;
     white-space: pre-wrap;
