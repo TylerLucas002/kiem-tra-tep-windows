@@ -1,7 +1,7 @@
 from unittest import TestCase
 from unittest.mock import patch
 
-from llm_review import evidence_context, validate_review
+from llm_review import evidence_context, make_review_request, validate_review
 from release_provenance import WINGET_PACKAGES, lookup_winget_release, manifest_hashes, winget_catalog
 from scan_outcomes import provenance_rows
 
@@ -73,4 +73,38 @@ Installers:
         self.assertEqual(evidence_context(result).verdicts, ["inconclusive"])
         result["authenticode"]["publisher"] = "OCBASE"
         result["antivirus"].update(status="detected", reason=None, signature="Win.Trojan.Example")
-        self.assertNotIn("possible_false_positive", evidence_context(result).verdicts)
+        context = evidence_context(result)
+        self.assertNotIn("possible_false_positive", context.verdicts)
+        report = validate_review({
+            "verdict": "malware_likely", "malware_type": "trojan",
+            "supporting_evidence": "AV", "secondary_evidence": "none",
+        }, context)
+        self.assertIn("Win.Trojan.Example", report["assessment"])
+        self.assertEqual(report["evidence_ids"], ["AV", "CERT", "WINGET"])
+
+    def test_clean_verified_installer_explains_signer_fingerprint_and_scan_limit(self):
+        package = next(package for package in WINGET_PACKAGES if package.display_name == "Notepad++")
+        result = {
+            "signature": None,
+            "antivirus": {"status": "clear", "signature": None},
+            "authenticode": {"status": "valid", "publisher": "NOTEPAD++"},
+            "winget": {"status": "matched", "publisher": package.publisher, "package": package.identifier,
+                       "version": package.reference_version},
+            "evidence": [{"id": "AV", "detail": "ClamAV đã quét và chưa phát hiện mã độc."}],
+        }
+
+        context = evidence_context(result)
+        messages, schema = make_review_request(context)
+        self.assertEqual(schema["properties"]["verdict"]["enum"], ["no_signs"])
+        self.assertEqual(schema["properties"]["supporting_evidence"]["enum"], ["WINGET"])
+        self.assertIn("NOTEPAD++ là bên ký bộ cài", messages[1]["content"])
+        review = validate_review({
+            "verdict": "no_signs", "malware_type": "unknown",
+            "supporting_evidence": "WINGET", "secondary_evidence": "none",
+        }, context)
+        self.assertEqual(review["evidence_ids"], ["AV", "CERT", "WINGET"])
+        self.assertIn("phần dữ liệu đã ký còn nguyên vẹn", review["assessment"])
+        self.assertIn(package.reference_version, review["assessment"])
+        self.assertIn("cùng nội dung với bộ cài", review["assessment"])
+        self.assertIn("ClamAV đã quét và chưa phát hiện", review["assessment"])
+        self.assertIn("Hành vi của tệp khi chạy chưa được quan sát", review["missing_information"])

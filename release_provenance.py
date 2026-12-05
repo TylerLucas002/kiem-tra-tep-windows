@@ -163,10 +163,12 @@ def lookup_winget_release(digest):
 def verified_release(result):
     signature = result.get("authenticode") or {}
     release = result.get("winget") or {}
+    publisher = signature.get("publisher") or ""
     return (
         signature.get("status") == "valid"
         and release.get("status") == "matched"
-        and signature["publisher"].casefold() == release["publisher"].casefold()
+        and bool(publisher)
+        and publisher.casefold() == (release.get("publisher") or "").casefold()
     )
 
 

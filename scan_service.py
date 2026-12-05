@@ -97,6 +97,8 @@ def recommended_action(result, review=None):
         return "Đối chiếu SHA-256 hoặc chữ ký số với nguồn tải chính thức trước khi quyết định xử lý cảnh báo."
     if result.get("vendor_report") and vendor_findings(result["vendor_report"])[0]:
         return "Kiểm tra nguồn tải, chữ ký số của tệp và tên cảnh báo của từng bộ quét trước khi mở."
+    if review and review.get("verdict") == "no_signs" and verified_release(result):
+        return "Khi cần tải lại bộ cài, hãy dùng trang chính thức của nhà phát hành."
     if verified_release(result) and antivirus in {"partial", "unavailable"}:
         return "Có thể đối chiếu cảnh báo với nguồn tải chính thức. ClamAV vẫn chưa kiểm tra hết nội dung."
     if antivirus in {"partial", "unavailable"}:

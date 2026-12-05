@@ -39,6 +39,7 @@ class ReviewContext:
     type_sources: dict[str, str]
     limit: str
     trojan_demo: bool
+    verified_origin: bool
     coverage: tuple[str, ...]
 
     @property
@@ -107,6 +108,16 @@ def evidence_context(result):
         # An unmatched hash describes the scope of the lookup and adds no evidence about harm.
         facts.pop("SHA", None)
 
+    verified_origin = verified_release(result)
+    if verified_origin:
+        publisher = result["authenticode"]["publisher"]
+        release = result["winget"]
+        facts["CERT"] = f"Chữ ký số hợp lệ xác nhận {publisher} là bên ký bộ cài và phần dữ liệu đã ký còn nguyên vẹn."
+        facts["WINGET"] = (
+            f"Mã SHA-256 trùng với gói {release['package']} phiên bản {release['version']} trên WinGet. "
+            "Tệp tải lên có cùng nội dung với bộ cài được WinGet ghi nhận."
+        )
+
     # An explicit class label can support a type. Generic alerts and individual API calls cannot.
     type_sources = {}
     if trojan_demo:
@@ -146,7 +157,7 @@ def evidence_context(result):
         verdicts = ["suspicious", "inconclusive"]
         finding_sources = {"CERT"}
         limit = "Cần đối chiếu với tệp tải trực tiếp từ nhà phát hành để xác minh vì sao chữ ký không khớp."
-    elif verified_release(result) and not flags and len(flagged) <= 2 and (
+    elif verified_origin and not flags and len(flagged) <= 2 and (
         antivirus.get("reason") == "timeout" or (av_status == "clear" and flagged)
     ):
         verdicts = ["possible_false_positive", "inconclusive"]
@@ -170,9 +181,14 @@ def evidence_context(result):
         else:
             limit = "Chưa biết tệp có thực sự dùng dấu hiệu này khi chạy, nên chưa đủ căn cứ để xác định loại mã độc."
     elif av_status == "clear" and not result.get("lookup_failed") and (result.get("zip_profile") or {}).get("status") not in {"partial", "failure"}:
-        verdicts = ["no_signs", "inconclusive"]
-        finding_sources = {"AV"}
-        limit = "Chưa biết nguồn tệp hoặc hành vi thực tế khi chạy. Kết quả chỉ áp dụng cho lượt quét này."
+        if verified_origin:
+            verdicts = ["no_signs"]
+            finding_sources = {"WINGET"}
+            limit = "Kết quả áp dụng cho các bước đã hoàn tất trong lần quét này. Hành vi của tệp khi chạy chưa được quan sát."
+        else:
+            verdicts = ["no_signs", "inconclusive"]
+            finding_sources = {"AV"}
+            limit = "Chưa biết nguồn tệp hoặc hành vi thực tế khi chạy. Kết quả chỉ áp dụng cho lượt quét này."
     else:
         verdicts = ["inconclusive"]
         finding_sources = {"AV"}
@@ -182,7 +198,7 @@ def evidence_context(result):
     for item in result["evidence"]:
         if item["id"] not in {"AV", "GHIDRA", "PE", "SHA", "CERT", "WINGET"} | flags:
             facts[item["id"]] += " Nguồn quan sát — " + item["label"].split(" · ", 1)[-1] + "."
-    return ReviewContext(facts, verdicts, finding_sources, type_sources, limit, trojan_demo, tuple(coverage))
+    return ReviewContext(facts, verdicts, finding_sources, type_sources, limit, trojan_demo, verified_origin, tuple(coverage))
 
 
 def make_review_request(context):
@@ -217,7 +233,13 @@ def make_review_request(context):
         )
         limit_instruction = ""
     decision_instruction = "Chọn verdict phù hợp nhất. Khi có FLAG là dấu hiệu bất thường nhưng chưa xác nhận mã độc, ưu tiên suspicious. "
-    if context.confirmed_release:
+    if context.confirmed_release and context.verdicts == ["no_signs"]:
+        decision_instruction = (
+            "Chọn no_signs và WINGET. Chữ ký số xác minh bên ký, SHA-256 xác minh tệp trùng bản bộ cài trên WinGet, "
+            "và ClamAV đã quét mà chưa phát hiện mã độc. Hành vi khi chạy vẫn chưa được quan sát. "
+        )
+        limit_instruction = ""
+    elif context.confirmed_release:
         decision_instruction = (
             "Chữ ký số hợp lệ và SHA-256 trùng bản phát hành trên WinGet. "
             "Ưu tiên possible_false_positive vì đã đối chiếu đúng nguồn phát hành. "
@@ -272,6 +294,9 @@ def validate_review(report, context):
     cited = [supporting] if context.known_zip_bomb else ["AV", supporting]
     if context.confirmed_release:
         cited.insert(1, "CERT")
+    elif context.verified_origin and not context.known_zip_bomb:
+        cited.extend(("CERT", "WINGET"))
+    assessment_sources = ("CERT", "WINGET", "AV") if context.confirmed_release else tuple(cited)
     if secondary != "none":
         cited.append(secondary)
     if (category != "unknown" or context.known_zip_bomb) and context.type_sources.get(category) not in cited:
@@ -282,9 +307,6 @@ def validate_review(report, context):
             missing = read_model_text(report, "missing_information")
         except (KeyError, ValueError):
             pass
-    assessment_sources = (supporting,) if context.known_zip_bomb else ("AV", supporting)
-    if context.confirmed_release:
-        assessment_sources = ("CERT", "WINGET", "AV")
     review = {
         "verdict": verdict,
         "malware_type": "unknown" if context.trojan_demo else category,

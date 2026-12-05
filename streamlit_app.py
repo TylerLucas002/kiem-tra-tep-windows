@@ -208,7 +208,7 @@ def render_explanation(result, reasons, family):
         vendor_source = (result.get("vendor_report") or {}).get("source")
         sources = {
             "AV": "ClamAV", "SHA": "Chữ ký tệp đã biết", "GHIDRA": "Ghidra qua MCP", "PE": "Cấu trúc tệp Windows",
-            "CERT": "Chữ ký Authenticode", "WINGET": "SHA-256 trong manifest WinGet",
+            "CERT": "Chữ ký số của nhà phát hành", "WINGET": "SHA-256 đối chiếu với WinGet",
             "VT": "Báo cáo VirusTotal" if vendor_source == "VirusTotal API" else "Báo cáo JSON đã nhập",
         }
         if trojan_demo:
