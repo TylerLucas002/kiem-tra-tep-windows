@@ -9,7 +9,10 @@ import subprocess
 import time
 from urllib.request import urlopen
 
-from scan_limits import MAX_CLAMAV_FILES, MAX_CLAMAV_SCAN_MB, MAX_UPLOAD_MB
+from scan_limits import (
+    CLAMAV_EXTENDED_FILES, CLAMAV_EXTENDED_SCAN_MB, CLAMAV_EXTENDED_SCAN_SECONDS, CLAMAV_SCAN_SECONDS,
+    MAX_CLAMAV_FILES, MAX_CLAMAV_SCAN_MB, MAX_UPLOAD_MB,
+)
 
 
 logger = logging.getLogger(__name__)
@@ -86,8 +89,11 @@ def select_database():
     return (system_database, None) if has_database(system_database) else (None, None)
 
 
-def scan_antivirus(sample, sha256):
+def scan_antivirus(sample, sha256, *, extended=False):
     result = {"engine": "ClamAV", "status": "unavailable", "signature": None, "database_checked_at": None}
+    scan_seconds = CLAMAV_EXTENDED_SCAN_SECONDS if extended else CLAMAV_SCAN_SECONDS
+    scan_mb = CLAMAV_EXTENDED_SCAN_MB if extended else MAX_CLAMAV_SCAN_MB
+    max_files = CLAMAV_EXTENDED_FILES if extended else MAX_CLAMAV_FILES
     scanner = shutil.which("clamscan")
     if not scanner:
         logger.warning("ClamAV executable not installed")
@@ -99,11 +105,12 @@ def scan_antivirus(sample, sha256):
             result["reason"] = "database"
             return result
         result["database_checked_at"] = checked
+        result.update(time_limit_seconds=scan_seconds, scan_limit_mb=scan_mb, file_count_limit=max_files)
         process = subprocess.run(
             [scanner, f"--database={database}", "--stdout", "--infected",
-             f"--max-filesize={MAX_UPLOAD_MB}M", f"--max-scansize={MAX_CLAMAV_SCAN_MB}M", f"--max-files={MAX_CLAMAV_FILES}",
-             "--max-scantime=180000", "--alert-exceeds-max=yes", "--alert-encrypted=yes", "--", str(sample)],
-            capture_output=True, text=True, errors="replace", timeout=240, check=False,
+             f"--max-filesize={MAX_UPLOAD_MB}M", f"--max-scansize={scan_mb}M", f"--max-files={max_files}",
+             f"--max-scantime={scan_seconds * 1000}", "--alert-exceeds-max=yes", "--alert-encrypted=yes", "--", str(sample)],
+            capture_output=True, text=True, errors="replace", timeout=scan_seconds + 60, check=False,
             env={**os.environ, "LC_ALL": "C"},
         )
         statistics = re.search(r"^Data scanned:\s+(\d+(?:\.\d+)? [KMGT]?B)\s*$", process.stdout, re.MULTILINE)

@@ -94,7 +94,8 @@ class ZipProfileTests(TestCase):
             calls.append("sha")
             return lookup_signature(digest, db_path)
 
-        def track_antivirus(sample, digest):
+        def track_antivirus(sample, digest, *, extended):
+            self.assertFalse(extended)
             calls.append("av")
             return {"status": "clear", "signature": None}
 

@@ -19,10 +19,10 @@ AV_REASON = {
     "runtime": "ClamAV chưa sẵn sàng hoặc đang phục vụ lượt quét khác.",
     "encrypted": "Tệp chứa nội dung bị khóa mà ClamAV chưa đọc được.",
     "scan_limit": "ClamAV gặp giới hạn dữ liệu hoặc độ sâu khi đọc nội dung bên trong.",
-    "file_count": f"ClamAV chạm giới hạn {MAX_CLAMAV_FILES:,} mục bên trong tệp. Phần còn lại chưa được quét.".replace(",", "."),
+    "file_count": "ClamAV chạm giới hạn {file_count_limit} mục bên trong tệp. Phần còn lại chưa được quét.",
     "legacy_file_count": "ClamAV chạm giới hạn số mục bên trong tệp ở lượt này. Phần còn lại chưa được quét.",
     "file_size": f"Một mục bên trong chạm giới hạn {MAX_UPLOAD_MB} MB của ClamAV. Mục đó chưa được quét đầy đủ.",
-    "scan_size": f"Tổng dữ liệu xử lý chạm giới hạn {MAX_CLAMAV_SCAN_MB} MB. Phần còn lại chưa được quét.",
+    "scan_size": "Tổng dữ liệu xử lý chạm giới hạn {scan_limit_mb} MB. Phần còn lại chưa được quét.",
     "recursion": "Tệp chứa nhiều lớp lồng nhau hơn mức ClamAV kiểm tra. Các lớp sâu hơn chưa được quét.",
     "empty_scan": "ClamAV không ghi nhận đã quét tệp. Chưa có kết luận.",
 }
@@ -35,7 +35,11 @@ def antivirus_detail(antivirus):
     if reason == "scan_limit":
         limit_name = (antivirus.get("signature") or "").rsplit(".", 1)[-1].casefold()
         reason = "legacy_file_count" if limit_name == "maxfiles" else CLAMAV_LIMIT_REASONS.get(limit_name, reason)
-    av_detail = AV_REASON.get(reason, ENGINE_MESSAGES[status])
+    file_count_limit = antivirus.get("file_count_limit", MAX_CLAMAV_FILES)
+    av_detail = AV_REASON.get(reason, ENGINE_MESSAGES[status]).format(
+        file_count_limit=f"{file_count_limit:,}".replace(",", "."),
+        scan_limit_mb=antivirus.get("scan_limit_mb", MAX_CLAMAV_SCAN_MB),
+    )
     if status in {"detected", "test"} and antivirus.get("signature"):
         av_detail += f" Tên nhận diện {antivirus['signature']}."
     elif status == "partial" and antivirus.get("signature"):

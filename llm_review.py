@@ -41,6 +41,7 @@ class ReviewContext:
     trojan_demo: bool
     verified_origin: bool
     scan_timed_out: bool
+    av_clear: bool
     vendor_examples: tuple[str, ...]
     coverage: tuple[str, ...]
 
@@ -185,7 +186,7 @@ def evidence_context(result):
         finding_sources = {"VT"}
         limit = "Cần kiểm tra nguồn tải, chữ ký số hoặc dấu vân tay từ nhà phát hành để phân biệt báo nhầm với mã độc."
         if verified_origin:
-            limit = "Chưa đủ căn cứ phân biệt báo nhầm với mã độc thật. Cần kết quả quét đầy đủ hoặc bằng chứng về hành vi của tệp."
+            limit = "Chưa đủ căn cứ phân biệt báo nhầm với mã độc thật. Cần thêm bằng chứng về hành vi của tệp."
         if generic_flags and not flags and len(flagged) <= 2:
             unflagged = vendor_report["counts"].get("undetected", 0) + vendor_report["counts"].get("harmless", 0)
             if verified_origin and (scan_timed_out or av_status == "clear"):
@@ -225,7 +226,7 @@ def evidence_context(result):
             facts[item["id"]] += " Nguồn quan sát — " + item["label"].split(" · ", 1)[-1] + "."
     return ReviewContext(
         facts, verdicts, finding_sources, type_sources, limit, trojan_demo, verified_origin,
-        scan_timed_out, tuple(vendor_examples), tuple(coverage),
+        scan_timed_out, av_status == "clear", tuple(vendor_examples), tuple(coverage),
     )
 
 
@@ -356,11 +357,15 @@ def validate_review(report, context):
             f"{context.facts['CERT']} {context.facts['WINGET']} "
             "Nguồn bộ cài đã được xác minh nên có căn cứ để xem xét khả năng báo nhầm."
         )
+        if context.av_clear:
+            origin_detail += f" {context.facts['AV']} Đây là thêm một căn cứ để xem xét khả năng báo nhầm."
         review["assessment_points"] = [
             ("Vì sao vẫn cần kiểm tra", warning_detail),
             ("Vì sao có thể là báo nhầm", origin_detail),
         ]
-        review["assessment"] = f"{warning_detail} {origin_detail} {context.facts['AV']}"
+        review["assessment"] = f"{warning_detail} {origin_detail}"
+        if not context.av_clear:
+            review["assessment"] += f" {context.facts['AV']}"
     if context.trojan_demo:
         review["simulated_type"] = category
     return review

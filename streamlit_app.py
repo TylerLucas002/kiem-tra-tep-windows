@@ -278,6 +278,8 @@ def render_details(filename, result):
                 st.text(f"Tên nhận diện ClamAV — {antivirus['signature']}")
             if scanned := antivirus.get("data_scanned"):
                 st.caption(f"Dung lượng ClamAV báo đã quét · {scanned}")
+            if limit_seconds := antivirus.get("time_limit_seconds"):
+                st.caption(f"Giới hạn thời gian quét của ClamAV · {limit_seconds // 60} phút")
             if antivirus["database_checked_at"]:
                 checked = datetime.fromisoformat(antivirus["database_checked_at"]).astimezone(LOCAL_TIME)
                 st.caption(f"Dữ liệu ClamAV được kiểm tra lần cuối lúc {checked:%H:%M %d/%m/%Y} (giờ Việt Nam).")
@@ -346,7 +348,7 @@ def render_vendor_comparison(filename, result, visitor):
         st.link_button("Xem dấu vân tay này trên VirusTotal", f"https://www.virustotal.com/gui/file/{digest}/detection")
         if visitor is None:
             return
-        st.caption("Khi ClamAV hết thời gian, web tự tra báo cáo có sẵn nếu đã cấu hình VirusTotal. Lượt tra cứu chỉ gửi mã SHA-256 của tệp.")
+        st.caption("Web tự tra báo cáo khi ClamAV hết thời gian hoặc khi quét kỹ bộ cài đã xác minh. Lượt tra cứu chỉ gửi mã SHA-256 của tệp.")
         vt_key = configured_key("VIRUSTOTAL_API_KEY")
         fetch = bool(vt_key) and st.button("Lấy báo cáo bằng mã SHA-256")
         with st.form(f"vendor_report_{digest}"):

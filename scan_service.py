@@ -23,7 +23,10 @@ from behaviors import observations, warning_reasons
 from cloud_model import REVIEW_TOKENS, run_model
 from llm_review import evidence_context, make_review_request, validate_review
 from release_provenance import lookup_winget_release, verified_release, verify_authenticode
-from scan_limits import MAX_PE_ANALYSIS_BYTES, MAX_PE_ANALYSIS_MB, MAX_UPLOAD_BYTES, MAX_UPLOAD_MB, MIB
+from scan_limits import (
+    CLAMAV_EXTENDED_MIN_BYTES, CLAMAV_EXTENDED_SCAN_SECONDS, MAX_PE_ANALYSIS_BYTES, MAX_PE_ANALYSIS_MB,
+    MAX_UPLOAD_BYTES, MAX_UPLOAD_MB, MIB,
+)
 from scan_outcomes import antivirus_detail, provenance_rows
 from signatures import ZIP_BOMB_TYPE
 from storage import DB_PATH, lookup_signature, prepare_store, published_zip_bomb
@@ -232,11 +235,23 @@ def scan_staged_file(sample, size, digest, looks_like_pe, api_key="", ollama_url
         result["report"], result["report_notice"] = generate_report(result, api_key, ollama_url)
         return result
 
+    result = scan_result(size, digest)
+    release = None
+    if looks_like_pe and size >= CLAMAV_EXTENDED_MIN_BYTES and signature is None:
+        if progress:
+            progress("Đang đối chiếu nguồn bộ cài Windows lớn…")
+        release = lookup_winget_release(digest)
+        if release["status"] == "matched":
+            result.update(winget=release, authenticode=verify_authenticode(sample))
+    extended_scan = verified_release(result)
     if progress:
-        progress("ClamAV đang quét virus. Lần đầu có thể mất thêm thời gian để tải dữ liệu nhận diện…")
+        if extended_scan:
+            progress(f"ClamAV đang quét kỹ bộ cài đã xác minh. Bước quét có tối đa {CLAMAV_EXTENDED_SCAN_SECONDS // 60} phút…")
+        else:
+            progress("ClamAV đang quét virus. Lần đầu có thể mất thêm thời gian để tải dữ liệu nhận diện…")
     if runtime_slot.acquire(timeout=12):
         try:
-            antivirus = scan_antivirus(sample, digest)
+            antivirus = scan_antivirus(sample, digest, extended=extended_scan)
         finally:
             runtime_slot.release()
     else:
@@ -245,8 +260,7 @@ def scan_staged_file(sample, size, digest, looks_like_pe, api_key="", ollama_url
     engine_detail = antivirus_detail(antivirus)
     if progress:
         progress(engine_detail)
-    result = scan_result(size, digest)
-    if antivirus.get("reason") == "timeout":
+    if extended_scan or antivirus.get("reason") == "timeout":
         if vt_api_key:
             if progress:
                 progress("Đang tra báo cáo VirusTotal bằng SHA-256 của tệp…")
@@ -283,11 +297,11 @@ def scan_staged_file(sample, size, digest, looks_like_pe, api_key="", ollama_url
         except OSError:
             logger.warning("ZIP metadata inspection failed")
 
-    if result["bits"]:
+    if result["bits"] and "authenticode" not in result:
         if progress:
             progress("Đang kiểm tra chữ ký số và đối chiếu SHA-256 với manifest WinGet…")
         result["authenticode"] = verify_authenticode(sample)
-        result["winget"] = lookup_winget_release(digest)
+        result["winget"] = release or lookup_winget_release(digest)
     ghidra = ghidra_notice = None
     ghidra_state = None
     if looks_like_pe and size > MAX_PE_ANALYSIS_BYTES and not av_flagged:
