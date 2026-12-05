@@ -35,6 +35,8 @@ class UploadLimitTests(TestCase):
 
         with TemporaryDirectory() as directory, patch("scan_service.scan_antivirus", side_effect=inspect_stage), \
             patch("scan_service.read_ghidra") as ghidra, \
+            patch("scan_service.verify_authenticode", return_value={"status": "unsigned"}), \
+            patch("scan_service.lookup_winget_release", return_value={"status": "no_match", "package": "OCBase.OCCT.Personal"}), \
             patch("scan_service.generate_report", return_value=(None, None)):
             result = check_upload(BytesIO(data), db_path=Path(directory) / "scans.sqlite3")
         ghidra.assert_not_called()

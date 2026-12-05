@@ -207,6 +207,7 @@ def render_explanation(result, reasons, family):
         vendor_source = (result.get("vendor_report") or {}).get("source")
         sources = {
             "AV": "ClamAV", "SHA": "Chữ ký tệp đã biết", "GHIDRA": "Ghidra qua MCP", "PE": "Cấu trúc tệp Windows",
+            "CERT": "Chữ ký Authenticode", "WINGET": "SHA-256 trong manifest WinGet",
             "VT": "Báo cáo VirusTotal" if vendor_source == "VirusTotal API" else "Báo cáo JSON đã nhập",
         }
         if trojan_demo:
@@ -377,6 +378,9 @@ def render_result(filename, result, visitor=None):
             return
         st.caption(f"{result['type']} · {result['size']:,} byte")
         render_check_table(result)
+        release = result.get("winget") or {}
+        if release.get("status") == "matched":
+            st.link_button("Xem manifest WinGet", release["source"])
 
         signature = result["signature"]
         family = MALWARE_FAMILIES.get(signature["family"]) if signature else None

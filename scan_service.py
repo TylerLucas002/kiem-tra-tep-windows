@@ -22,8 +22,9 @@ from antivirus import scan_antivirus
 from behaviors import observations, warning_reasons
 from cloud_model import REVIEW_TOKENS, run_model
 from llm_review import evidence_context, make_review_request, validate_review
+from release_provenance import lookup_winget_release, verified_release, verify_authenticode
 from scan_limits import MAX_PE_ANALYSIS_BYTES, MAX_PE_ANALYSIS_MB, MAX_UPLOAD_BYTES, MAX_UPLOAD_MB, MIB
-from scan_outcomes import antivirus_detail
+from scan_outcomes import antivirus_detail, provenance_rows
 from signatures import ZIP_BOMB_TYPE
 from storage import DB_PATH, lookup_signature, prepare_store, published_zip_bomb
 from vendor_report import vendor_findings
@@ -96,6 +97,8 @@ def recommended_action(result, review=None):
         return "Đối chiếu SHA-256 hoặc chữ ký số với nguồn tải chính thức trước khi quyết định xử lý cảnh báo."
     if result.get("vendor_report") and vendor_findings(result["vendor_report"])[0]:
         return "Kiểm tra nguồn tải, chữ ký số của tệp và tên cảnh báo của từng bộ quét trước khi mở."
+    if verified_release(result) and antivirus in {"partial", "unavailable"}:
+        return "Có thể đối chiếu cảnh báo với nguồn tải chính thức. ClamAV vẫn chưa kiểm tra hết nội dung."
     if antivirus in {"partial", "unavailable"}:
         return "Có thể thử lại hoặc dùng bộ quét virus trên máy tính trước khi mở tệp."
     return "Nếu chưa biết tệp đến từ đâu, hãy hỏi người gửi hoặc kiểm tra lại nơi tải trước khi mở."
@@ -266,6 +269,11 @@ def scan_staged_file(sample, size, digest, looks_like_pe, api_key="", ollama_url
     engine_detail = antivirus_detail(antivirus)
     if progress:
         progress(engine_detail)
+    if result["bits"]:
+        if progress:
+            progress("Đang kiểm tra chữ ký số và đối chiếu SHA-256 với manifest WinGet…")
+        result["authenticode"] = verify_authenticode(sample)
+        result["winget"] = lookup_winget_release(digest)
     ghidra = ghidra_notice = None
     ghidra_state = None
     if looks_like_pe and size > MAX_PE_ANALYSIS_BYTES and not av_flagged:
@@ -286,6 +294,11 @@ def scan_staged_file(sample, size, digest, looks_like_pe, api_key="", ollama_url
     if lookup_notice:
         result["evidence"][0]["detail"] = lookup_notice
     result["evidence"].insert(0, {"id": "AV", "label": "Kết quả từ bộ quét virus", "detail": engine_detail})
+    result["evidence"].extend(
+        {"id": row["id"], "label": row["source"], "detail": row["detail"]}
+        for row in provenance_rows(result)
+        if row["status"] in {"verified", "suspicious"}
+    )
     if progress:
         progress("AI đang xem bằng chứng để đưa ra nhận định…")
     result["report"], result["report_notice"] = generate_report(result, api_key, ollama_url)

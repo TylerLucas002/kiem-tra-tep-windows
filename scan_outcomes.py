@@ -8,6 +8,7 @@ CHECK_LABELS = {
     "partial": "Quét một phần", "failure": "Lỗi kiểm tra", "timeout": "Quá thời gian",
     "limited": "Vượt phạm vi", "unsupported": "Không áp dụng", "skipped": "Đã bỏ qua",
     "unknown": "Chưa có dữ liệu",
+    "verified": "Đã xác minh",
 }
 LIMITED_CHECKS = {"partial", "failure", "timeout", "limited", "unknown"}
 AV_REASON = {
@@ -38,6 +39,32 @@ def antivirus_detail(antivirus):
     elif status == "partial" and antivirus.get("signature"):
         av_detail += f" Mã từ ClamAV {antivirus['signature']}."
     return av_detail
+
+
+def provenance_rows(result):
+    rows = []
+    if signature := result.get("authenticode"):
+        state = signature["status"]
+        if state == "valid":
+            outcome = ("verified", f"Chữ ký Authenticode hợp lệ. Nhà phát hành {signature['publisher'] or 'không xác định'}.")
+        else:
+            outcome = {
+                "unsigned": ("no_match", "Tệp chưa có chữ ký Authenticode nhúng."),
+                "bad_digest": ("suspicious", "Dữ liệu tệp không khớp với chữ ký Authenticode."),
+                "unverified": ("partial", "Chưa xác minh được chữ ký Authenticode."),
+                "timeout": ("timeout", "Bước xác minh chữ ký hết thời gian."),
+                "unavailable": ("failure", "Máy chủ chưa xác minh được chữ ký lần này."),
+            }[state]
+        rows.append({"id": "CERT", "source": "Chữ ký số", "status": outcome[0], "detail": outcome[1]})
+    if release := result.get("winget"):
+        if release["status"] == "matched":
+            outcome = ("verified", f"SHA-256 khớp chính xác gói {release['package']} phiên bản {release['version']} trong WinGet.")
+        elif release["status"] == "no_match":
+            outcome = ("no_match", f"Chưa khớp SHA-256 trong các manifest WinGet đang đối chiếu của {release['package']}.")
+        else:
+            outcome = ("failure", f"Chưa tải đủ manifest WinGet của {release['package']} để đối chiếu.")
+        rows.append({"id": "WINGET", "source": "Nguồn WinGet", "status": outcome[0], "detail": outcome[1]})
+    return rows
 
 
 def scan_rows(result):
@@ -97,6 +124,7 @@ def scan_rows(result):
     ]
     if profile := result.get("zip_profile"):
         rows.insert(2, {"source": "Thông tin ZIP", **profile})
+    rows[2:2] = provenance_rows(result)
     return rows
 
 
