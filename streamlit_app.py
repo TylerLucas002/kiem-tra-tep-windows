@@ -192,11 +192,13 @@ def render_explanation(result, reasons, family):
 
     if verdict:
         trojan_demo = is_trojan_demo(result)
+        points = report.get("assessment_points")
+        verdict_label = "Có cảnh báo, cần kiểm tra thêm" if points else VERDICT_LABELS[verdict]
         st.markdown("**Nhận định của AI**")
         if verdict in {"suspicious", "malware_likely", "inconclusive", "known_zip_bomb"}:
-            st.warning(VERDICT_LABELS[verdict])
+            st.warning(verdict_label)
         else:
-            st.info(VERDICT_LABELS[verdict])
+            st.info(verdict_label)
         if trojan_demo:
             st.markdown("**Loại AI chọn trong ca mô phỏng**")
             st.text(MALWARE_TYPE_LABELS[report.get("simulated_type", "unknown")])
@@ -207,7 +209,7 @@ def render_explanation(result, reasons, family):
             st.markdown("**Loại mã độc nghi ngờ**")
             st.text(MALWARE_TYPE_LABELS[report["malware_type"]])
         st.markdown("**Vì sao AI nhận định như vậy?**")
-        if points := report.get("assessment_points"):
+        if points:
             for label, detail in points:
                 st.markdown(f"**{label}**")
                 st.text(plain_text(detail))
