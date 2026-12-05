@@ -252,7 +252,10 @@ def render_details(filename, result):
         st.code(result["sha256"], language=None, wrap_lines=True)
         if result["bits"]:
             st.write(f"Chương trình bắt đầu tại `{result['entry']}` (RVA).")
-            st.caption(f"{result['section_count']} vùng trong tệp · {result['import_count']} chức năng được khai báo")
+            if result.get("pe_state") == "headers":
+                st.caption(f"{result['section_count']} vùng trong tệp · Chưa đọc bảng hàm Windows")
+            else:
+                st.caption(f"{result['section_count']} vùng trong tệp · {result['import_count']} chức năng được khai báo")
         if antivirus := result.get("antivirus"):
             if antivirus["signature"]:
                 st.text(f"Tên nhận diện ClamAV — {antivirus['signature']}")
@@ -307,7 +310,8 @@ def render_check_table(result):
 def render_vendor_comparison(filename, result, visitor):
     report = result.get("vendor_report")
     digest = result["sha256"]
-    with st.expander("Đối chiếu nhiều bộ quét với VirusTotal", expanded=bool(report)):
+    partial = (result.get("antivirus") or {}).get("status") in {"partial", "unavailable"}
+    with st.expander("Đối chiếu nhiều bộ quét với VirusTotal", expanded=bool(report) or partial):
         if report:
             flagged, missing = vendor_findings(report)
             st.markdown(f"**{len(flagged)}/{len(report['engines'])} bộ quét gắn cờ** · {missing} mục thiếu kết quả")
@@ -389,13 +393,17 @@ def render_result(filename, result, visitor=None):
             elif signature["type"]:
                 st.write(f"Loại minh họa **{signature['type']}**")
         elif signature:
-            st.error(f"Trùng tệp mã độc đã biết · {signature['family']}")
+            title = "Trùng tệp nén nguy hiểm đã biết" if signature["type"] == "ZipBomb" else "Trùng tệp mã độc đã biết"
+            st.error(f"{title} · {signature['family']}")
             if family:
                 st.write(f"Loại **{family.plain_type}**")
             st.link_button("Đọc cảnh báo gốc", signature["source"])
         elif reasons and av_status not in {"test", "detected"}:
             st.warning("Cần kiểm tra thêm")
-            st.write("Web thấy một dấu hiệu bất thường. Cần thêm thông tin để biết tệp có gây hại hay không.")
+            st.write(reasons[0])
+        elif av_status in {"partial", "unavailable"}:
+            st.warning("Chưa quét đủ để kết luận về tệp")
+            st.write("Có thể xem nguyên nhân trong bảng bên trên và đối chiếu thêm bằng dấu vân tay trong mục VirusTotal.")
         elif not av_status:
             st.info("Chưa thấy dấu hiệu đáng ngờ")
             st.write("Kết quả này áp dụng cho phần web đã đọc.")
@@ -458,7 +466,7 @@ def render_scan(visitor):
                 data={"maxSize": MAX_UPLOAD_BYTES, "partSize": UPLOAD_PART_BYTES, "receipt": st.session_state.get("large_receipt")},
                 on_part_change=receive_large_part, on_cancel_change=cancel_large_upload,
             )
-        st.caption(f"Ghidra phân tích sâu tệp Windows tối đa {MAX_PE_ANALYSIS_MB} MB.")
+        st.caption(f"Web đọc phần đầu tệp Windows lớn. Ghidra phân tích sâu tệp tối đa {MAX_PE_ANALYSIS_MB} MB.")
 
     results = st.container()
     with st.expander("Thử bằng tệp có sẵn", icon=":material/science:"):

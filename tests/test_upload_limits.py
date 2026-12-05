@@ -8,7 +8,8 @@ from unittest.mock import patch
 
 from antivirus import scan_antivirus
 from scan_limits import MAX_PE_ANALYSIS_BYTES, MAX_UPLOAD_MB
-from scan_service import check_upload, stage_upload
+from scan_outcomes import scan_rows
+from scan_service import HERE, check_upload, stage_upload
 
 
 class UploadLimitTests(TestCase):
@@ -21,8 +22,8 @@ class UploadLimitTests(TestCase):
             with self.assertRaisesRegex(ValueError, "vượt quá"):
                 stage_upload(BytesIO(data + b"0"), sample)
 
-    def test_large_pe_header_still_reaches_clamav_but_skips_deeper_analysis(self):
-        data = b"MZ" + bytes(MAX_PE_ANALYSIS_BYTES)
+    def test_large_pe_header_still_reaches_clamav_and_skips_deep_analysis(self):
+        data = (HERE / "samples" / "hello.exe").read_bytes() + bytes(MAX_PE_ANALYSIS_BYTES)
         engine = {"engine": "ClamAV", "status": "clear", "signature": None}
         staged_paths = []
 
@@ -33,12 +34,17 @@ class UploadLimitTests(TestCase):
             return engine
 
         with TemporaryDirectory() as directory, patch("scan_service.scan_antivirus", side_effect=inspect_stage), \
-            patch("scan_service.inspect_file") as inspect_pe, patch("scan_service.read_ghidra") as ghidra, \
+            patch("scan_service.read_ghidra") as ghidra, \
             patch("scan_service.generate_report", return_value=(None, None)):
             result = check_upload(BytesIO(data), db_path=Path(directory) / "scans.sqlite3")
-        inspect_pe.assert_not_called()
         ghidra.assert_not_called()
         self.assertEqual(result["antivirus"]["status"], "clear")
+        self.assertEqual(result["pe_state"], "headers")
+        self.assertEqual(result["bits"], 64)
+        self.assertEqual(result["sha256"], sha256(data).hexdigest())
+        rows = {item["source"]: item["status"] for item in scan_rows(result)}
+        self.assertEqual(rows["Đọc cấu trúc PE"], "partial")
+        self.assertEqual(rows["Ghidra qua MCP"], "limited")
         self.assertIn("10 MB", result["ghidra_notice"])
         self.assertFalse(staged_paths[0].exists())
 

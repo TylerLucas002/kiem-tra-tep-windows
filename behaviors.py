@@ -49,7 +49,8 @@ def observations(pe, ghidra, signature):
             "detail": f"Đã đọc bảng import và lời gọi trực tiếp trong hàm được chọn ({ghidra['focus_basis'] or 'không xác định'}).",
         })
     elif pe.get("bits"):
-        items.append({"id": "PE", "label": "Phân tích cấu trúc PE", "detail": "Đã đọc PE. Chưa có dữ liệu lời gọi từ Ghidra."})
+        detail = "Đã đọc điểm vào và quyền vùng PE. Chưa đọc bảng hàm." if pe.get("pe_state") == "headers" else "Đã đọc PE. Chưa có dữ liệu lời gọi từ Ghidra."
+        items.append({"id": "PE", "label": "Phân tích cấu trúc PE", "detail": detail})
 
     calls = {name.casefold() for name in (ghidra or {}).get("calls", []) if isinstance(name, str)}
     imports = set(pe["api_names"])

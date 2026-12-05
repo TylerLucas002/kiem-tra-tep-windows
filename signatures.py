@@ -16,6 +16,14 @@ class MalwareFamily:
 
 
 MALWARE_FAMILIES = {
+    "Zip bomb": MalwareFamily(
+        category="ZipBomb",
+        plain_type="Tệp nén có thể làm cạn tài nguyên khi giải nén",
+        description="Mẫu 42.zip đã biết có thể làm đầy ổ đĩa hoặc khiến máy quá tải khi giải nén.",
+        publisher="VirusTotal",
+        source="https://www.virustotal.com/gui/file/bbd05de19aa2af1455c0494639215898a15286d9b05073b6c4817fe24b2c36fa/detection",
+        hashes=("bbd05de19aa2af1455c0494639215898a15286d9b05073b6c4817fe24b2c36fa",),
+    ),
     "Akira": MalwareFamily(
         category="Ransomware",
         plain_type="Mã độc tống tiền",

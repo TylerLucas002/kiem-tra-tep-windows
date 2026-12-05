@@ -25,6 +25,7 @@ MALWARE_TYPE_LABELS = {
     "worm": "Sâu máy tính (Worm)",
     "backdoor": "Mã độc mở cửa hậu (Backdoor)",
     "spyware": "Phần mềm gián điệp (Spyware)",
+    "zipbomb": "Tệp nén gây quá tải khi giải nén (ZIP bomb)",
 }
 
 
@@ -82,7 +83,7 @@ def evidence_context(result):
     for code in flags:
         detail = PLAIN_INDICATORS.get(facts[code], facts[code])
         facts[code] = f"Khi đọc cấu trúc tệp, web thấy {detail[0].lower()}{detail[1:]}"
-    if av_status == "detected" and antivirus["signature"]:
+    if av_status == "detected" and antivirus["signature"] and antivirus["signature"] not in facts["AV"]:
         facts["AV"] += f" Tên nhận diện ClamAV là {antivirus['signature']}."
     trojan_demo = is_trojan_demo(result)
     if trojan_demo:
@@ -119,7 +120,10 @@ def evidence_context(result):
     elif signature and not signature["simulated"]:
         verdicts = ["malware_likely", "suspicious"]
         finding_sources = {"SHA"}
-        limit = "Chưa quan sát chương trình thực sự làm gì khi chạy."
+        if signature["type"] == "ZipBomb":
+            limit = "Dấu vân tay khớp tệp ZIP bomb đã biết. Nội dung bên trong vẫn được giữ nguyên và chưa được giải nén để kiểm tra."
+        else:
+            limit = "Chưa quan sát chương trình thực sự làm gì khi chạy."
     elif av_status == "detected":
         verdicts = ["malware_likely", "suspicious"]
         finding_sources = {"AV"}
@@ -135,8 +139,11 @@ def evidence_context(result):
     elif flags:
         verdicts = ["suspicious", "inconclusive"]
         finding_sources = flags
-        limit = "Chưa biết tệp có thực sự dùng dấu hiệu này khi chạy, nên chưa đủ căn cứ để xác định loại mã độc."
-    elif av_status == "clear" and not result.get("lookup_failed"):
+        if result.get("zip_profile"):
+            limit = "Chưa xác minh nội dung và tổng dung lượng sau khi giải nén các lớp ZIP."
+        else:
+            limit = "Chưa biết tệp có thực sự dùng dấu hiệu này khi chạy, nên chưa đủ căn cứ để xác định loại mã độc."
+    elif av_status == "clear" and not result.get("lookup_failed") and (result.get("zip_profile") or {}).get("status") not in {"partial", "failure"}:
         verdicts = ["no_signs", "inconclusive"]
         finding_sources = {"AV"}
         limit = "Chưa biết nguồn tệp hoặc hành vi thực tế khi chạy. Kết quả chỉ áp dụng cho lượt quét này."

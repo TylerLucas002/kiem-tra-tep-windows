@@ -18,13 +18,15 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from mcp.types import TextContent
 
-from antivirus import ENGINE_MESSAGES, scan_antivirus
+from antivirus import scan_antivirus
 from behaviors import observations, warning_reasons
 from cloud_model import REVIEW_TOKENS, run_model
 from llm_review import evidence_context, make_review_request, validate_review
 from scan_limits import MAX_PE_ANALYSIS_BYTES, MAX_PE_ANALYSIS_MB, MAX_UPLOAD_BYTES, MAX_UPLOAD_MB, MIB
+from scan_outcomes import antivirus_detail
 from storage import DB_PATH, lookup_signature, prepare_store
 from vendor_report import vendor_findings
+from zip_profile import inspect_zip_profile
 
 HERE = Path(__file__).resolve().parent
 logger = logging.getLogger(__name__)
@@ -32,9 +34,12 @@ runtime_slot = Lock()
 GROQ_MODEL = "openai/gpt-oss-20b"
 
 
-def inspect_file(sample):
+def inspect_file(sample, *, headers_only=False):
+    command = [sys.executable, str(HERE / "pe_scan.py")]
+    if headers_only:
+        command.append("--headers-only")
     with sample.open("rb") as source:
-        process = subprocess.run([sys.executable, str(HERE / "pe_scan.py")], stdin=source, capture_output=True, timeout=10, check=True)
+        process = subprocess.run(command, stdin=source, capture_output=True, timeout=10, check=True)
     return json.loads(process.stdout)
 
 
@@ -82,6 +87,8 @@ def recommended_action(result, review=None):
         return "Giữ tệp ở nguyên vị trí, đừng mở và nhờ người phụ trách an toàn thông tin kiểm tra."
     if signature and signature["simulated"]:
         return "Thử một tệp mẫu khác để xem kết quả khi danh sách chưa có tệp trùng."
+    if (signature and signature["type"] == "ZipBomb") or (result.get("zip_profile") or {}).get("status") == "suspicious":
+        return "Giữ nguyên tệp và không giải nén. Nhờ người phụ trách an toàn thông tin kiểm tra nếu cần xử lý."
     if signature:
         return "Để riêng tệp và đọc cảnh báo gốc trước khi xử lý."
     if review and review.get("verdict") == "possible_false_positive":
@@ -194,19 +201,26 @@ def scan_staged_file(sample, size, digest, looks_like_pe, api_key="", ollama_url
     pe_state = "unsupported"
     if looks_like_pe and av_flagged:
         pe_state = "skipped"
-    elif looks_like_pe and size > MAX_PE_ANALYSIS_BYTES:
-        pe_state = "limited"
     elif looks_like_pe:
+        headers_only = size > MAX_PE_ANALYSIS_BYTES
         pe_state = "failure"
         try:
-            pe = inspect_file(sample)
+            pe = inspect_file(sample, headers_only=headers_only)
             if "error" not in pe:
-                result = pe
-                pe_state = "completed"
+                result.update(pe)
+                pe_state = "headers" if headers_only else "completed"
         except subprocess.TimeoutExpired:
             pe_state = "timeout"
         except (OSError, subprocess.SubprocessError, ValueError):
             logger.warning("Additional PE inspection failed")
+    if not looks_like_pe:
+        try:
+            if profile := inspect_zip_profile(sample, size):
+                result.update(type="Tệp nén ZIP", zip_profile=profile)
+                if profile["status"] == "suspicious":
+                    result["indicators"].append(profile["detail"])
+        except OSError:
+            logger.warning("ZIP metadata inspection failed")
 
     signature = None
     lookup_notice = None
@@ -217,14 +231,15 @@ def scan_staged_file(sample, size, digest, looks_like_pe, api_key="", ollama_url
         logger.exception("Signature lookup failed")
         lookup_notice = "Chưa đối chiếu được với danh sách tệp đã biết của web."
 
-    engine_detail = ENGINE_MESSAGES[av_status]
+    engine_detail = antivirus_detail(antivirus)
     if progress:
         progress(engine_detail)
     ghidra = ghidra_notice = None
     ghidra_state = None
-    if pe_state == "limited":
-        ghidra_notice = f"Phân tích cấu trúc PE và Ghidra áp dụng cho tệp tối đa {MAX_PE_ANALYSIS_MB} MB. Xem kết quả ClamAV và đối chiếu dấu vân tay của tệp này."
-    if result["bits"]:
+    if looks_like_pe and size > MAX_PE_ANALYSIS_BYTES and not av_flagged:
+        ghidra_state = "limited"
+        ghidra_notice = f"Ghidra và bước đọc các hàm Windows áp dụng cho tệp tối đa {MAX_PE_ANALYSIS_MB} MB."
+    elif result["bits"]:
         if progress:
             progress("Đang đọc thêm cấu trúc chương trình Windows…")
         ghidra, ghidra_notice = read_ghidra(sample)
