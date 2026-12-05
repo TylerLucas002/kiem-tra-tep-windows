@@ -215,7 +215,7 @@ def render_explanation(result, reasons, family):
             sources["SHA"] = f"Chữ ký mô phỏng {TROJAN_DEMO_LABEL} (SHA-256)"
         cited = [sources.get(code, "Dấu hiệu cấu trúc tệp" if code.startswith("FLAG") else code) for code in report["evidence_ids"]]
         st.caption("Bằng chứng AI đối chiếu — " + " · ".join(dict.fromkeys(cited)))
-        st.markdown("**Cần biết thêm gì?**")
+        st.markdown("**Giới hạn của lần kiểm tra**")
         st.text(plain_text(report["missing_information"]))
     elif ai_review:
         st.markdown("**AI giải thích**")
