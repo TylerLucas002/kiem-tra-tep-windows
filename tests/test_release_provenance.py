@@ -76,8 +76,21 @@ Installers:
         self.assertIn(VERSION, report["assessment"])
         self.assertIn("OCBASE", report["assessment"])
         self.assertIn("chưa được quét đầy đủ", report["missing_information"])
-        result["vendor_report"]["engines"][0]["label"] = "Trojan.PSW.Example"
-        self.assertEqual(evidence_context(result).verdicts, ["suspicious", "inconclusive"])
+        result["vendor_report"]["engines"].append({"engine": "Second engine", "category": "malicious", "label": "Trojan.PSW.Example"})
+        result["vendor_report"]["counts"]["malicious"] = 1
+        mixed = evidence_context(result)
+        self.assertEqual(mixed.verdicts, ["suspicious", "inconclusive"])
+        reviewed = validate_review({
+            "verdict": "suspicious", "malware_type": "unknown",
+            "supporting_evidence": "VT", "secondary_evidence": "none",
+        }, mixed)
+        points = dict(reviewed["assessment_points"])
+        self.assertIn("nhãn suy đoán Example.Generic", points["Vì sao vẫn cần kiểm tra"])
+        self.assertIn("nhãn cụ thể Trojan.PSW.Example", points["Vì sao vẫn cần kiểm tra"])
+        self.assertIn("OCBASE", points["Vì sao có thể là báo nhầm"])
+        self.assertIn("WinGet", points["Vì sao có thể là báo nhầm"])
+        self.assertIn("Chưa đủ căn cứ phân biệt báo nhầm với mã độc thật", reviewed["missing_information"])
+        self.assertNotIn("Trojan.PSW.Example", make_review_request(mixed)[0][1]["content"])
         result["authenticode"]["publisher"] = "Other publisher"
         self.assertNotIn("possible_false_positive", evidence_context(result).verdicts)
         result["authenticode"]["publisher"] = "OCBASE"

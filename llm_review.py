@@ -41,6 +41,7 @@ class ReviewContext:
     trojan_demo: bool
     verified_origin: bool
     scan_timed_out: bool
+    vendor_examples: tuple[str, ...]
     coverage: tuple[str, ...]
 
     @property
@@ -61,7 +62,10 @@ class ReviewContext:
 
     @property
     def fixed_limit(self):
-        return self.trojan_demo or self.known_zip_bomb or self.confirmed_release or self.scan_timed_out
+        return (
+            self.trojan_demo or self.known_zip_bomb or self.confirmed_release or self.scan_timed_out
+            or (self.verified_origin and "VT" in self.finding_sources)
+        )
 
 
 def is_trojan_demo(result):
@@ -84,14 +88,25 @@ def evidence_context(result):
     vendor_report = result.get("vendor_report")
     flagged = []
     generic_flags = False
+    vendor_examples = []
     if vendor_report:
         flagged, missing = vendor_findings(vendor_report)
         completed = len(vendor_report["engines"]) - missing
-        generic_flags = heuristic_only(flagged)
+        heuristic_alerts, named_alerts = [], []
+        for row in flagged:
+            if heuristic_only((row,)):
+                heuristic_alerts.append(row)
+            elif row["label"]:
+                named_alerts.append(row)
+        generic_flags = bool(flagged) and len(heuristic_alerts) == len(flagged)
+        for alerts, kind in ((heuristic_alerts, "suy đoán"), (named_alerts, "cụ thể")):
+            if alerts:
+                row = alerts[0]
+                vendor_examples.append(f"{row['engine']} dùng nhãn {kind} {row['label']}.")
         if generic_flags:
             warning = " Tên các cảnh báo đều là nhãn suy đoán hoặc nhãn chung."
-        elif any(row["label"] and not heuristic_only((row,)) for row in flagged):
-            warning = " Có bộ quét đưa ra tên nhận diện cụ thể. Xem tên cảnh báo gốc trong bảng VirusTotal."
+        elif named_alerts:
+            warning = " Có bộ quét đưa ra tên nhận diện cụ thể."
         else:
             warning = ""
         source = "Báo cáo VirusTotal" if vendor_report["source"] == "VirusTotal API" else "Báo cáo JSON đã nhập"
@@ -170,7 +185,7 @@ def evidence_context(result):
         finding_sources = {"VT"}
         limit = "Cần kiểm tra nguồn tải, chữ ký số hoặc dấu vân tay từ nhà phát hành để phân biệt báo nhầm với mã độc."
         if verified_origin:
-            limit = "Nguồn bộ cài đã được xác minh. Các cảnh báo của VirusTotal cho đúng tệp vẫn cần được xem xét."
+            limit = "Chưa đủ căn cứ phân biệt báo nhầm với mã độc thật. Cần kết quả quét đầy đủ hoặc bằng chứng về hành vi của tệp."
         if generic_flags and not flags and len(flagged) <= 2:
             unflagged = vendor_report["counts"].get("undetected", 0) + vendor_report["counts"].get("harmless", 0)
             if verified_origin and (scan_timed_out or av_status == "clear"):
@@ -208,7 +223,10 @@ def evidence_context(result):
     for item in result["evidence"]:
         if item["id"] not in {"AV", "GHIDRA", "PE", "SHA", "CERT", "WINGET"} | flags:
             facts[item["id"]] += " Nguồn quan sát — " + item["label"].split(" · ", 1)[-1] + "."
-    return ReviewContext(facts, verdicts, finding_sources, type_sources, limit, trojan_demo, verified_origin, scan_timed_out, tuple(coverage))
+    return ReviewContext(
+        facts, verdicts, finding_sources, type_sources, limit, trojan_demo, verified_origin,
+        scan_timed_out, tuple(vendor_examples), tuple(coverage),
+    )
 
 
 def make_review_request(context):
@@ -263,6 +281,11 @@ def make_review_request(context):
             "Dẫn VT. Ưu tiên suspicious khi báo cáo có cảnh báo về đúng SHA-256 cần xác minh. "
             "Cân nhắc dấu hiệu mâu thuẫn, nguồn bộ cài và phạm vi kiểm tra trước khi nhận định. "
         )
+        if context.verified_origin:
+            decision_instruction += (
+                "Chữ ký và WinGet xác nhận nguồn bộ cài và giúp cân nhắc khả năng báo nhầm. "
+                "Nhãn nhận diện của bộ quét chỉ phản ánh cảnh báo chưa được xác minh bằng hành vi. "
+            )
     if context.known_zip_bomb:
         decision_instruction = "SHA-256 khớp chính xác một mẫu ZIP bomb đã biết. Chọn known_zip_bomb và dẫn bằng chứng SHA. "
         type_instruction = "Chọn zipbomb theo bằng chứng SHA. "
@@ -327,6 +350,17 @@ def validate_review(report, context):
         "coverage": list(context.coverage),
         "evidence_ids": list(dict.fromkeys(cited)),
     }
+    if context.verified_origin and supporting == "VT" and verdict in {"suspicious", "inconclusive"}:
+        warning_detail = " ".join((context.facts["VT"], *context.vendor_examples))
+        origin_detail = (
+            f"{context.facts['CERT']} {context.facts['WINGET']} "
+            "Nguồn bộ cài đã được xác minh nên có căn cứ để xem xét khả năng báo nhầm."
+        )
+        review["assessment_points"] = [
+            ("Vì sao vẫn cần kiểm tra", warning_detail),
+            ("Vì sao có thể là báo nhầm", origin_detail),
+        ]
+        review["assessment"] = f"{warning_detail} {origin_detail} {context.facts['AV']}"
     if context.trojan_demo:
         review["simulated_type"] = category
     return review

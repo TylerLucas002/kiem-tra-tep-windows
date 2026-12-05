@@ -207,7 +207,12 @@ def render_explanation(result, reasons, family):
             st.markdown("**Loại mã độc nghi ngờ**")
             st.text(MALWARE_TYPE_LABELS[report["malware_type"]])
         st.markdown("**Vì sao AI nhận định như vậy?**")
-        st.text(plain_text(report["assessment"]))
+        if points := report.get("assessment_points"):
+            for label, detail in points:
+                st.markdown(f"**{label}**")
+                st.text(plain_text(detail))
+        else:
+            st.text(plain_text(report["assessment"]))
         vendor_source = (result.get("vendor_report") or {}).get("source")
         sources = {
             "AV": "ClamAV", "SHA": "Chữ ký tệp đã biết", "GHIDRA": "Ghidra qua MCP", "PE": "Cấu trúc tệp Windows",
