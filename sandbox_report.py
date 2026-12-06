@@ -1,6 +1,6 @@
 import json
 
-from vendor_report import VendorAccessDenied, VendorReportNotFound, request_file_data
+from virustotal_client import VendorAccessDenied, VendorReportNotFound, request_file_data
 
 
 MAX_BEHAVIOUR_BYTES = 2 * 1024 * 1024

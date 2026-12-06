@@ -91,7 +91,7 @@ class VendorReviewTests(unittest.TestCase):
             return None, None
 
         with TemporaryDirectory() as directory, patch("scan_service.scan_antivirus", return_value=antivirus), \
-            patch("vendor_report.urlopen", side_effect=mock_http) as http, \
+            patch("virustotal_client.urlopen", side_effect=mock_http) as http, \
             patch("scan_service.generate_report", side_effect=review_input):
             result = check_upload(data, db_path=Path(directory) / "scans.sqlite3", vt_api_key="test-key")
         self.assertEqual(http.call_count, 2)
@@ -124,7 +124,7 @@ class VendorReviewTests(unittest.TestCase):
         antivirus = {"status": "clear", "signature": None}
         not_found = HTTPError("https://www.virustotal.com", 404, "Not found", None, None)
         with TemporaryDirectory() as directory, patch("scan_service.scan_antivirus", return_value=antivirus), \
-            patch("vendor_report.urlopen", side_effect=not_found) as http, \
+            patch("virustotal_client.urlopen", side_effect=not_found) as http, \
             patch("scan_service.generate_report", return_value=(None, None)):
             options = {"db_path": Path(directory) / "scans.sqlite3"}
             check_upload(b"Benign fixture", **options, vt_api_key="test-key")

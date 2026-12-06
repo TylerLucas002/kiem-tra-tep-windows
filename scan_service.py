@@ -31,7 +31,8 @@ from scan_limits import (
 from scan_outcomes import antivirus_detail, provenance_rows
 from signatures import ZIP_BOMB_TYPE
 from storage import DB_PATH, lookup_signature, prepare_store, published_zip_bomb
-from vendor_report import VendorReportNotFound, lookup_vendor_report, vendor_findings
+from vendor_report import lookup_vendor_report, vendor_findings
+from virustotal_client import VendorReportNotFound
 from zip_profile import inspect_zip_profile
 
 HERE = Path(__file__).resolve().parent
