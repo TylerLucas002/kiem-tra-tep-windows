@@ -1,6 +1,6 @@
 # Kiểm tra tệp virus
 
-Chọn một tệp tối đa 500 MB. Dùng ô tải trực tiếp cho tệp tối đa 200 MB. Với tệp lớn hơn hoặc khi đường truyền chậm, mở **Tải tệp lớn đến 500 MB** để gửi theo từng phần 2 MB. Web tự quét bằng ClamAV ngay khi nhận đủ dữ liệu. LLM đọc bằng chứng để nhận định dấu hiệu và giải thích kết quả.
+Chọn tệp để web tự quét. Ô tải trực tiếp nhận tối đa 200 MB. Mở **Tệp lớn hơn 200 MB** để gửi tệp đến 500 MB theo từng phần. Mở **Xem AI và bằng chứng** để đọc nhận định và kết quả từng bước.
 
 ## Luồng phân tích
 
@@ -17,27 +17,27 @@ Mở [web công khai](https://kiem-tra-tep-windows.streamlit.app/) rồi mở **
 
 | Ca thử | Bấm trên web | Điểm cần chỉ khi trình bày |
 | --- | --- | --- |
-| EICAR | **Thử bộ quét bằng EICAR** | ClamAV nhận ra mẫu thử chuẩn. **Chi tiết kỹ thuật** hiện `Eicar-Test-Signature`. AI nhận định **Mẫu kiểm thử lành**. |
+| EICAR | **Thử bộ quét bằng EICAR** | ClamAV nhận ra mẫu thử chuẩn. **Xem AI và bằng chứng** hiện `Eicar-Test-Signature` và nhận định **Mẫu kiểm thử lành**. |
 | Tệp có dấu hiệu đáng ngờ | Chọn **Cần kiểm tra thêm** rồi bấm **Kiểm tra mẫu này** | ClamAV chưa phát hiện mã độc. Bộ đọc PE thấy vùng `.lab` có cả quyền ghi và chạy. AI nhận định **Có dấu hiệu đáng ngờ** và để loại là **Chưa xác định**. Trong chi tiết, Ghidra qua MCP ghi nhận lời gọi `GetSystemMetrics` trong chương trình đọc chiều rộng màn hình. |
 | Trojan mô phỏng | **Thử mô phỏng Trojan** | ClamAV chưa phát hiện mã độc. AI chọn **Trojan** trong ca mô phỏng vì dấu vân tay của tệp lành khớp **DEMO-02**, mục thử có nhãn Trojan. |
 
-Trong **Chi tiết kỹ thuật** của hai tệp Windows, chỉ dòng `analyze_uploaded_pe`, các hàm được gọi trực tiếp và tên mô hình Qwen. EICAR dùng làm mẫu thử nhận diện antivirus. [Tệp kiểm thử EICAR](https://www.eicar.org/download-anti-malware-testfile/)
+Trong **Xem AI và bằng chứng** của hai tệp Windows, có dòng `analyze_uploaded_pe`, các hàm được gọi trực tiếp và tên mô hình Qwen. EICAR dùng làm mẫu thử nhận diện antivirus. [Tệp kiểm thử EICAR](https://www.eicar.org/download-anti-malware-testfile/)
 
 - Trong **Thêm mẫu để thử**, có thể tải tệp Trojan mô phỏng rồi thử lại bằng ô tải lên. **Chưa thấy dấu hiệu** trong danh sách thử dùng tệp `hello.exe` để so sánh.
 - Mở **Thêm mẫu để thử** để thử mẫu đọc kích thước màn hình hoặc chọn mẫu minh họa cho Akira, LummaC2 hoặc AsyncRAT. Ba tệp mô phỏng theo họ được tạo từ `samples/demo_family.c`, mỗi tệp chỉ in một dòng nhãn và có SHA-256 riêng trong kho mô phỏng.
 - **Xem thông tin mẫu đã biết** tra một SHA-256 đã công bố của họ được chọn. Kho hiện có 21 chữ ký công khai cho 3 họ mã độc. [Akira, 10 mã Windows từ CISA](https://www.cisa.gov/sites/default/files/2024-04/aa24-109a-stopransomware-akira-ransomware_2.pdf#page=7) · [LummaC2, 4 mã từ bảng 6 của FBI và CISA](https://www.fbi.gov/file-repository/cyber-alerts/threat-actors-deploy-lummac2-malware-to-exfiltrate-sensitive-data-from-organizations-052125.pdf#page=9) · [AsyncRAT, 7 mã từ mục AsyncRAT của Unit 42](https://unit42.paloaltonetworks.com/dll-hijacking-techniques/)
 - Có thể suy luận một số khả năng từ import và đường gọi đã đọc. Phân tích tĩnh trong luồng này không chứng minh một hành vi đã xảy ra và không phủ được mọi hàm hoặc biến thể.
-- **Xem lý do và bước tiếp theo** hiển thị nhận định AI, lý do, nguồn được dẫn và thông tin còn thiếu. Tệp có dấu hiệu bất thường có thể nhận cảnh báo mà loại mã độc vẫn là **Chưa xác định**. Dữ liệu Ghidra qua MCP và nút tải bản sao nằm trong **Chi tiết kỹ thuật**.
+- **Xem AI và bằng chứng** hiển thị nhận định, nguồn dữ liệu, thông tin còn thiếu và nút tải bản sao. Tệp có dấu hiệu bất thường có thể nhận cảnh báo mà loại mã độc vẫn là **Chưa xác định**.
 
 ### Đọc bảng kết quả
 
 - Bảng phân biệt ClamAV, kho SHA-256, bộ đọc PE và Ghidra qua MCP. **Chưa phát hiện** là kết quả trong lượt quét. **Lỗi kiểm tra**, **Quá thời gian** và **Quét một phần** biểu thị dữ liệu còn thiếu. **Không áp dụng** xuất hiện ở bước dành cho định dạng khác.
-- LLM đưa ra nhận định dựa trên kết quả ClamAV, dữ liệu cấu trúc tệp, Ghidra qua MCP và các kiểm tra sẵn có trên máy chủ. Mục **AI giải thích vì sao** hiển thị nhận định và bằng chứng.
+- LLM đưa ra nhận định dựa trên kết quả ClamAV, dữ liệu cấu trúc tệp, Ghidra qua MCP và các kiểm tra sẵn có trên máy chủ.
 - Chọn **Thử bằng tệp có sẵn → Chạy mẫu lành trong sandbox** để chạy `sandbox_demo.exe`. Web chỉ đưa đúng SHA-256 của mẫu lành này vào bộ giả lập x64, với giới hạn số lệnh và thời gian. AI nhận kết quả đọc từ bộ nhớ ảo sau khi mẫu chạy. Tệp Windows bất kỳ vẫn được quét tĩnh và có thể đối chiếu báo cáo hành vi theo SHA-256.
 - Chọn **Thử bằng tệp có sẵn → Chạy mẫu trên Windows** để chạy mới `windows_vm_demo.exe` qua GitHub Actions. Workflow xác minh SHA-256 của mẫu có sẵn, chạy trên máy Windows tạm thời và gửi báo cáo của đúng lượt chạy về để AI giải thích. Mục **Xem báo cáo Windows đã lưu** mở một lượt chạy trước. [Nhật ký lượt chạy đã lưu](https://github.com/TylerLucas002/kiem-tra-tep-windows/actions/runs/47670073926)
-- Mỗi lượt tải tính và đối chiếu SHA-256 trước khi quét. Nếu trùng mẫu ZIP bomb `42.zip` (ZOD), web ghi nhận mẫu dựa trên chữ ký và dừng trước ClamAV và bộ đọc ZIP. AI giải thích dựa trên mã khớp. Có thể thử phần giải thích bằng **Thêm mẫu để thử → Zip bomb → Xem thông tin mẫu đã biết**.
+- Mỗi lượt tải tính và đối chiếu SHA-256 trước khi quét. Nếu trùng mẫu ZIP bomb `42.zip` (ZOD), web ghi nhận mẫu dựa trên chữ ký và dừng trước ClamAV và bộ đọc ZIP. AI giải thích dựa trên mã khớp. Có thể thử trong **Thử bằng tệp có sẵn → Thêm mẫu để thử → Zip bomb**.
 - Với ZIP nhỏ chưa khớp chữ ký, web đọc bảng thông tin bên ngoài để ghi nhận nội dung có khóa, nhiều ZIP có khóa bên trong hoặc dung lượng bung ra khai báo bất thường. Cảnh báo dựa trên cấu trúc của ZIP lạ cần được kiểm tra thêm.
-- Lượt ClamAV thường có tối đa 3 phút, 10.000 mục và 750 MB dữ liệu. Tệp Windows từ 128 MiB trở lên có chữ ký hợp lệ và trùng SHA-256 trong WinGet được quét tới 10 phút, 150.000 mục và 1.536 MB dữ liệu. Khi chạm giới hạn, bảng trong **Chi tiết kỹ thuật** ghi rõ phần kiểm tra còn thiếu.
+- Lượt ClamAV thường có tối đa 3 phút, 10.000 mục và 750 MB dữ liệu. Tệp Windows từ 128 MiB trở lên có chữ ký hợp lệ và trùng SHA-256 trong WinGet được quét tới 10 phút, 150.000 mục và 1.536 MB dữ liệu. Khi chạm giới hạn, bảng kết quả ghi rõ phần kiểm tra còn thiếu.
 - Với tệp Windows trên 10 MB, ClamAV vẫn nhận toàn bộ tệp. Web đọc riêng phần đầu để ghi nhận điểm vào và quyền vùng PE. Bảng hàm Windows và phân tích qua Ghidra vẫn có giới hạn 10 MB. Kết quả ghi rõ cảnh báo hoặc giới hạn riêng của ClamAV.
 - Web xác minh chữ ký Authenticode nhúng của tệp Windows và so SHA-256 với manifest WinGet. Danh mục hiện gồm các phiên bản ổn định gần đây của OCCT Personal, Notepad++, VLC và Python 3.14, cùng các bản tham chiếu cố định. Bảng kết quả nêu phạm vi đã tra khi SHA-256 không khớp. Máy chủ chỉ tải metadata công khai từ kho WinGet để đối chiếu. [Manifest WinGet](https://learn.microsoft.com/windows/package-manager/package/manifest)
 - Khi chữ ký nhà phát hành và SHA-256 của bản WinGet đều xác minh được, AI có thêm bằng chứng về nguồn tải. Kết quả vẫn ghi rõ nếu ClamAV chưa quét đủ.

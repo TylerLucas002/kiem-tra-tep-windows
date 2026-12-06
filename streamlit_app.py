@@ -6,18 +6,17 @@ from pathlib import Path
 import re
 import secrets
 import sqlite3
-import string
 from time import monotonic
 
 import streamlit as st
 
 from antivirus import fetch_eicar
-from behaviors import PLAIN_INDICATORS, warning_reasons
+from behaviors import PLAIN_INDICATORS
 from llm_review import MALWARE_TYPE_LABELS, VERDICT_LABELS, is_trojan_demo
 from sandbox_demo import DEMO_FILE
 from scan_limits import MAX_DIRECT_UPLOAD_MB, MAX_UPLOAD_BYTES, MAX_UPLOAD_MB, UPLOAD_PART_BYTES
-from scan_outcomes import CHECK_LABELS, LIMITED_CHECKS, coverage_notes, scan_rows
-from scan_service import check_upload, generate_report, known_zip_bomb_result, recommended_action, scan_staged_file
+from scan_outcomes import CHECK_LABELS, LIMITED_CHECKS, coverage_notes, scan_rows, scan_summary
+from scan_service import check_upload, generate_report, known_zip_bomb_result, scan_staged_file
 from signatures import FAMILY_DEMOS, MALWARE_FAMILIES, TROJAN_DEMO_FILE, TROJAN_DEMO_LABEL, ZIP_BOMB_TYPE
 from storage import list_scans, load_scan, local_scan_record, lookup_signature, prepare_store, published_zip_bomb, save_scan
 from upload_parts import UploadParts, read_part
@@ -40,9 +39,7 @@ MORE_SAMPLES = {
         for family, (filename, _) in FAMILY_DEMOS.items()
     },
 }
-STATUS_LABELS = {"match": "Có trong danh sách", "no_match": "Chưa có trong danh sách", "unavailable": "Chưa kiểm tra được"}
 LOCAL_TIME = timezone(timedelta(hours=7))
-FILENAME_ESCAPES = str.maketrans({character: f"\\{character}" for character in string.punctuation})
 LARGE_UPLOAD = st.components.v2.component(
     "large_upload",
     html="""<div data-large-upload>
@@ -81,7 +78,6 @@ def configured_key(name):
 
 def clear_result():
     st.session_state.pop("scan_result", None)
-    st.session_state.pop("recent_scan_notice", None)
 
 
 def upload_changed():
@@ -137,28 +133,19 @@ def cancel_large_upload():
 
 
 def run_scan(data, filename, visitor):
-    with st.status("Đang kiểm tra tệp…", expanded=True) as status:
+    with st.spinner("Đang quét tệp…", show_time=True):
         options = {
             "api_key": configured_key("GROQ_API_KEY"), "ollama_url": os.environ.get("PE_OLLAMA_URL", ""),
-            "progress": st.write,
         }
         if isinstance(data, UploadParts):
             result = scan_staged_file(data.path, data.size, data.digest.hexdigest(), data.looks_like_pe, **options)
         else:
             result = check_upload(data, **options)
-        if result["status"] == "unavailable":
-            status.update(label="Chưa kiểm tra được", state="error", expanded=False)
-        elif result["antivirus"]["status"] == "skipped":
-            status.update(label="Đã nhận diện ZIP bomb theo SHA-256", state="complete", expanded=False)
-        elif result["antivirus"]["status"] in {"partial", "unavailable"}:
-            status.update(label="Đã có kết quả một phần", state="error", expanded=False)
-        else:
-            status.update(label="Đã kiểm tra tệp", state="complete", expanded=False)
     st.session_state["scan_result"] = (filename, result)
     try:
         save_scan(visitor, filename, result)
     except (sqlite3.Error, OSError):
-        st.warning("Chưa lưu được lần kiểm tra này. Có thể tải bản sao trong mục Chi tiết kỹ thuật.")
+        st.warning("Chưa lưu được vào lịch sử. Bạn vẫn có thể tải kết quả.")
 
 
 def plain_text(text):
@@ -238,58 +225,57 @@ def render_explanation(result):
 
 
 def render_details(filename, result):
-    with st.expander("Chi tiết kỹ thuật"):
-        render_check_table(result)
-        release = result.get("winget") or {}
-        if release.get("status") == "matched":
-            st.link_button("Xem nguồn đối chiếu WinGet", release["source"])
-        if result["bits"]:
-            st.caption(f"Tệp Windows · {result['bits']}-bit · {result['size']:,} byte")
+    render_check_table(result)
+    release = result.get("winget") or {}
+    if release.get("status") == "matched":
+        st.link_button("Xem nguồn đối chiếu WinGet", release["source"])
+    if result["bits"]:
+        st.caption(f"Tệp Windows · {result['bits']}-bit · {result['size']:,} byte")
+    else:
+        st.caption(f"Kích thước tệp · {result['size']:,} byte")
+    st.caption("Dấu vân tay của tệp (SHA-256)")
+    st.code(result["sha256"], language=None, wrap_lines=True)
+    if result["bits"]:
+        st.write(f"Chương trình bắt đầu tại `{result['entry']}` (RVA).")
+        if result.get("pe_state") == "headers":
+            st.caption(f"{result['section_count']} vùng trong tệp · Chưa đọc bảng hàm Windows")
         else:
-            st.caption(f"Kích thước tệp · {result['size']:,} byte")
-        st.caption("Dấu vân tay của tệp (SHA-256)")
-        st.code(result["sha256"], language=None, wrap_lines=True)
-        if result["bits"]:
-            st.write(f"Chương trình bắt đầu tại `{result['entry']}` (RVA).")
-            if result.get("pe_state") == "headers":
-                st.caption(f"{result['section_count']} vùng trong tệp · Chưa đọc bảng hàm Windows")
-            else:
-                st.caption(f"{result['section_count']} vùng trong tệp · {result['import_count']} chức năng được khai báo")
-        if antivirus := result.get("antivirus"):
-            if antivirus["signature"]:
-                st.text(f"Tên nhận diện ClamAV — {antivirus['signature']}")
-            if scanned := antivirus.get("data_scanned"):
-                st.caption(f"Dung lượng ClamAV báo đã quét · {scanned}")
-            if limit_seconds := antivirus.get("time_limit_seconds"):
-                st.caption(f"Giới hạn thời gian quét của ClamAV · {limit_seconds // 60} phút")
-            if limit_items := antivirus.get("file_count_limit"):
-                st.caption(f"Giới hạn số mục ClamAV kiểm tra · {limit_items:,}".replace(",", "."))
-            if antivirus["database_checked_at"]:
-                checked = datetime.fromisoformat(antivirus["database_checked_at"]).astimezone(LOCAL_TIME)
-                st.caption(f"Dữ liệu ClamAV được kiểm tra lần cuối lúc {checked:%H:%M %d/%m/%Y} (giờ Việt Nam).")
-        if signature := result["signature"]:
-            st.text(f"Mã trong danh sách — {signature['label']}")
-        if ghidra := result["ghidra"]:
-            st.caption("Ghidra được gọi qua MCP bằng `analyze_uploaded_pe`.")
-            if ghidra.get("function"):
-                st.text(f"Phần mã được xem — {ghidra['function']} ({ghidra['address']})")
-            if ghidra.get("calls"):
-                st.text("Các hàm được gọi trực tiếp — " + ", ".join(ghidra["calls"]))
-        elif result["ghidra_notice"]:
-            st.caption(result["ghidra_notice"])
-        if report := result["report"]:
-            st.caption(f"Mô hình AI · {report['model']}")
-            st.text("Mã bằng chứng — " + ", ".join(report["evidence_ids"]))
-        elif result["report_notice"]:
-            st.caption("AI chưa trả được phần giải thích.")
-        for item in result["evidence"]:
-            st.text(f"{item['label']} — {item['detail']}")
-        if result["imports"]:
-            st.dataframe(result["imports"], hide_index=True, column_config={"Hàm được khai báo": "Chức năng được khai báo"})
-        st.download_button(
-            "Tải bản sao kết quả (.json)", json.dumps({"file": filename, **result}, ensure_ascii=False, indent=2),
-            file_name="ket-qua-kiem-tra.json", mime="application/json", icon=":material/download:",
-        )
+            st.caption(f"{result['section_count']} vùng trong tệp · {result['import_count']} chức năng được khai báo")
+    if antivirus := result.get("antivirus"):
+        if antivirus["signature"]:
+            st.text(f"Tên nhận diện ClamAV — {antivirus['signature']}")
+        if scanned := antivirus.get("data_scanned"):
+            st.caption(f"Dung lượng ClamAV báo đã quét · {scanned}")
+        if limit_seconds := antivirus.get("time_limit_seconds"):
+            st.caption(f"Giới hạn thời gian quét của ClamAV · {limit_seconds // 60} phút")
+        if limit_items := antivirus.get("file_count_limit"):
+            st.caption(f"Giới hạn số mục ClamAV kiểm tra · {limit_items:,}".replace(",", "."))
+        if antivirus["database_checked_at"]:
+            checked = datetime.fromisoformat(antivirus["database_checked_at"]).astimezone(LOCAL_TIME)
+            st.caption(f"Dữ liệu ClamAV được kiểm tra lần cuối lúc {checked:%H:%M %d/%m/%Y} (giờ Việt Nam).")
+    if signature := result["signature"]:
+        st.text(f"Mã trong danh sách — {signature['label']}")
+    if ghidra := result["ghidra"]:
+        st.caption("Ghidra được gọi qua MCP bằng `analyze_uploaded_pe`.")
+        if ghidra.get("function"):
+            st.text(f"Phần mã được xem — {ghidra['function']} ({ghidra['address']})")
+        if ghidra.get("calls"):
+            st.text("Các hàm được gọi trực tiếp — " + ", ".join(ghidra["calls"]))
+    elif result["ghidra_notice"]:
+        st.caption(result["ghidra_notice"])
+    if report := result["report"]:
+        st.caption(f"Mô hình AI · {report['model']}")
+        st.text("Mã bằng chứng — " + ", ".join(report["evidence_ids"]))
+    elif result["report_notice"]:
+        st.caption("AI chưa trả được phần giải thích.")
+    for item in result["evidence"]:
+        st.text(f"{item['label']} — {item['detail']}")
+    if result["imports"]:
+        st.dataframe(result["imports"], hide_index=True, column_config={"Hàm được khai báo": "Chức năng được khai báo"})
+    st.download_button(
+        "Tải bản sao kết quả (.json)", json.dumps({"file": filename, **result}, ensure_ascii=False, indent=2),
+        file_name="ket-qua-kiem-tra.json", mime="application/json", icon=":material/download:",
+    )
 
 
 def render_check_table(result):
@@ -316,76 +302,34 @@ def render_sandbox(result):
     sandbox = result.get("sandbox")
     if not sandbox:
         return
-    with st.expander("Xem tệp đã làm gì khi chạy"):
-        st.write(sandbox["detail"])
-        if sandbox.get("kind") == "demo":
-            st.caption("Nguồn · Bộ giả lập x64 của web. Chỉ chạy mẫu lành đã đối chiếu SHA-256.")
-            return
-        if sandbox.get("kind") == "windows_vm_demo":
-            if run_url := sandbox.get("run_url"):
-                st.caption("Nguồn · Máy ảo Windows tạm thời của GitHub Actions. Web đối chiếu báo cáo đã lưu bằng SHA-256.")
-                st.link_button("Xem lần chạy trên máy ảo Windows", run_url)
-            return
+    st.markdown("**Hành vi khi chạy mẫu**")
+    st.write(sandbox["detail"])
+    if sandbox.get("kind") == "demo":
+        st.caption("Nguồn · Bộ giả lập x64 của web.")
+    elif run_url := sandbox.get("run_url"):
+        st.link_button("Xem lần chạy trên máy ảo Windows", run_url)
 
 
 def render_result(filename, result):
     result = local_scan_record(result)
-    with st.container(border=True, key="result_card"):
-        st.subheader("Kết quả kiểm tra", icon=":material/fact_check:", anchor=False)
+    level, title, reason, advice = scan_summary(result)
+    with st.container(border=True, key="result_card", gap="small"):
         st.text(filename)
-        if result["status"] == "unavailable":
-            st.error(STATUS_LABELS["unavailable"])
-            st.write(plain_text(result["error"]))
-            return
-        signature = result["signature"]
-        family = MALWARE_FAMILIES.get(signature["family"]) if signature else None
-        reasons = warning_reasons(result)
-        antivirus = result.get("antivirus", {})
-        av_status = antivirus.get("status")
-        report = result["report"] or {}
         with st.container(key="result_summary", gap="small"):
-            if av_status == "test":
-                st.success("Bộ quét đã nhận ra tệp thử EICAR")
-                st.write("Đây là tệp lành dùng để thử bộ quét virus.")
-            elif signature and not signature["simulated"]:
-                title = "Trùng tệp nén nguy hiểm đã biết" if signature["type"] == ZIP_BOMB_TYPE else "Trùng tệp mã độc đã biết"
-                st.error(f"{title} · {signature['family']}")
-                if family:
-                    st.write(family.description)
-                if source := signature["source"]:
-                    st.link_button("Đọc cảnh báo gốc", source)
-            elif av_status == "detected":
-                st.error("Bộ quét đã phát hiện mối đe dọa")
-                if antivirus.get("signature"):
-                    st.text(f"Tên bộ quét ghi nhận — {antivirus['signature']}")
-            elif is_trojan_demo(result):
-                st.info("Mô phỏng Trojan · tệp lành")
-                st.write("Tệp này chỉ in một dòng chữ. Web dùng nó để minh họa một cảnh báo Trojan.")
-            elif signature and signature["simulated"]:
-                st.info("Đã nhận ra tệp thử nghiệm")
-                sample_type = family.plain_type if family else signature["type"]
-                if sample_type:
-                    st.write(f"Đây là tệp lành dùng để minh họa {sample_type}.")
-            elif reasons:
-                st.warning("Cần kiểm tra thêm")
-                st.text(plain_text(reasons[0]))
-            elif av_status in {"partial", "unavailable"}:
-                st.warning("Chưa quét đủ để kết luận")
-                reason = "Bộ quét đã hết thời gian." if antivirus.get("reason") == "timeout" else "Bộ quét chưa kiểm tra được toàn bộ nội dung."
-                st.write(reason)
-            elif report.get("verdict") in {"suspicious", "malware_likely", "inconclusive"}:
-                st.warning("Cần kiểm tra thêm")
-                st.write("Kết quả hiện có vẫn cần xác minh thêm.")
-            else:
-                st.success("Chưa phát hiện dấu hiệu đáng ngờ")
-                st.write("Kết quả áp dụng cho phần tệp đã được kiểm tra.")
-            st.markdown("**Nên làm gì tiếp?**")
-            st.text(plain_text(report.get("next_step") or recommended_action(result, report)))
-
-        with st.expander("AI giải thích vì sao"), st.container(key="explanation_card"):
-            render_explanation(result)
-        render_sandbox(result)
-        render_details(filename, result)
+            alerts = {"success": st.success, "info": st.info, "warning": st.warning, "error": st.error}
+            alerts[level](title)
+            if reason:
+                st.text(plain_text(reason))
+            if advice:
+                st.markdown(f"**{advice}**")
+        if result["status"] != "unavailable":
+            with st.expander("Xem AI và bằng chứng"), st.container(key="explanation_card"):
+                render_explanation(result)
+                if (signature := result["signature"]) and not signature["simulated"] and signature["source"]:
+                    st.link_button("Đọc cảnh báo gốc", signature["source"])
+                render_sandbox(result)
+                st.divider()
+                render_details(filename, result)
 
 
 def choose_sample(samples, key, label):
@@ -500,22 +444,21 @@ def render_published_lookup():
             if source := entry["source"]:
                 st.link_button("Đọc cảnh báo gốc", source)
         else:
-            st.info(STATUS_LABELS["no_match"])
+            st.info("Chưa có trong danh sách")
     except (OSError, sqlite3.Error):
         st.error("Chưa mở được danh sách. Hãy thử lại sau.")
 
 
 def render_scan(visitor):
     upload_limit = min(MAX_DIRECT_UPLOAD_MB, st.get_option("server.maxUploadSize"))
-    with st.container(border=True, key="upload_card"):
-        st.subheader("Chọn tệp từ máy", anchor=False)
-        st.caption(f"Chọn một tệp tối đa {upload_limit} MB. Web sẽ tự quét khi tải xong.")
+    with st.container(border=True, key="upload_card", gap="small"):
+        st.write("Chọn tệp để quét tự động.")
         upload = st.file_uploader(
             "Chọn tệp để kiểm tra", max_upload_size=upload_limit,
             on_change=upload_changed, label_visibility="collapsed",
         )
-        with st.expander(f"Tải tệp lớn đến {MAX_UPLOAD_MB} MB", icon=":material/upload_file:"):
-            st.caption("Web gửi từng phần và tự quét khi nhận đủ. Giữ tab này mở trong lúc tải.")
+        with st.expander(f"Tệp lớn hơn {upload_limit} MB"):
+            st.caption(f"Tối đa {MAX_UPLOAD_MB} MB. Giữ tab này mở khi tải.")
             LARGE_UPLOAD(
                 key="large_uploader",
                 data={"maxSize": MAX_UPLOAD_BYTES, "partSize": UPLOAD_PART_BYTES, "receipt": st.session_state.get("large_receipt")},
@@ -535,11 +478,13 @@ def render_scan(visitor):
         render_windows_demo()
         st.divider()
         quick_scan = choose_sample(QUICK_SAMPLES, "quick", "Chọn kết quả muốn thử")
-    with st.expander("Thêm mẫu để thử", icon=":material/folder_open:"):
-        more_scan = choose_sample(MORE_SAMPLES, "more", "Chọn tệp mẫu")
-        st.divider()
-        st.markdown("**Tìm trong danh sách mã độc đã biết**")
-        render_published_lookup()
+        with st.popover("Thêm mẫu để thử"):
+            more_scan = choose_sample(MORE_SAMPLES, "more", "Chọn tệp mẫu")
+            st.divider()
+            st.markdown("**Tìm trong danh sách mã độc đã biết**")
+            render_published_lookup()
+    with st.expander("Web kiểm tra như thế nào?"):
+        render_scan_guide()
 
     with results:
         staged = st.session_state.get("large_staging")
@@ -565,8 +510,6 @@ def render_scan(visitor):
         elif sample := quick_scan or more_scan:
             data, filename = sample
             run_scan(data, filename, visitor)
-        if notice := st.session_state.pop("recent_scan_notice", None):
-            st.warning(notice)
         if saved := st.session_state.get("scan_result"):
             render_result(*saved)
 
@@ -576,44 +519,12 @@ def scan_time_label(row):
     return scanned_at.strftime("%H:%M · %d/%m/%Y")
 
 
-def open_recent_scan(scan_id):
-    try:
-        if saved := load_scan(st.session_state["visitor"], scan_id):
-            st.session_state["scan_result"] = saved
-            return
-    except (sqlite3.Error, OSError):
-        pass
-    st.session_state["recent_scan_notice"] = "Chưa mở lại được kết quả đã lưu."
-
-
 def render_scan_guide():
-    st.subheader("Web kiểm tra ra sao?", icon=":material/policy:", anchor=False)
-    st.markdown("**Tìm dấu hiệu virus.** Bộ quét ClamAV so tệp với những dấu hiệu đã biết.")
-    st.markdown("**Đọc tệp Windows.** Ghidra xem các chức năng đã khai báo trong chương trình.")
-    st.markdown("**Giải thích kết quả.** AI dùng những gì đã tìm thấy để giải thích lý do cần chú ý.")
-
-
-def render_recent_scans(visitor):
-    st.subheader("Tệp quét gần đây", icon=":material/history:", anchor=False)
-    try:
-        prepare_store()
-        rows = list_scans(visitor)[:3]
-    except (sqlite3.Error, OSError):
-        st.caption("Chưa tải được danh sách tệp gần đây.")
-        return
-    if not rows:
-        st.caption("Danh sách sẽ hiện sau lần quét đầu tiên.")
-        return
-
-    st.caption("Chọn tên tệp để xem lại kết quả.")
-    for row in rows:
-        with st.container(gap=None):
-            filename = " ".join(row["filename"].splitlines()).translate(FILENAME_ESCAPES)
-            st.button(
-                filename, key=f"recent_scan_{row['id']}", icon=":material/description:",
-                width="stretch", on_click=open_recent_scan, args=(row["id"],),
-            )
-            st.caption(scan_time_label(row))
+    st.markdown(
+        "- **ClamAV** quét tìm dấu hiệu mã độc.\n"
+        "- **Ghidra qua MCP** đọc cấu trúc tệp Windows phù hợp.\n"
+        "- **AI** giải thích kết quả dựa trên dữ liệu đã đọc."
+    )
 
 
 def render_history(visitor):
@@ -665,19 +576,13 @@ visitor = st.session_state["visitor"]
 with st.container(key="page_intro"):
     with st.container(key="app_brand", gap="small"):
         st.title(APP_TITLE, icon=":material/verified_user:", anchor=False)
-        st.caption("Kiểm tra tệp đáng ngờ và xem nên làm gì tiếp.")
     view = st.segmented_control(
         "Chọn trang", ["Kiểm tra tệp", "Lịch sử"],
         default="Kiểm tra tệp", required=True, label_visibility="collapsed", width="stretch",
     )
 if view == "Kiểm tra tệp":
-    with st.container(key="scan_layout"):
-        with st.container(key="scan_core"):
-            render_scan(visitor)
-        with st.container(border=True, key="scan_guide"):
-            render_scan_guide()
-        with st.container(border=True, key="scan_recent"):
-            render_recent_scans(visitor)
+    with st.container(key="scan_core"):
+        render_scan(visitor)
 else:
     with st.container(key="history_page"):
         render_history(visitor)

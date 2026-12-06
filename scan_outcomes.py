@@ -1,5 +1,7 @@
 from antivirus import CLAMAV_LIMIT_REASONS, ENGINE_MESSAGES
+from behaviors import PROCESS_INDICATOR, SECTION_INDICATOR
 from scan_limits import MAX_CLAMAV_FILES, MAX_CLAMAV_SCAN_MB, MAX_PE_ANALYSIS_MB, MAX_UPLOAD_MB
+from signatures import ZIP_BOMB_TYPE
 
 
 CHECK_LABELS = {
@@ -25,6 +27,44 @@ AV_REASON = {
     "recursion": "Tệp chứa nhiều lớp lồng nhau hơn mức ClamAV kiểm tra. Các lớp sâu hơn chưa được quét.",
     "empty_scan": "ClamAV không ghi nhận đã quét tệp. Chưa có kết luận.",
 }
+
+
+def scan_summary(result):
+    if result["status"] == "unavailable":
+        return "error", "Chưa quét được tệp", result["error"], ""
+
+    signature = result.get("signature")
+    antivirus = result.get("antivirus") or {}
+    status = antivirus.get("status")
+    verdict = (result.get("report") or {}).get("verdict")
+    if status == "test":
+        return "info", "Đã nhận ra tệp thử", "EICAR là mẫu lành dùng để thử bộ quét.", ""
+    if signature and not signature["simulated"]:
+        if signature["type"] == ZIP_BOMB_TYPE:
+            return "error", "Tệp nén nguy hiểm", "Tệp trùng mẫu nén có thể làm máy quá tải.", "Đừng giải nén tệp."
+        return "error", "Phát hiện tệp nguy hiểm", f"Tệp trùng mẫu {signature['family']} đã biết.", "Đừng mở tệp."
+    if status == "detected":
+        return "error", "Bộ quét đã báo mã độc", "", "Đừng mở tệp."
+    if signature and signature["simulated"]:
+        if signature["type"] == "Trojan":
+            return "info", "Mô phỏng Trojan", "Đây là tệp lành dùng để minh họa cảnh báo.", ""
+        return "info", "Đã nhận ra tệp thử", "Đây là mẫu lành dùng để minh họa.", ""
+    if (result.get("zip_profile") or {}).get("status") == "suspicious":
+        return "warning", "Tệp nén cần kiểm tra", "Nội dung có thể làm máy quá tải khi giải nén.", "Khoan giải nén tệp."
+    if indicators := result.get("indicators"):
+        short_reason = {
+            SECTION_INDICATOR: "Một phần của tệp có thể bị sửa rồi chạy.",
+            PROCESS_INDICATOR: "Tệp có chức năng can thiệp vào chương trình khác.",
+        }.get(indicators[0], "Web thấy điểm bất thường khi đọc tệp.")
+        return "warning", "Cần kiểm tra thêm", short_reason, "Khoan mở. Hãy kiểm tra nguồn gửi."
+    if status != "clear" or verdict == "inconclusive":
+        reason = "Bộ quét đã hết thời gian." if antivirus.get("reason") == "timeout" else "Dữ liệu quét hiện chưa đủ."
+        return "warning", "Chưa đủ dữ liệu", reason, "Thử quét lại trước khi mở."
+    if verdict in {"suspicious", "malware_likely"}:
+        return "warning", "Cần kiểm tra thêm", "AI thấy có dấu hiệu cần xác minh.", "Khoan mở. Hãy kiểm tra nguồn gửi."
+    if verdict == "test_sample":
+        return "info", "Đã kiểm tra tệp thử", "Đây là mẫu lành dùng để minh họa.", ""
+    return "success", "Chưa thấy dấu hiệu mã độc", "", "Chỉ mở tệp từ nguồn bạn tin cậy."
 
 
 def antivirus_detail(antivirus):
