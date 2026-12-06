@@ -14,6 +14,7 @@ from antivirus import fetch_eicar
 from behaviors import PLAIN_INDICATORS, warning_reasons
 from llm_review import MALWARE_TYPE_LABELS, VERDICT_LABELS, is_trojan_demo
 from release_provenance import WINGET_PACKAGES
+from sandbox_demo import DEMO_FILE
 from sandbox_report import ACTIONS, lookup_sandbox_report
 from scan_limits import MAX_DIRECT_UPLOAD_MB, MAX_PE_ANALYSIS_MB, MAX_UPLOAD_BYTES, MAX_UPLOAD_MB, UPLOAD_PART_BYTES
 from scan_outcomes import CHECK_LABELS, LIMITED_CHECKS, coverage_notes, scan_rows
@@ -28,6 +29,7 @@ APP_TITLE = "Kiểm tra tệp virus"
 QUICK_SAMPLES = {
     "Chưa thấy dấu hiệu": ("hello.exe", "Tệp chỉ in một dòng chữ."),
     "Cần kiểm tra thêm": ("demo_can_kiem_tra.exe", "Tệp lành có một dấu hiệu để thử phần cảnh báo và giải thích của AI."),
+    "Chạy mẫu lành trong sandbox": (DEMO_FILE, "Xem tệp Windows lành ghi thông điệp vào bộ nhớ ảo và kết thúc."),
 }
 MORE_SAMPLES = {
     "Chỉ đọc kích thước màn hình": ("entry_import_demo.exe", "Thử xem web đọc được chức năng này từ tệp."),
@@ -391,9 +393,16 @@ def render_vendor_comparison(filename, result, visitor):
 def render_sandbox(result):
     sandbox = result.get("sandbox")
     if not sandbox:
+        if (result.get("vendor_lookup") or {}).get("status") == "no_report":
+            st.caption("VirusTotal chưa có báo cáo cho SHA-256 này. Lượt kiểm tra chưa có dữ liệu hành vi.")
+        elif result.get("bits"):
+            st.caption("Chưa có dữ liệu hành vi. Có thể tra báo cáo sandbox bằng SHA-256 ở mục VirusTotal.")
         return
     with st.expander("Hành vi quan sát trong sandbox", expanded=True):
         st.write(sandbox["detail"])
+        if sandbox.get("kind") == "demo":
+            st.caption("Nguồn · Bộ giả lập x64 của web. Chỉ chạy mẫu lành đã đối chiếu SHA-256.")
+            return
         for run in sandbox.get("runs", []):
             st.text(run["name"])
             if run["counts"]:

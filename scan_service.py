@@ -23,6 +23,7 @@ from behaviors import observations, warning_reasons
 from cloud_model import REVIEW_TOKENS, run_model
 from llm_review import evidence_context, make_review_request, validate_review
 from release_provenance import lookup_winget_release, verified_release, verify_authenticode
+from sandbox_demo import DEMO_SHA256, run_sandbox_demo
 from sandbox_report import lookup_sandbox_report
 from scan_limits import (
     CLAMAV_EXTENDED_MIN_BYTES, CLAMAV_EXTENDED_SCAN_SECONDS, MAX_PE_ANALYSIS_BYTES, MAX_PE_ANALYSIS_MB,
@@ -308,6 +309,10 @@ def scan_staged_file(sample, size, digest, looks_like_pe, api_key="", ollama_url
             progress("Đang kiểm tra chữ ký số và đối chiếu SHA-256 với manifest WinGet…")
         result["authenticode"] = verify_authenticode(sample)
         result["winget"] = release or lookup_winget_release(digest)
+    if digest == DEMO_SHA256 and av_status != "detected":
+        if progress:
+            progress("Đang chạy mẫu lành trong bộ giả lập x64…")
+        result["sandbox"] = run_sandbox_demo(sample)
     ghidra = ghidra_notice = None
     ghidra_state = None
     if looks_like_pe and size > MAX_PE_ANALYSIS_BYTES and not av_flagged:
