@@ -105,6 +105,15 @@
   .st-key-result_card {
     scroll-margin-top: 3.5rem;
   }
+  .st-key-result_summary {
+    background: #f5faf7;
+    border: 1px solid var(--scan-border);
+    border-radius: .85rem;
+    padding: clamp(.75rem, 2.5vw, 1.15rem);
+  }
+  .st-key-result_summary [data-testid="stAlert"] p {
+    font-weight: 650;
+  }
   .scan-overview { display: flex; gap: .75rem; flex-wrap: wrap; margin-bottom: .65rem; }
   .scan-overview strong { color: #23483e; background: #edf7f2; border-radius: .5rem; padding: .35rem .6rem; font-size: .875rem; }
   .scan-overview span { margin-left: .3rem; font-variant-numeric: tabular-nums; }
@@ -122,7 +131,7 @@
     overflow-wrap: anywhere;
     white-space: pre-wrap;
   }
-  .st-key-explanation_card [data-testid="stText"] :is(pre, div, p) {
+  :is(.st-key-result_summary, .st-key-explanation_card) [data-testid="stText"] :is(pre, div, p) {
     font-family: inherit;
     line-height: 1.6;
   }

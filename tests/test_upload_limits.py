@@ -69,32 +69,26 @@ class UploadLimitTests(TestCase):
             self.assertEqual(result["status"], "clear")
             self.assertEqual(result["data_scanned"], "500.00 MB")
 
-    def test_extended_scan_budget_requires_verified_origin_and_still_uses_virustotal_after_success(self):
+    def test_verified_origin_gets_the_extended_scan(self):
         data = (HERE / "samples" / "hello.exe").read_bytes()
         release = {"status": "matched", "publisher": "Publisher", "package": "Demo.Release", "version": "1"}
         certificate = {"status": "valid", "publisher": "Different publisher"}
         engine = {"status": "clear", "signature": None}
-        report = {"source": "VirusTotal API", "engines": [], "counts": {}}
 
         with TemporaryDirectory() as directory, patch("scan_service.CLAMAV_EXTENDED_MIN_BYTES", 1), \
             patch("scan_service.lookup_winget_release", return_value=release), \
             patch("scan_service.verify_authenticode", return_value=certificate), \
             patch("scan_service.scan_antivirus", return_value=engine) as scan, \
             patch("scan_service.read_ghidra", return_value=(None, None)), \
-            patch("scan_service.lookup_vendor_report", return_value=report) as lookup, \
-            patch("scan_service.lookup_sandbox_report", return_value={"status": "no_report"}) as sandbox, \
             patch("scan_service.generate_report", return_value=(None, None)):
-            options = {"db_path": Path(directory) / "scans.sqlite3", "vt_api_key": "test-key"}
+            options = {"db_path": Path(directory) / "scans.sqlite3"}
             check_upload(data, **options)
             self.assertFalse(scan.call_args.kwargs["extended"])
-            lookup.assert_not_called()
 
             certificate["publisher"] = release["publisher"]
             result = check_upload(data, **options)
             self.assertTrue(scan.call_args.kwargs["extended"])
-        lookup.assert_called_once_with(sha256(data).hexdigest(), "test-key")
-        sandbox.assert_called_once_with(sha256(data).hexdigest(), "test-key", report)
-        self.assertEqual(result["vendor_report"], report)
+        self.assertNotIn("vendor_report", result)
 
     def test_extended_scan_passes_bounded_limits_and_preserves_limit_alerts(self):
         with patch("antivirus.shutil.which", return_value="clamscan"), \

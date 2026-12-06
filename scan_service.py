@@ -24,7 +24,6 @@ from cloud_model import REVIEW_TOKENS, run_model
 from llm_review import evidence_context, make_review_request, validate_review
 from release_provenance import lookup_winget_release, verified_release, verify_authenticode
 from sandbox_demo import DEMO_SHA256, run_sandbox_demo
-from sandbox_report import lookup_sandbox_report
 from scan_limits import (
     CLAMAV_EXTENDED_MIN_BYTES, CLAMAV_EXTENDED_SCAN_SECONDS, MAX_PE_ANALYSIS_BYTES, MAX_PE_ANALYSIS_MB,
     MAX_UPLOAD_BYTES, MAX_UPLOAD_MB, MIB,
@@ -32,8 +31,6 @@ from scan_limits import (
 from scan_outcomes import antivirus_detail, provenance_rows
 from signatures import ZIP_BOMB_TYPE
 from storage import DB_PATH, lookup_signature, prepare_store, published_zip_bomb
-from vendor_report import lookup_vendor_report, vendor_findings
-from virustotal_client import VendorReportNotFound
 from windows_vm_report import WINDOWS_DEMO_SHA256, load_windows_demo_report
 from zip_profile import inspect_zip_profile
 
@@ -100,10 +97,6 @@ def recommended_action(result, review=None):
         return "Giữ nguyên tệp và không giải nén. Nhờ người phụ trách an toàn thông tin kiểm tra nếu cần xử lý."
     if signature:
         return "Để riêng tệp và đọc cảnh báo gốc trước khi xử lý."
-    if review and review.get("verdict") == "possible_false_positive":
-        return "Đối chiếu SHA-256 hoặc chữ ký số với nguồn tải chính thức trước khi quyết định xử lý cảnh báo."
-    if result.get("vendor_report") and vendor_findings(result["vendor_report"])[0]:
-        return "Kiểm tra nguồn tải, chữ ký số của tệp và tên cảnh báo của từng bộ quét trước khi mở."
     if review and review.get("verdict") == "no_signs" and verified_release(result):
         return "Khi cần tải lại bộ cài, hãy dùng trang chính thức của nhà phát hành."
     if verified_release(result) and antivirus in {"partial", "unavailable"}:
@@ -177,7 +170,7 @@ def stage_upload(source, sample):
     return size, digest.hexdigest()
 
 
-def check_upload(data, api_key="", ollama_url="", db_path=DB_PATH, progress=None, *, vt_api_key=""):
+def check_upload(data, api_key="", ollama_url="", db_path=DB_PATH, progress=None):
     source = BytesIO(data) if isinstance(data, bytes) else data
     with tempfile.TemporaryDirectory(prefix="scan-upload-") as directory:
         try:
@@ -191,7 +184,7 @@ def check_upload(data, api_key="", ollama_url="", db_path=DB_PATH, progress=None
         except OSError:
             logger.exception("Staging the upload failed")
             return {"status": "unavailable", "error": "Chưa chuẩn bị được tệp để quét. Hãy thử lại sau."}
-        return scan_staged_file(sample, size, digest, looks_like_pe, api_key, ollama_url, db_path, progress, vt_api_key=vt_api_key)
+        return scan_staged_file(sample, size, digest, looks_like_pe, api_key, ollama_url, db_path, progress)
 
 
 def scan_result(size, digest):
@@ -218,7 +211,7 @@ def known_zip_bomb_result(signature, size=None):
     return result
 
 
-def scan_staged_file(sample, size, digest, looks_like_pe, api_key="", ollama_url="", db_path=DB_PATH, progress=None, *, vt_api_key=""):
+def scan_staged_file(sample, size, digest, looks_like_pe, api_key="", ollama_url="", db_path=DB_PATH, progress=None):
     if progress:
         progress("Đang đối chiếu dấu vân tay SHA-256…")
     signature = published_zip_bomb(digest)
@@ -264,22 +257,6 @@ def scan_staged_file(sample, size, digest, looks_like_pe, api_key="", ollama_url
     engine_detail = antivirus_detail(antivirus)
     if progress:
         progress(engine_detail)
-    if extended_scan or antivirus.get("reason") == "timeout":
-        if vt_api_key:
-            if progress:
-                progress("Đang tra báo cáo VirusTotal bằng SHA-256 của tệp…")
-            try:
-                result["vendor_report"] = lookup_vendor_report(digest, vt_api_key)
-            except VendorReportNotFound as error:
-                result["vendor_lookup"] = {"status": "no_report", "detail": str(error)}
-            except ValueError as error:
-                result["vendor_lookup"] = {"status": "failure", "detail": str(error)}
-            else:
-                if progress:
-                    progress("Đang tra báo cáo hành vi sandbox của đúng SHA-256…")
-                result["sandbox"] = lookup_sandbox_report(digest, vt_api_key, result["vendor_report"])
-        else:
-            result["vendor_lookup"] = {"status": "unknown", "detail": "Máy chủ chưa có khóa API để tự tra cứu VirusTotal."}
     av_flagged = av_status in {"test", "detected"}
     pe_state = "unsupported"
     if looks_like_pe and av_flagged:

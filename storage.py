@@ -75,7 +75,8 @@ def prepare_store(path=DB_PATH):
             CREATE INDEX IF NOT EXISTS scan_record_visitor ON scan_record(visitor, id DESC);
         """)
         db.executemany(
-            "INSERT OR IGNORE INTO signature VALUES (:sha256, :label, :family, :type, :description, :source, :simulated)",
+            "INSERT INTO signature VALUES (:sha256, :label, :family, :type, :description, :source, :simulated) "
+            "ON CONFLICT(sha256) DO UPDATE SET source = excluded.source WHERE signature.source IS NOT excluded.source",
             published_entries,
         )
         db.executemany("INSERT OR IGNORE INTO signature VALUES (?, ?, ?, ?, ?, ?, ?)", demo_entries)
@@ -99,15 +100,6 @@ def save_scan(visitor, filename, result, path=DB_PATH):
         return record.lastrowid
 
 
-def update_scan_report(visitor, scan_id, result, path=DB_PATH):
-    with database(path) as db:
-        record = db.execute(
-            "UPDATE scan_record SET payload = ? WHERE visitor = ? AND id = ?",
-            (json.dumps(result, ensure_ascii=False), visitor, scan_id),
-        )
-        return record.rowcount == 1
-
-
 def list_scans(visitor, path=DB_PATH):
     with database(path) as db:
         return [dict(row) for row in db.execute(
@@ -118,5 +110,25 @@ def list_scans(visitor, path=DB_PATH):
 def load_scan(visitor, scan_id, path=DB_PATH):
     with database(path) as db:
         row = db.execute("SELECT filename, payload FROM scan_record WHERE visitor = ? AND id = ?", (visitor, scan_id)).fetchone()
-        if row:
-            return row["filename"], json.loads(row["payload"])
+    if row:
+        return row["filename"], local_scan_record(json.loads(row["payload"]))
+
+
+def local_scan_record(result):
+    result = {**result}
+    for field in ("vendor_report", "vendor_lookup", "vendor_sandbox"):
+        result.pop(field, None)
+    if signature := published_zip_bomb(result.get("sha256")):
+        result["signature"] = signature
+    sandbox = result.get("sandbox") or {}
+    external_sandbox = bool(sandbox) and sandbox.get("kind") not in {"demo", "windows_vm_demo"}
+    if external_sandbox:
+        result.pop("sandbox")
+    external_ids = {"VT", "SANDBOX"} if external_sandbox else {"VT"}
+    if "evidence" in result:
+        result["evidence"] = [item for item in result["evidence"] if item["id"] not in external_ids]
+    report = result.get("report") or {}
+    if external_ids.intersection(report.get("evidence_ids") or []) or report.get("verdict") == "possible_false_positive":
+        result["report"] = None
+        result["report_notice"] = "Quét lại tệp để AI nhận định theo quy trình hiện tại."
+    return result

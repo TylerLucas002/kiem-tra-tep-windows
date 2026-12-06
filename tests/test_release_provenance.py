@@ -47,7 +47,7 @@ Installers:
             self.assertEqual(lookup_winget_release(DIGEST)["status"], "matched")
             self.assertEqual(lookup_winget_release("c" * 64)["status"], "unavailable")
 
-    def test_verified_release_supports_a_possible_false_alarm_after_timeout(self):
+    def test_verified_source_and_timeout_both_appear_in_the_assessment(self):
         result = {
             "signature": None,
             "antivirus": {"status": "partial", "reason": "timeout", "signature": "Heuristics.Limits.Exceeded.MaxScanTime"},
@@ -59,50 +59,29 @@ Installers:
         result["evidence"].extend(
             {"id": row["id"], "label": row["source"], "detail": row["detail"]} for row in provenance_rows(result)
         )
-        self.assertEqual(evidence_context(result).verdicts, ["inconclusive"])
-        result["vendor_report"] = {
-            "source": "VirusTotal API",
-            "engines": [{"engine": "Demo engine", "category": "suspicious", "label": "Example.Generic"}],
-            "counts": {"suspicious": 1},
-        }
         context = evidence_context(result)
+        self.assertEqual(context.verdicts, ["inconclusive"])
         report = validate_review({
-            "verdict": "possible_false_positive", "malware_type": "unknown",
-            "supporting_evidence": "VT", "secondary_evidence": "none",
+            "verdict": "inconclusive", "malware_type": "unknown",
+            "supporting_evidence": "AV", "secondary_evidence": "none",
         }, context)
 
-        self.assertEqual(report["evidence_ids"], ["AV", "VT", "CERT", "WINGET"])
-        self.assertIn("nhãn chung", report["assessment"])
+        self.assertEqual(report["evidence_ids"], ["AV", "CERT", "WINGET"])
         self.assertIn(VERSION, report["assessment"])
         self.assertIn("OCBASE", report["assessment"])
         self.assertIn("chưa được quét đầy đủ", report["missing_information"])
-        result["vendor_report"]["engines"].append({"engine": "Second engine", "category": "malicious", "label": "Trojan.PSW.Example"})
-        result["vendor_report"]["counts"]["malicious"] = 1
-        mixed = evidence_context(result)
-        self.assertEqual(mixed.verdicts, ["suspicious", "inconclusive"])
-        reviewed = validate_review({
-            "verdict": "suspicious", "malware_type": "unknown",
-            "supporting_evidence": "VT", "secondary_evidence": "none",
-        }, mixed)
-        points = dict(reviewed["assessment_points"])
-        self.assertIn("nhãn suy đoán Example.Generic", points["Vì sao vẫn cần kiểm tra"])
-        self.assertIn("nhãn cụ thể Trojan.PSW.Example", points["Vì sao vẫn cần kiểm tra"])
-        self.assertIn("OCBASE", points["Vì sao có thể là báo nhầm"])
-        self.assertIn("WinGet", points["Vì sao có thể là báo nhầm"])
-        self.assertIn("Chưa đủ căn cứ phân biệt báo nhầm với mã độc thật", reviewed["missing_information"])
-        self.assertNotIn("Trojan.PSW.Example", make_review_request(mixed)[0][1]["content"])
         result["authenticode"]["publisher"] = "Other publisher"
-        self.assertNotIn("possible_false_positive", evidence_context(result).verdicts)
+        self.assertFalse(evidence_context(result).verified_origin)
         result["authenticode"]["publisher"] = "OCBASE"
         result["antivirus"].update(status="detected", reason=None, signature="Win.Trojan.Example")
         context = evidence_context(result)
-        self.assertNotIn("possible_false_positive", context.verdicts)
+        self.assertNotIn("no_signs", context.verdicts)
         report = validate_review({
             "verdict": "malware_likely", "malware_type": "trojan",
             "supporting_evidence": "AV", "secondary_evidence": "none",
         }, context)
         self.assertIn("Win.Trojan.Example", report["assessment"])
-        self.assertEqual(report["evidence_ids"], ["AV", "CERT", "WINGET", "VT"])
+        self.assertEqual(report["evidence_ids"], ["AV", "CERT", "WINGET"])
 
     def test_clean_verified_installer_explains_signer_fingerprint_and_scan_limit(self):
         package = next(package for package in WINGET_PACKAGES if package.display_name == "Notepad++")

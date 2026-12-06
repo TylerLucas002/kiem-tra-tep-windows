@@ -14,16 +14,13 @@ import streamlit as st
 from antivirus import fetch_eicar
 from behaviors import PLAIN_INDICATORS, warning_reasons
 from llm_review import MALWARE_TYPE_LABELS, VERDICT_LABELS, is_trojan_demo
-from release_provenance import WINGET_PACKAGES
 from sandbox_demo import DEMO_FILE
-from sandbox_report import ACTIONS, lookup_sandbox_report
-from scan_limits import MAX_DIRECT_UPLOAD_MB, MAX_PE_ANALYSIS_MB, MAX_UPLOAD_BYTES, MAX_UPLOAD_MB, UPLOAD_PART_BYTES
+from scan_limits import MAX_DIRECT_UPLOAD_MB, MAX_UPLOAD_BYTES, MAX_UPLOAD_MB, UPLOAD_PART_BYTES
 from scan_outcomes import CHECK_LABELS, LIMITED_CHECKS, coverage_notes, scan_rows
 from scan_service import check_upload, generate_report, known_zip_bomb_result, recommended_action, scan_staged_file
 from signatures import FAMILY_DEMOS, MALWARE_FAMILIES, TROJAN_DEMO_FILE, TROJAN_DEMO_LABEL, ZIP_BOMB_TYPE
-from storage import list_scans, load_scan, lookup_signature, prepare_store, published_zip_bomb, save_scan, update_scan_report
+from storage import list_scans, load_scan, local_scan_record, lookup_signature, prepare_store, published_zip_bomb, save_scan
 from upload_parts import UploadParts, read_part
-from vendor_report import MAX_REPORT_BYTES, VENDOR_CATEGORIES, lookup_vendor_report, parse_vendor_report, vendor_findings
 from windows_demo_actions import WindowsDemoActions, WindowsDemoError
 from windows_vm_report import WINDOWS_DEMO_FILE
 
@@ -143,7 +140,7 @@ def run_scan(data, filename, visitor):
     with st.status("Đang kiểm tra tệp…", expanded=True) as status:
         options = {
             "api_key": configured_key("GROQ_API_KEY"), "ollama_url": os.environ.get("PE_OLLAMA_URL", ""),
-            "vt_api_key": configured_key("VIRUSTOTAL_API_KEY"), "progress": st.write,
+            "progress": st.write,
         }
         if isinstance(data, UploadParts):
             result = scan_staged_file(data.path, data.size, data.digest.hexdigest(), data.looks_like_pe, **options)
@@ -158,9 +155,8 @@ def run_scan(data, filename, visitor):
         else:
             status.update(label="Đã kiểm tra tệp", state="complete", expanded=False)
     st.session_state["scan_result"] = (filename, result)
-    st.session_state["active_scan_id"] = None
     try:
-        st.session_state["active_scan_id"] = save_scan(visitor, filename, result)
+        save_scan(visitor, filename, result)
     except (sqlite3.Error, OSError):
         st.warning("Chưa lưu được lần kiểm tra này. Có thể tải bản sao trong mục Chi tiết kỹ thuật.")
 
@@ -184,55 +180,35 @@ def plain_text(text):
     return text
 
 
-def render_explanation(result, reasons, family):
-    signature = result["signature"]
+def render_explanation(result):
     report = result["report"]
     ai_review = report and "missing_information" in report
     verdict = report.get("verdict") if report else None
-    if reasons and not verdict:
-        st.markdown("**Vì sao cần xem thêm?**")
-        st.markdown("\n".join(f"- {reason}" for reason in reasons))
-    elif not signature and not result.get("antivirus"):
-        st.write("Web đã so dấu vân tay của tệp với danh sách đã biết và chưa tìm được tệp trùng.")
-    elif family and not signature["simulated"]:
-        st.write(f"Theo {family.publisher}, {family.description}")
-
     if verdict:
         trojan_demo = is_trojan_demo(result)
-        points = report.get("assessment_points")
-        verdict_label = "Có cảnh báo, cần kiểm tra thêm" if points else VERDICT_LABELS[verdict]
-        st.markdown("**Nhận định của AI**")
-        if verdict in {"suspicious", "malware_likely", "inconclusive", "known_zip_bomb"}:
-            st.warning(verdict_label)
-        else:
-            st.info(verdict_label)
+        st.caption(f"Nhận định của AI · {VERDICT_LABELS[verdict]}")
         if trojan_demo:
             st.markdown("**Loại AI chọn trong ca mô phỏng**")
             st.text(MALWARE_TYPE_LABELS[report.get("simulated_type", "unknown")])
         elif verdict == "known_zip_bomb":
             st.markdown("**Loại tệp nguy hiểm**")
             st.text(MALWARE_TYPE_LABELS[report["malware_type"]])
-        elif verdict in {"suspicious", "malware_likely", "inconclusive"}:
-            st.markdown("**Loại mã độc nghi ngờ**")
+        elif verdict in {"suspicious", "malware_likely"} and report["malware_type"] != "unknown":
+            st.markdown("**Loại nghi ngờ**")
             st.text(MALWARE_TYPE_LABELS[report["malware_type"]])
-        st.markdown("**Vì sao AI nhận định như vậy?**")
-        if points:
-            for label, detail in points:
-                st.markdown(f"**{label}**")
-                st.text(plain_text(detail))
-        else:
-            st.text(plain_text(report["assessment"]))
-        vendor_source = (result.get("vendor_report") or {}).get("source")
+        if explanation := report.get("explanation"):
+            st.text(plain_text(explanation))
+            st.markdown("**Bằng chứng đã ghi nhận**")
+        st.text(plain_text(report["assessment"]))
         sources = {
             "AV": "ClamAV", "SHA": "Chữ ký tệp đã biết", "GHIDRA": "Ghidra qua MCP", "PE": "Cấu trúc tệp Windows",
             "CERT": "Chữ ký số của nhà phát hành", "WINGET": "SHA-256 đối chiếu với WinGet",
             "SANDBOX": "Báo cáo hành vi sandbox",
-            "VT": "Báo cáo VirusTotal" if vendor_source == "VirusTotal API" else "Báo cáo JSON đã nhập",
         }
         if trojan_demo:
             sources["SHA"] = f"Chữ ký mô phỏng {TROJAN_DEMO_LABEL} (SHA-256)"
         cited = [sources.get(code, "Dấu hiệu cấu trúc tệp" if code.startswith("FLAG") else code) for code in report["evidence_ids"]]
-        st.caption("Bằng chứng AI đối chiếu — " + " · ".join(dict.fromkeys(cited)))
+        st.caption("AI dựa vào " + " · ".join(dict.fromkeys(cited)))
         st.markdown("**Giới hạn của lần kiểm tra**")
         st.text(plain_text(report["missing_information"]))
     elif ai_review:
@@ -252,7 +228,7 @@ def render_explanation(result, reasons, family):
             st.markdown("\n".join(f"- {ability}" for ability in abilities))
             st.caption("AI chọn các chi tiết này từ phần tệp đã đọc.")
     else:
-        st.caption("Chưa có nhận định từ AI cho lần kiểm tra này.")
+        st.caption(result.get("report_notice") or "Chưa có nhận định từ AI cho lần kiểm tra này.")
 
     notes = report.get("coverage", []) if report else []
     if not notes and "pe_state" in result:
@@ -262,13 +238,14 @@ def render_explanation(result, reasons, family):
         for note in notes:
             st.text(note)
         st.caption("Các mục chưa hoàn tất vẫn để ngỏ kết quả kiểm tra.")
-    if result.get("antivirus") or not signature or not signature["simulated"]:
-        st.markdown("**Nên làm gì tiếp?**")
-        st.write(report.get("next_step", recommended_action(result, report)) if report else recommended_action(result))
 
 
 def render_details(filename, result):
     with st.expander("Chi tiết kỹ thuật"):
+        render_check_table(result)
+        release = result.get("winget") or {}
+        if release.get("status") == "matched":
+            st.link_button("Xem nguồn đối chiếu WinGet", release["source"])
         if result["bits"]:
             st.caption(f"Tệp Windows · {result['bits']}-bit · {result['size']:,} byte")
         else:
@@ -338,71 +315,11 @@ def render_check_table(result):
             f'</tr></thead><tbody>{body}</tbody></table></div>')
 
 
-def render_vendor_comparison(filename, result, visitor):
-    report = result.get("vendor_report")
-    digest = result["sha256"]
-    partial = (result.get("antivirus") or {}).get("status") in {"partial", "unavailable"}
-    with st.expander("Đối chiếu nhiều bộ quét với VirusTotal", expanded=bool(report) or partial):
-        if report:
-            flagged, missing = vendor_findings(report)
-            completed = len(report["engines"]) - missing
-            st.markdown(f"**{len(flagged)}/{completed} bộ quét có kết quả đã gắn cờ** · {missing} mục thiếu kết quả")
-            st.caption(f"Nguồn · {report['source']}")
-            if report.get("date"):
-                date = datetime.fromtimestamp(report["date"], LOCAL_TIME)
-                st.caption(f"Lần phân tích ghi trong báo cáo · {date:%d/%m/%Y %H:%M} (giờ Việt Nam)")
-            st.dataframe([
-                {"Bộ quét": row["engine"], "Trạng thái": VENDOR_CATEGORIES[row["category"]], "Tên cảnh báo": row["label"] or "—"}
-                for row in report["engines"]
-            ], hide_index=True, width="stretch", height=260)
-        st.link_button("Xem dấu vân tay này trên VirusTotal", f"https://www.virustotal.com/gui/file/{digest}/detection")
-        if visitor is None:
-            return
-        st.caption("Web tự tra báo cáo khi ClamAV hết thời gian hoặc khi quét kỹ bộ cài đã xác minh. Lượt tra cứu chỉ gửi mã SHA-256 của tệp.")
-        vt_key = configured_key("VIRUSTOTAL_API_KEY")
-        fetch = bool(vt_key) and st.button("Tra VirusTotal và sandbox bằng SHA-256")
-        with st.form(f"vendor_report_{digest}"):
-            json_file = st.file_uploader("Hoặc nhập báo cáo JSON của VirusTotal API v3", type=["json"], max_upload_size=1)
-            imported = st.form_submit_button("Đối chiếu JSON và cập nhật nhận định AI")
-        if not fetch and not imported:
-            return
-        try:
-            if fetch:
-                imported_report = lookup_vendor_report(digest, vt_key)
-            elif json_file is not None:
-                imported_report = parse_vendor_report(json_file.read(MAX_REPORT_BYTES + 1), digest, source="JSON do người dùng nhập")
-            else:
-                st.warning("Hãy chọn báo cáo JSON để đối chiếu.")
-                return
-        except ValueError as error:
-            st.warning(str(error))
-            return
-        updated = {**result, "vendor_report": imported_report}
-        with st.spinner("AI đang đối chiếu cảnh báo và phạm vi kiểm tra…"):
-            if fetch:
-                updated["sandbox"] = lookup_sandbox_report(digest, vt_key, imported_report)
-            updated["report"], updated["report_notice"] = generate_report(
-                updated, configured_key("GROQ_API_KEY"), os.environ.get("PE_OLLAMA_URL", ""),
-            )
-        st.session_state["scan_result"] = (filename, updated)
-        try:
-            scan_id = st.session_state.get("active_scan_id")
-            if not scan_id or not update_scan_report(visitor, scan_id, updated):
-                st.session_state["active_scan_id"] = save_scan(visitor, filename, updated)
-        except (sqlite3.Error, OSError):
-            st.session_state["recent_scan_notice"] = "Chưa lưu được báo cáo đối chiếu vào lịch sử."
-        st.rerun()
-
-
 def render_sandbox(result):
     sandbox = result.get("sandbox")
     if not sandbox:
-        if (result.get("vendor_lookup") or {}).get("status") == "no_report":
-            st.caption("VirusTotal chưa có báo cáo cho SHA-256 này. Lượt kiểm tra chưa có dữ liệu hành vi.")
-        elif result.get("bits"):
-            st.caption("Chưa có dữ liệu hành vi. Có thể tra báo cáo sandbox bằng SHA-256 ở mục VirusTotal.")
         return
-    with st.expander("Hành vi quan sát trong sandbox", expanded=True):
+    with st.expander("Xem tệp đã làm gì khi chạy"):
         st.write(sandbox["detail"])
         if sandbox.get("kind") == "demo":
             st.caption("Nguồn · Bộ giả lập x64 của web. Chỉ chạy mẫu lành đã đối chiếu SHA-256.")
@@ -412,19 +329,10 @@ def render_sandbox(result):
                 st.caption("Nguồn · Máy ảo Windows tạm thời của GitHub Actions. Web đối chiếu báo cáo đã lưu bằng SHA-256.")
                 st.link_button("Xem lần chạy trên máy ảo Windows", run_url)
             return
-        for run in sandbox.get("runs", []):
-            st.text(run["name"])
-            if run["counts"]:
-                st.text(" · ".join(f"{count} {ACTIONS[key]}" for key, count in run["counts"].items()))
-            if run["verdict"]:
-                st.caption(VENDOR_CATEGORIES[run["verdict"]])
-        if sandbox.get("runs"):
-            st.caption("Báo cáo ghi lại hành vi trong từng lần chạy, có thể bao gồm hoạt động của tiến trình con.")
-        digest = result["sha256"]
-        st.link_button("Xem trang hành vi trên VirusTotal", f"https://www.virustotal.com/gui/file/{digest}/behavior")
 
 
-def render_result(filename, result, visitor=None):
+def render_result(filename, result):
+    result = local_scan_record(result)
     with st.container(border=True, key="result_card"):
         st.subheader("Kết quả kiểm tra", icon=":material/fact_check:", anchor=False)
         st.text(filename)
@@ -432,54 +340,53 @@ def render_result(filename, result, visitor=None):
             st.error(STATUS_LABELS["unavailable"])
             st.write(plain_text(result["error"]))
             return
-        st.caption(f"{result['type']} · {result['size']:,} byte")
-        render_check_table(result)
-        release = result.get("winget") or {}
-        if release.get("status") == "matched":
-            st.link_button("Xem manifest WinGet", release["source"])
-
         signature = result["signature"]
         family = MALWARE_FAMILIES.get(signature["family"]) if signature else None
         reasons = warning_reasons(result)
         antivirus = result.get("antivirus", {})
         av_status = antivirus.get("status")
-        if av_status == "test":
-            st.success("ClamAV đã nhận ra mẫu kiểm thử EICAR")
-            st.write("Đây là tệp lành chuẩn để kiểm tra bộ quét virus có hoạt động.")
+        report = result["report"] or {}
+        with st.container(key="result_summary", gap="small"):
+            if av_status == "test":
+                st.success("Bộ quét đã nhận ra tệp thử EICAR")
+                st.write("Đây là tệp lành dùng để thử bộ quét virus.")
+            elif signature and not signature["simulated"]:
+                title = "Trùng tệp nén nguy hiểm đã biết" if signature["type"] == ZIP_BOMB_TYPE else "Trùng tệp mã độc đã biết"
+                st.error(f"{title} · {signature['family']}")
+                if family:
+                    st.write(family.description)
+                if source := signature["source"]:
+                    st.link_button("Đọc cảnh báo gốc", source)
+            elif av_status == "detected":
+                st.error("Bộ quét đã phát hiện mối đe dọa")
+                if antivirus.get("signature"):
+                    st.text(f"Tên bộ quét ghi nhận — {antivirus['signature']}")
+            elif is_trojan_demo(result):
+                st.info("Mô phỏng Trojan · tệp lành")
+                st.write("Tệp này chỉ in một dòng chữ. Web dùng nó để minh họa một cảnh báo Trojan.")
+            elif signature and signature["simulated"]:
+                st.info("Đã nhận ra tệp thử nghiệm")
+                sample_type = family.plain_type if family else signature["type"]
+                if sample_type:
+                    st.write(f"Đây là tệp lành dùng để minh họa {sample_type}.")
+            elif reasons:
+                st.warning("Cần kiểm tra thêm")
+                st.text(plain_text(reasons[0]))
+            elif av_status in {"partial", "unavailable"}:
+                st.warning("Chưa quét đủ để kết luận")
+                reason = "Bộ quét đã hết thời gian." if antivirus.get("reason") == "timeout" else "Bộ quét chưa kiểm tra được toàn bộ nội dung."
+                st.write(reason)
+            elif report.get("verdict") in {"suspicious", "malware_likely", "inconclusive"}:
+                st.warning("Cần kiểm tra thêm")
+                st.write("Kết quả hiện có vẫn cần xác minh thêm.")
+            else:
+                st.success("Chưa phát hiện dấu hiệu đáng ngờ")
+                st.write("Kết quả áp dụng cho phần tệp đã được kiểm tra.")
+            st.markdown("**Nên làm gì tiếp?**")
+            st.text(plain_text(report.get("next_step") or recommended_action(result, report)))
 
-        if is_trojan_demo(result):
-            st.info("Mô phỏng Trojan · tệp lành")
-            st.write("Tệp mẫu chỉ in một dòng chữ. Nhãn Trojan được lấy từ kho mô phỏng của web.")
-        elif signature and signature["simulated"]:
-            st.info("Đã nhận ra tệp mẫu")
-            st.write("Đây là tệp lành dùng để thử kiểm tra.")
-            if family:
-                st.write(f"Loại minh họa **{family.plain_type} ({signature['family']})**")
-            elif signature["type"] == "Trojan":
-                st.write("Loại minh họa **Mã độc ngụy trang (Trojan)**")
-            elif signature["type"]:
-                st.write(f"Loại minh họa **{signature['type']}**")
-        elif signature:
-            title = "Trùng tệp nén nguy hiểm đã biết" if signature["type"] == ZIP_BOMB_TYPE else "Trùng tệp mã độc đã biết"
-            st.error(f"{title} · {signature['family']}")
-            if family:
-                st.write(f"Loại **{family.plain_type}**")
-            st.link_button("Đọc cảnh báo gốc", signature["source"])
-        elif reasons and av_status not in {"test", "detected"}:
-            st.warning("Cần kiểm tra thêm")
-            st.write(reasons[0])
-        elif av_status in {"partial", "unavailable"}:
-            st.warning("Chưa quét đủ để kết luận về tệp")
-            st.write("Bảng trên ghi lý do ClamAV dừng và kết quả đối chiếu VirusTotal nếu có.")
-        elif not av_status:
-            st.info("Chưa thấy dấu hiệu đáng ngờ")
-            st.write("Kết quả này áp dụng cho phần web đã đọc.")
-
-        show_explanation = av_status or not signature or not signature["simulated"] or result["report"]
-        if show_explanation:
-            with st.expander("Xem lý do và bước tiếp theo", expanded=bool(av_status) or not signature), st.container(key="explanation_card"):
-                render_explanation(result, reasons, family)
-        render_vendor_comparison(filename, result, visitor)
+        with st.expander("AI giải thích vì sao"), st.container(key="explanation_card"):
+            render_explanation(result)
         render_sandbox(result)
         render_details(filename, result)
 
@@ -589,11 +496,12 @@ def render_published_lookup():
                     result["report"], result["report_notice"] = generate_report(
                         result, configured_key("GROQ_API_KEY"), os.environ.get("PE_OLLAMA_URL", ""),
                     )
-                render_explanation(result, [], info)
+                render_explanation(result)
             else:
                 st.write(info.description)
                 st.caption("Đây là kết quả tìm một dấu vân tay đã biết trong danh sách.")
-            st.link_button("Đọc cảnh báo gốc", entry["source"])
+            if source := entry["source"]:
+                st.link_button("Đọc cảnh báo gốc", source)
         else:
             st.info(STATUS_LABELS["no_match"])
     except (OSError, sqlite3.Error):
@@ -603,8 +511,8 @@ def render_published_lookup():
 def render_scan(visitor):
     upload_limit = min(MAX_DIRECT_UPLOAD_MB, st.get_option("server.maxUploadSize"))
     with st.container(border=True, key="upload_card"):
-        st.subheader("Chọn tệp để quét", anchor=False)
-        st.caption("Web tự quét ngay khi tệp được tải lên.")
+        st.subheader("Chọn tệp từ máy", anchor=False)
+        st.caption(f"Chọn một tệp tối đa {upload_limit} MB. Web sẽ tự quét khi tải xong.")
         upload = st.file_uploader(
             "Chọn tệp để kiểm tra", max_upload_size=upload_limit,
             on_change=upload_changed, label_visibility="collapsed",
@@ -616,17 +524,16 @@ def render_scan(visitor):
                 data={"maxSize": MAX_UPLOAD_BYTES, "partSize": UPLOAD_PART_BYTES, "receipt": st.session_state.get("large_receipt")},
                 on_part_change=receive_large_part, on_cancel_change=cancel_large_upload,
             )
-        st.caption(f"Web đọc phần đầu tệp Windows lớn. Ghidra phân tích sâu tệp tối đa {MAX_PE_ANALYSIS_MB} MB.")
 
     results = st.container()
     with st.expander("Thử bằng tệp có sẵn", icon=":material/science:"):
         eicar, trojan = st.columns(2)
         with eicar:
             eicar_scan = st.button("Thử bộ quét bằng EICAR", key="eicar_scan", width="stretch")
-            st.caption("Thử xem ClamAV có nhận ra mẫu kiểm thử chuẩn.")
+            st.caption("Dùng tệp lành để thử xem bộ quét có báo cảnh báo.")
         with trojan:
             trojan_scan = st.button("Thử mô phỏng Trojan", key="trojan_scan", width="stretch")
-            st.caption("Xem AI phân loại theo nhãn mô phỏng của một tệp lành.")
+            st.caption("Xem một cảnh báo Trojan mô phỏng từ tệp lành.")
         st.divider()
         render_windows_demo()
         st.divider()
@@ -664,7 +571,7 @@ def render_scan(visitor):
         if notice := st.session_state.pop("recent_scan_notice", None):
             st.warning(notice)
         if saved := st.session_state.get("scan_result"):
-            render_result(*saved, visitor=visitor)
+            render_result(*saved)
 
 
 def scan_time_label(row):
@@ -676,7 +583,6 @@ def open_recent_scan(scan_id):
     try:
         if saved := load_scan(st.session_state["visitor"], scan_id):
             st.session_state["scan_result"] = saved
-            st.session_state["active_scan_id"] = scan_id
             return
     except (sqlite3.Error, OSError):
         pass
@@ -684,13 +590,10 @@ def open_recent_scan(scan_id):
 
 
 def render_scan_guide():
-    st.subheader("Web quét thế nào?", icon=":material/policy:", anchor=False)
-    st.markdown("**Quét virus**  \nClamAV tìm dấu hiệu mã độc trong tệp.")
-    st.markdown("**Đọc cấu trúc tệp Windows**  \nGhidra tìm thêm điểm cần chú ý trong chương trình.")
-    packages = ", ".join(package.display_name for package in WINGET_PACKAGES)
-    st.markdown(f"**Kiểm tra nguồn bộ cài**  \nWinGet giúp đối chiếu các phiên bản được hỗ trợ của {packages}.")
-    st.markdown("**Nhận định của AI**  \nAI dựa vào kết quả quét và dữ liệu đã đọc để nêu dấu hiệu và loại nghi ngờ nếu có căn cứ.")
-    st.caption("Web chỉ đọc tệp trên máy chủ.")
+    st.subheader("Web kiểm tra ra sao?", icon=":material/policy:", anchor=False)
+    st.markdown("**Tìm dấu hiệu virus.** Bộ quét ClamAV so tệp với những dấu hiệu đã biết.")
+    st.markdown("**Đọc tệp Windows.** Ghidra xem các chức năng đã khai báo trong chương trình.")
+    st.markdown("**Giải thích kết quả.** AI dùng những gì đã tìm thấy để giải thích lý do cần chú ý.")
 
 
 def render_recent_scans(visitor):
@@ -765,7 +668,7 @@ visitor = st.session_state["visitor"]
 with st.container(key="page_intro"):
     with st.container(key="app_brand", gap="small"):
         st.title(APP_TITLE, icon=":material/verified_user:", anchor=False)
-        st.caption("Quét virus bằng ClamAV và đọc kết quả bằng tiếng Việt.")
+        st.caption("Kiểm tra tệp đáng ngờ và xem nên làm gì tiếp.")
     view = st.segmented_control(
         "Chọn trang", ["Kiểm tra tệp", "Lịch sử"],
         default="Kiểm tra tệp", required=True, label_visibility="collapsed", width="stretch",

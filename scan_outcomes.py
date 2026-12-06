@@ -1,6 +1,5 @@
 from antivirus import CLAMAV_LIMIT_REASONS, ENGINE_MESSAGES
 from scan_limits import MAX_CLAMAV_FILES, MAX_CLAMAV_SCAN_MB, MAX_PE_ANALYSIS_MB, MAX_UPLOAD_MB
-from vendor_report import vendor_findings
 
 
 CHECK_LABELS = {
@@ -132,16 +131,8 @@ def scan_rows(result):
     if profile := result.get("zip_profile"):
         rows.insert(2, {"source": "Thông tin ZIP", **profile})
     rows[2:2] = provenance_rows(result)
-    if report := result.get("vendor_report"):
-        flagged, missing = vendor_findings(report)
-        completed = len(report["engines"]) - missing
-        rows.append({
-            "source": "VirusTotal", "status": "suspicious" if flagged else "completed",
-            "detail": f"Báo cáo cùng SHA-256 có {len(flagged)}/{completed} bộ quét có kết quả đã gắn cờ, {missing} mục thiếu kết quả.",
-        })
-    elif lookup := result.get("vendor_lookup"):
-        rows.append({"source": "VirusTotal", **lookup})
-    if sandbox := result.get("sandbox"):
+    sandbox = result.get("sandbox") or {}
+    if sandbox.get("kind") in {"demo", "windows_vm_demo"}:
         rows.append({"source": "Hành vi sandbox", "status": sandbox["status"], "detail": sandbox["detail"]})
     return rows
 
