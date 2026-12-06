@@ -1,0 +1,67 @@
+name: Windows VM benign demo
+
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+jobs:
+  observe:
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-2025
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Observe the fixed benign executable
+        shell: pwsh
+        run: |
+          $sample = Join-Path $env:GITHUB_WORKSPACE 'samples/windows_vm_demo.exe'
+          $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $sample).Hash.ToLowerInvariant()
+          if ($hash -cne '685f9a2d41893a30e1ae7f0e81e9ddf396f32fafad6c35491b9767db7c762157') {
+            throw 'The executable does not match the approved benign sample.'
+          }
+
+          $directory = Join-Path $env:RUNNER_TEMP 'windows-vm-benign-demo'
+          New-Item -ItemType Directory -Path $directory | Out-Null
+          $program = Join-Path $directory 'windows_vm_demo.exe'
+          Copy-Item -LiteralPath $sample -Destination $program
+
+          $start = [System.Diagnostics.ProcessStartInfo]::new($program)
+          $start.WorkingDirectory = $directory
+          $start.UseShellExecute = $false
+          $start.CreateNoWindow = $true
+          $start.RedirectStandardOutput = $true
+          $start.Environment.Clear()
+          $start.Environment['SystemRoot'] = $env:SystemRoot
+          $start.Environment['TEMP'] = $directory
+          $start.Environment['TMP'] = $directory
+          $process = [System.Diagnostics.Process]::Start($start)
+          try {
+            $stdoutTask = $process.StandardOutput.ReadToEndAsync()
+            if (-not $process.WaitForExit(10000)) {
+              $process.Kill($true)
+              throw 'The benign test exceeded 10 seconds.'
+            }
+            $stdout = $stdoutTask.GetAwaiter().GetResult().Trim()
+            $exitCode = $process.ExitCode
+          } finally {
+            $process.Dispose()
+          }
+
+          $note = Join-Path $directory 'windows-demo-note.txt'
+          $written = (Get-Content -LiteralPath $note -Raw).Trim()
+          if ($exitCode -ne 0 -or $stdout -cne 'WINDOWS_VM_DEMO' -or $written -cne 'WINDOWS_DEMO_NOTE') {
+            throw 'The run did not produce the expected benign behavior.'
+          }
+          $evidence = [ordered]@{
+            sha256 = $hash
+            run_id = [long]$env:GITHUB_RUN_ID
+            os = $env:RUNNER_OS
+            stdout = $stdout
+            file_name = 'windows-demo-note.txt'
+            file_content = $written
+            exit_code = $exitCode
+          }
+          Write-Output ('WINDOWS_DEMO_EVIDENCE=' + ($evidence | ConvertTo-Json -Compress))
