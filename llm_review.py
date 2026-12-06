@@ -241,11 +241,16 @@ def make_review_request(context):
         "review_limit": context.limit,
         "unavailable_checks": context.coverage,
     }
+    if context.explains_local_scan:
+        data["evidence_for_explanation"] = {
+            code: context.facts[code] for code in sorted(context.finding_sources)
+        }
     type_instruction = "Chọn malware_type theo type_evidence nếu có căn cứ, nếu thiếu chọn unknown. "
     limit_instruction = "" if context.fixed_limit else "missing_information viết lại review_limit bằng một câu. "
     explanation_instruction = (
-        "explanation viết tối đa hai câu ngắn bằng tiếng Việt, giải thích verdict dựa trên supporting_evidence. "
-        "Nêu bằng chứng cụ thể và phân biệt dấu hiệu khi đọc tệp với hành vi đã quan sát. "
+        "explanation là một câu tiếng Việt ngắn, kết thúc bằng dấu chấm. "
+        "Chỉ diễn giải căn cứ chính trong evidence_for_explanation bằng lời dễ hiểu. "
+        "Không ghi mã như FLAG1 hay GHIDRA, không kể dữ liệu phụ và không suy đoán tệp đã làm gì khi chạy. "
         if context.explains_local_scan else ""
     )
     if context.trojan_demo:
@@ -339,9 +344,13 @@ def validate_review(report, context):
     }
     if context.explains_local_scan and "explanation" in report:
         try:
-            review["explanation"] = read_model_text(report, "explanation")
+            explanation = read_model_text(report, "explanation")
         except ValueError:
             pass
+        else:
+            explanation = re.split(r"(?<=[.!?])\s+", explanation, maxsplit=1)[0]
+            if explanation.endswith(".") and len(explanation.split()) <= 35 and not re.search(r"\b(?:FLAG\d+|GHIDRA)\b", explanation):
+                review["explanation"] = explanation
     if context.trojan_demo:
         review["simulated_type"] = category
     return review

@@ -45,6 +45,10 @@ class TestReviewGrounding(unittest.TestCase):
         self.assertEqual(review["evidence_ids"], ["AV", "FLAG1", "GHIDRA"])
         self.assertIn("Khi đọc cấu trúc tệp", review["assessment"])
         self.assertNotIn("Ghidra", review["assessment"])
+        proposal["explanation"] = "Một phần của tệp vừa có thể bị sửa, vừa có thể chạy như lệnh."
+        self.assertEqual(validate_review(proposal, context)["explanation"], proposal["explanation"])
+        proposal["explanation"] = "FLAG1 cho biết có dữ liệu có thể bị sửa và có thể được"
+        self.assertNotIn("explanation", validate_review(proposal, context))
         for supporting, secondary in [("AV", "GHIDRA"), ("FLAG1", "missing_source")]:
             with self.subTest(supporting=supporting, secondary=secondary), self.assertRaises(ValueError):
                 validate_review(proposed_review("suspicious", supporting, secondary=secondary), context)

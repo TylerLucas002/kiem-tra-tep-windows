@@ -196,10 +196,7 @@ def render_explanation(result):
         elif verdict in {"suspicious", "malware_likely"} and report["malware_type"] != "unknown":
             st.markdown("**Loại nghi ngờ**")
             st.text(MALWARE_TYPE_LABELS[report["malware_type"]])
-        if explanation := report.get("explanation"):
-            st.text(plain_text(explanation))
-            st.markdown("**Bằng chứng đã ghi nhận**")
-        st.text(plain_text(report["assessment"]))
+        st.text(plain_text(report.get("explanation") or report["assessment"]))
         sources = {
             "AV": "ClamAV", "SHA": "Chữ ký tệp đã biết", "GHIDRA": "Ghidra qua MCP", "PE": "Cấu trúc tệp Windows",
             "CERT": "Chữ ký số của nhà phát hành", "WINGET": "SHA-256 đối chiếu với WinGet",
