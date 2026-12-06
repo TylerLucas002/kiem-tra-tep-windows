@@ -23,6 +23,7 @@ from behaviors import observations, warning_reasons
 from cloud_model import REVIEW_TOKENS, run_model
 from llm_review import evidence_context, make_review_request, validate_review
 from release_provenance import lookup_winget_release, verified_release, verify_authenticode
+from sandbox_report import lookup_sandbox_report
 from scan_limits import (
     CLAMAV_EXTENDED_MIN_BYTES, CLAMAV_EXTENDED_SCAN_SECONDS, MAX_PE_ANALYSIS_BYTES, MAX_PE_ANALYSIS_MB,
     MAX_UPLOAD_BYTES, MAX_UPLOAD_MB, MIB,
@@ -270,6 +271,10 @@ def scan_staged_file(sample, size, digest, looks_like_pe, api_key="", ollama_url
                 result["vendor_lookup"] = {"status": "no_report", "detail": str(error)}
             except ValueError as error:
                 result["vendor_lookup"] = {"status": "failure", "detail": str(error)}
+            else:
+                if progress:
+                    progress("Đang tra báo cáo hành vi sandbox của đúng SHA-256…")
+                result["sandbox"] = lookup_sandbox_report(digest, vt_api_key, result["vendor_report"])
         else:
             result["vendor_lookup"] = {"status": "unknown", "detail": "Máy chủ chưa có khóa API để tự tra cứu VirusTotal."}
     av_flagged = av_status in {"test", "detected"}

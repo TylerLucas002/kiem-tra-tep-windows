@@ -14,6 +14,7 @@ from antivirus import fetch_eicar
 from behaviors import PLAIN_INDICATORS, warning_reasons
 from llm_review import MALWARE_TYPE_LABELS, VERDICT_LABELS, is_trojan_demo
 from release_provenance import WINGET_PACKAGES
+from sandbox_report import ACTIONS, lookup_sandbox_report
 from scan_limits import MAX_DIRECT_UPLOAD_MB, MAX_PE_ANALYSIS_MB, MAX_UPLOAD_BYTES, MAX_UPLOAD_MB, UPLOAD_PART_BYTES
 from scan_outcomes import CHECK_LABELS, LIMITED_CHECKS, coverage_notes, scan_rows
 from scan_service import check_upload, generate_report, known_zip_bomb_result, recommended_action, scan_staged_file
@@ -219,6 +220,7 @@ def render_explanation(result, reasons, family):
         sources = {
             "AV": "ClamAV", "SHA": "Chữ ký tệp đã biết", "GHIDRA": "Ghidra qua MCP", "PE": "Cấu trúc tệp Windows",
             "CERT": "Chữ ký số của nhà phát hành", "WINGET": "SHA-256 đối chiếu với WinGet",
+            "SANDBOX": "Báo cáo hành vi sandbox",
             "VT": "Báo cáo VirusTotal" if vendor_source == "VirusTotal API" else "Báo cáo JSON đã nhập",
         }
         if trojan_demo:
@@ -352,7 +354,7 @@ def render_vendor_comparison(filename, result, visitor):
             return
         st.caption("Web tự tra báo cáo khi ClamAV hết thời gian hoặc khi quét kỹ bộ cài đã xác minh. Lượt tra cứu chỉ gửi mã SHA-256 của tệp.")
         vt_key = configured_key("VIRUSTOTAL_API_KEY")
-        fetch = bool(vt_key) and st.button("Lấy báo cáo bằng mã SHA-256")
+        fetch = bool(vt_key) and st.button("Tra VirusTotal và sandbox bằng SHA-256")
         with st.form(f"vendor_report_{digest}"):
             json_file = st.file_uploader("Hoặc nhập báo cáo JSON của VirusTotal API v3", type=["json"], max_upload_size=1)
             imported = st.form_submit_button("Đối chiếu JSON và cập nhật nhận định AI")
@@ -371,6 +373,8 @@ def render_vendor_comparison(filename, result, visitor):
             return
         updated = {**result, "vendor_report": imported_report}
         with st.spinner("AI đang đối chiếu cảnh báo và phạm vi kiểm tra…"):
+            if fetch:
+                updated["sandbox"] = lookup_sandbox_report(digest, vt_key, imported_report)
             updated["report"], updated["report_notice"] = generate_report(
                 updated, configured_key("GROQ_API_KEY"), os.environ.get("PE_OLLAMA_URL", ""),
             )
@@ -382,6 +386,24 @@ def render_vendor_comparison(filename, result, visitor):
         except (sqlite3.Error, OSError):
             st.session_state["recent_scan_notice"] = "Chưa lưu được báo cáo đối chiếu vào lịch sử."
         st.rerun()
+
+
+def render_sandbox(result):
+    sandbox = result.get("sandbox")
+    if not sandbox:
+        return
+    with st.expander("Hành vi quan sát trong sandbox", expanded=True):
+        st.write(sandbox["detail"])
+        for run in sandbox.get("runs", []):
+            st.text(run["name"])
+            if run["counts"]:
+                st.text(" · ".join(f"{count} {ACTIONS[key]}" for key, count in run["counts"].items()))
+            if run["verdict"]:
+                st.caption(VENDOR_CATEGORIES[run["verdict"]])
+        if sandbox.get("runs"):
+            st.caption("Báo cáo ghi lại hành vi trong từng lần chạy, có thể bao gồm hoạt động của tiến trình con.")
+        digest = result["sha256"]
+        st.link_button("Xem trang hành vi trên VirusTotal", f"https://www.virustotal.com/gui/file/{digest}/behavior")
 
 
 def render_result(filename, result, visitor=None):
@@ -440,6 +462,7 @@ def render_result(filename, result, visitor=None):
             with st.expander("Xem lý do và bước tiếp theo", expanded=bool(av_status) or not signature), st.container(key="explanation_card"):
                 render_explanation(result, reasons, family)
         render_vendor_comparison(filename, result, visitor)
+        render_sandbox(result)
         render_details(filename, result)
 
 

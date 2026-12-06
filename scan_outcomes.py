@@ -141,6 +141,8 @@ def scan_rows(result):
         })
     elif lookup := result.get("vendor_lookup"):
         rows.append({"source": "VirusTotal", **lookup})
+    if sandbox := result.get("sandbox"):
+        rows.append({"source": "Hành vi sandbox", "status": sandbox["status"], "detail": sandbox["detail"]})
     return rows
 
 

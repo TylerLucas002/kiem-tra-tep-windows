@@ -82,6 +82,7 @@ class UploadLimitTests(TestCase):
             patch("scan_service.scan_antivirus", return_value=engine) as scan, \
             patch("scan_service.read_ghidra", return_value=(None, None)), \
             patch("scan_service.lookup_vendor_report", return_value=report) as lookup, \
+            patch("scan_service.lookup_sandbox_report", return_value={"status": "no_report"}) as sandbox, \
             patch("scan_service.generate_report", return_value=(None, None)):
             options = {"db_path": Path(directory) / "scans.sqlite3", "vt_api_key": "test-key"}
             check_upload(data, **options)
@@ -92,6 +93,7 @@ class UploadLimitTests(TestCase):
             result = check_upload(data, **options)
             self.assertTrue(scan.call_args.kwargs["extended"])
         lookup.assert_called_once_with(sha256(data).hexdigest(), "test-key")
+        sandbox.assert_called_once_with(sha256(data).hexdigest(), "test-key", report)
         self.assertEqual(result["vendor_report"], report)
 
     def test_extended_scan_passes_bounded_limits_and_preserves_limit_alerts(self):

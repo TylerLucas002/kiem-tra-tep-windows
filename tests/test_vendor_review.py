@@ -8,6 +8,7 @@ from unittest.mock import patch
 from urllib.error import HTTPError
 
 from llm_review import evidence_context, validate_review
+from sandbox_report import parse_sandbox_report
 from scan_outcomes import coverage_notes, scan_rows
 from scan_service import check_upload
 from vendor_report import parse_vendor_report, vendor_findings
@@ -73,20 +74,51 @@ class VendorReviewTests(unittest.TestCase):
 
         def mock_http(request, timeout):
             self.assertEqual(request.get_method(), "GET")
-            self.assertEqual(request.full_url, f"https://www.virustotal.com/api/v3/files/{digest}")
             self.assertIsNone(request.data)
+            url = f"https://www.virustotal.com/api/v3/files/{digest}"
+            if request.full_url == f"{url}/behaviours?limit=10":
+                return BytesIO(json.dumps({"data": [{
+                    "id": f"{digest}_Sandbox", "attributes": {"sandbox_name": "Sandbox", "processes_created": ["fixture.exe"]},
+                }]}).encode())
+            self.assertEqual(request.full_url, url)
             return BytesIO(vendor_response)
 
         def review_input(result, *_):
-            self.assertIn("VirusTotal", evidence_context(result).facts["VT"])
+            facts = evidence_context(result).facts
+            self.assertIn("VirusTotal", facts["VT"])
+            self.assertIn("1 báo cáo sandbox", facts["SANDBOX"])
+            self.assertNotIn("fixture.exe", facts["SANDBOX"])
             return None, None
 
         with TemporaryDirectory() as directory, patch("scan_service.scan_antivirus", return_value=antivirus), \
             patch("vendor_report.urlopen", side_effect=mock_http) as http, \
             patch("scan_service.generate_report", side_effect=review_input):
             result = check_upload(data, db_path=Path(directory) / "scans.sqlite3", vt_api_key="test-key")
-        http.assert_called_once()
-        self.assertEqual(scan_rows(result)[-1]["status"], "suspicious")
+        self.assertEqual(http.call_count, 2)
+        self.assertEqual(scan_rows(result)[-2]["status"], "suspicious")
+        self.assertEqual(scan_rows(result)[-1]["status"], "completed")
+
+    def test_behavior_requires_exact_hash_and_preserves_signals_from_a_sandbox(self):
+        def payload(digest):
+            return json.dumps({"data": [{
+                "id": f"{digest}_Sandbox", "attributes": {
+                    "sandbox_name": "Sandbox", "processes_created": ["a.exe"],
+                    "sigma_analysis_results": [{"rule_level": "high"}],
+                },
+            }]}).encode()
+
+        with self.assertRaisesRegex(ValueError, "SHA-256"):
+            parse_sandbox_report(payload("b" * 64), DIGEST, {})
+        self.assertEqual(parse_sandbox_report(b'{"data": []}', DIGEST, {})["status"], "no_report")
+        result = scan_result(("Example.Generic", "Example.Heur"))
+        result["sandbox"] = parse_sandbox_report(payload(DIGEST), DIGEST, {})
+        context = evidence_context(result)
+        self.assertEqual(context.verdicts, ["suspicious"])
+        review = validate_review({
+            "verdict": "suspicious", "malware_type": "unknown", "supporting_evidence": "SANDBOX", "secondary_evidence": "none",
+        }, context)
+        self.assertIn("SANDBOX", review["evidence_ids"])
+        self.assertIn("cảnh báo mức cao", review["assessment"])
 
     def test_lookup_skips_completed_scans_and_reports_a_missing_hash_as_missing_data(self):
         antivirus = {"status": "clear", "signature": None}

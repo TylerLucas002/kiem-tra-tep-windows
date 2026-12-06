@@ -65,7 +65,7 @@ class ReviewContext:
     def fixed_limit(self):
         return (
             self.trojan_demo or self.known_zip_bomb or self.confirmed_release or self.scan_timed_out
-            or (self.verified_origin and "VT" in self.finding_sources)
+            or (self.verified_origin and "VT" in self.finding_sources) or "SANDBOX" in self.finding_sources
         )
 
 
@@ -86,6 +86,9 @@ def evidence_context(result):
     facts = {item["id"]: item["detail"] for item in result["evidence"]}
     coverage = coverage_notes(result) if "pe_state" in result else []
     local_checks_limited = bool(coverage)
+    sandbox = result.get("sandbox") or {}
+    if sandbox.get("runs"):
+        facts["SANDBOX"] = sandbox["detail"] + " Dữ liệu hành vi chỉ phản ánh các lần chạy đã được quan sát."
     vendor_report = result.get("vendor_report")
     flagged = []
     generic_flags = False
@@ -181,12 +184,20 @@ def evidence_context(result):
         verdicts = ["suspicious", "inconclusive"]
         finding_sources = {"CERT"}
         limit = "Cần đối chiếu với tệp tải trực tiếp từ nhà phát hành để xác minh vì sao chữ ký không khớp."
+    elif sandbox.get("flagged"):
+        verdicts = ["suspicious"]
+        finding_sources = {"SANDBOX"}
+        limit = "Cần kiểm tra hành vi cụ thể đứng sau cảnh báo sandbox và xem tiến trình nào đã thực hiện hành vi đó."
     elif flagged:
         verdicts = ["suspicious", "inconclusive"]
         finding_sources = {"VT"}
         limit = "Cần kiểm tra nguồn tải, chữ ký số hoặc dấu vân tay từ nhà phát hành để phân biệt báo nhầm với mã độc."
         if verified_origin:
             limit = "Chưa đủ căn cứ phân biệt báo nhầm với mã độc thật. Cần thêm bằng chứng về hành vi của tệp."
+            if sandbox.get("runs"):
+                limit = "Chưa đủ căn cứ phân biệt báo nhầm với mã độc thật. Sandbox chỉ quan sát được hành vi trong các lần chạy đã ghi nhận."
+            elif sandbox:
+                limit += " " + sandbox["detail"]
         if generic_flags and not flags and len(flagged) <= 2:
             unflagged = vendor_report["counts"].get("undetected", 0) + vendor_report["counts"].get("harmless", 0)
             if verified_origin and (scan_timed_out or av_status == "clear"):
@@ -287,6 +298,8 @@ def make_review_request(context):
                 "Chữ ký và WinGet xác nhận nguồn bộ cài và giúp cân nhắc khả năng báo nhầm. "
                 "Nhãn nhận diện của bộ quét chỉ phản ánh cảnh báo chưa được xác minh bằng hành vi. "
             )
+    elif "SANDBOX" in context.finding_sources:
+        decision_instruction = "Dẫn SANDBOX. Cảnh báo từ lần chạy sandbox là căn cứ để chọn suspicious và cần xác minh thêm. "
     if context.known_zip_bomb:
         decision_instruction = "SHA-256 khớp chính xác một mẫu ZIP bomb đã biết. Chọn known_zip_bomb và dẫn bằng chứng SHA. "
         type_instruction = "Chọn zipbomb theo bằng chứng SHA. "
@@ -332,6 +345,8 @@ def validate_review(report, context):
         cited.extend(("CERT", "WINGET"))
     if "VT" in context.facts and not context.known_zip_bomb:
         cited.append("VT")
+    if "SANDBOX" in context.facts and not context.known_zip_bomb:
+        cited.append("SANDBOX")
     assessment_sources = ("CERT", "WINGET", "AV", *cited) if context.confirmed_release else tuple(cited)
     if secondary != "none":
         cited.append(secondary)
@@ -364,6 +379,9 @@ def validate_review(report, context):
             ("Vì sao có thể là báo nhầm", origin_detail),
         ]
         review["assessment"] = f"{warning_detail} {origin_detail}"
+        if sandbox_detail := context.facts.get("SANDBOX"):
+            review["assessment_points"].append(("Sandbox ghi nhận gì", sandbox_detail))
+            review["assessment"] += f" {sandbox_detail}"
         if not context.av_clear:
             review["assessment"] += f" {context.facts['AV']}"
     if context.trojan_demo:

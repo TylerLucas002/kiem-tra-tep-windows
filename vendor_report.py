@@ -20,6 +20,10 @@ class VendorReportNotFound(ValueError):
     pass
 
 
+class VendorAccessDenied(ValueError):
+    pass
+
+
 def parse_vendor_report(data, digest, *, source):
     if len(data) > MAX_REPORT_BYTES:
         raise ValueError("Báo cáo JSON vượt quá 512 KB.")
@@ -47,30 +51,40 @@ def parse_vendor_report(data, digest, *, source):
     priority = {category: index for index, category in enumerate(("malicious", "suspicious", "failure", "timeout", "confirmed-timeout", "type-unsupported"))}
     engines.sort(key=lambda item: (priority.get(item["category"], 10), item["engine"].casefold()))
     date = attributes.get("last_analysis_date")
-    return {
+    report = {
         "source": source, "date": date if type(date) is int and 0 < date < 4_102_444_800 else None,
         "engines": engines, "counts": dict(Counter(engine["category"] for engine in engines)),
     }
+    verdicts = attributes.get("sandbox_verdicts")
+    if source == "VirusTotal API" and isinstance(verdicts, dict):
+        report["sandbox_verdicts"] = {
+            str(row.get("sandbox_name") or name).strip().casefold(): row["category"] for name, row in verdicts.items()
+            if isinstance(row, dict) and row.get("category") in ("malicious", "suspicious", "harmless", "undetected")
+        }
+    return report
 
 
-def lookup_vendor_report(digest, api_key):
+def request_file_data(digest, api_key, *, suffix="", max_bytes=MAX_REPORT_BYTES):
     if not isinstance(digest, str) or not SHA256.fullmatch(digest):
         raise ValueError("SHA-256 của tệp không hợp lệ.")
-    request = Request(f"https://www.virustotal.com/api/v3/files/{digest}", headers={"x-apikey": api_key}, method="GET")
+    request = Request(f"https://www.virustotal.com/api/v3/files/{digest}{suffix}", headers={"x-apikey": api_key}, method="GET")
     try:
         with urlopen(request, timeout=12) as response:
-            data = response.read(MAX_REPORT_BYTES + 1)
+            return response.read(max_bytes + 1)
     except HTTPError as error:
         if error.code == 404:
             raise VendorReportNotFound("VirusTotal chưa có báo cáo cho SHA-256 của tệp này.") from error
         if error.code == 429:
             raise ValueError("VirusTotal đã chạm giới hạn lượt tra cứu. Hãy thử lại sau.") from error
         if error.code in {401, 403}:
-            raise ValueError("VirusTotal chưa chấp nhận khóa API của ứng dụng.") from error
+            raise VendorAccessDenied("VirusTotal chưa chấp nhận khóa API của ứng dụng.") from error
         raise ValueError("VirusTotal chưa trả được báo cáo. Hãy thử lại sau.") from error
     except (URLError, TimeoutError, OSError) as error:
         raise ValueError("Chưa kết nối được với VirusTotal. Hãy thử lại sau.") from error
-    return parse_vendor_report(data, digest, source="VirusTotal API")
+
+
+def lookup_vendor_report(digest, api_key):
+    return parse_vendor_report(request_file_data(digest, api_key), digest, source="VirusTotal API")
 
 
 def vendor_findings(report):
