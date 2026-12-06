@@ -87,7 +87,8 @@ def evidence_context(result):
     coverage = coverage_notes(result) if "pe_state" in result else []
     local_checks_limited = bool(coverage)
     sandbox = result.get("sandbox") or {}
-    sandbox_demo = sandbox.get("kind") == "demo" and sandbox.get("status") == "completed"
+    demo_kind = sandbox.get("kind")
+    sandbox_demo = demo_kind in {"demo", "windows_vm_demo"} and sandbox.get("status") == "completed"
     if sandbox_demo or sandbox.get("runs"):
         facts["SANDBOX"] = sandbox["detail"] + " Dữ liệu hành vi chỉ phản ánh các lần chạy đã được quan sát."
     vendor_report = result.get("vendor_report")
@@ -185,6 +186,8 @@ def evidence_context(result):
         verdicts = ["test_sample"]
         finding_sources = {"SANDBOX"}
         limit = "Kết quả minh họa hành vi của đúng mẫu lành trong bộ giả lập x64, với quyền truy cập giới hạn ở bộ nhớ ảo."
+        if demo_kind == "windows_vm_demo":
+            limit = "Đây là báo cáo của một lần chạy đúng mẫu lành trên máy ảo Windows. Web dùng SHA-256 để đối chiếu báo cáo đã lưu."
     elif (result.get("authenticode") or {}).get("status") == "bad_digest":
         verdicts = ["suspicious", "inconclusive"]
         finding_sources = {"CERT"}
@@ -305,7 +308,7 @@ def make_review_request(context):
             )
     elif "SANDBOX" in context.finding_sources:
         if "test_sample" in context.verdicts:
-            decision_instruction = "Dẫn SANDBOX. Chọn test_sample cho mẫu lành và diễn giải hành vi đã quan sát trong bộ giả lập. "
+            decision_instruction = "Dẫn SANDBOX. Chọn test_sample cho mẫu lành và diễn giải hành vi đã quan sát trong môi trường cách ly. "
         else:
             decision_instruction = "Dẫn SANDBOX. Cảnh báo từ lần chạy sandbox là căn cứ để chọn suspicious và cần xác minh thêm. "
     if context.known_zip_bomb:

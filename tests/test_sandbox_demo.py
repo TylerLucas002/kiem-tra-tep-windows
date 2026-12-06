@@ -1,3 +1,4 @@
+from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
@@ -6,6 +7,7 @@ from unittest.mock import patch
 from llm_review import evidence_context, make_review_request, validate_review
 from sandbox_demo import DEMO_FILE, run_sandbox_demo
 from scan_service import HERE
+from windows_vm_report import WINDOWS_DEMO_FILE, WINDOWS_DEMO_SHA256, load_windows_demo_report
 
 
 class SandboxDemoTests(TestCase):
@@ -35,3 +37,20 @@ class SandboxDemoTests(TestCase):
             result = run_sandbox_demo(changed)
         start.assert_not_called()
         self.assertEqual(result["status"], "skipped")
+
+    def test_saved_windows_evidence_applies_only_to_the_exact_benign_file(self):
+        sample = (HERE / "samples" / WINDOWS_DEMO_FILE).read_bytes()
+        digest = sha256(sample).hexdigest()
+        self.assertEqual(digest, WINDOWS_DEMO_SHA256)
+        self.assertIsNone(load_windows_demo_report(sha256(sample + b"\0").hexdigest()))
+        sandbox = load_windows_demo_report(digest)
+        self.assertEqual(sandbox["status"], "completed")
+        self.assertIn("windows-demo-note.txt", sandbox["detail"])
+        context = evidence_context({
+            "antivirus": {"status": "clear", "signature": None}, "signature": None,
+            "sandbox": sandbox, "evidence": [{"id": "AV", "detail": "ClamAV đã quét."}],
+        })
+        messages, schema = make_review_request(context)
+        self.assertIn("WINDOWS_DEMO_NOTE", messages[1]["content"])
+        self.assertEqual(schema["properties"]["verdict"]["enum"], ["test_sample"])
+        self.assertIn("máy ảo Windows", context.limit)

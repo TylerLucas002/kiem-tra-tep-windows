@@ -1,0 +1,9 @@
+{
+  "sha256": "685f9a2d41893a30e1ae7f0e81e9ddf396f32fafad6c35491b9767db7c762157",
+  "run_id": 47670073926,
+  "os": "Windows",
+  "stdout": "WINDOWS_VM_DEMO",
+  "file_name": "windows-demo-note.txt",
+  "file_content": "WINDOWS_DEMO_NOTE",
+  "exit_code": 0
+}

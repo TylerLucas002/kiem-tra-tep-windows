@@ -23,6 +23,7 @@ from signatures import FAMILY_DEMOS, MALWARE_FAMILIES, TROJAN_DEMO_FILE, TROJAN_
 from storage import list_scans, load_scan, lookup_signature, prepare_store, published_zip_bomb, save_scan, update_scan_report
 from upload_parts import UploadParts, read_part
 from vendor_report import MAX_REPORT_BYTES, VENDOR_CATEGORIES, lookup_vendor_report, parse_vendor_report, vendor_findings
+from windows_vm_report import WINDOWS_DEMO_FILE
 
 HERE = Path(__file__).resolve().parent
 APP_TITLE = "Kiểm tra tệp virus"
@@ -30,6 +31,7 @@ QUICK_SAMPLES = {
     "Chưa thấy dấu hiệu": ("hello.exe", "Tệp chỉ in một dòng chữ."),
     "Cần kiểm tra thêm": ("demo_can_kiem_tra.exe", "Tệp lành có một dấu hiệu để thử phần cảnh báo và giải thích của AI."),
     "Chạy mẫu lành trong sandbox": (DEMO_FILE, "Xem tệp Windows lành ghi thông điệp vào bộ nhớ ảo và kết thúc."),
+    "Xem mẫu lành chạy trên máy ảo Windows": (WINDOWS_DEMO_FILE, "Xem thông điệp và tệp mà mẫu đã tạo trong một lần chạy Windows riêng."),
 }
 MORE_SAMPLES = {
     "Chỉ đọc kích thước màn hình": ("entry_import_demo.exe", "Thử xem web đọc được chức năng này từ tệp."),
@@ -402,6 +404,11 @@ def render_sandbox(result):
         st.write(sandbox["detail"])
         if sandbox.get("kind") == "demo":
             st.caption("Nguồn · Bộ giả lập x64 của web. Chỉ chạy mẫu lành đã đối chiếu SHA-256.")
+            return
+        if sandbox.get("kind") == "windows_vm_demo":
+            if run_url := sandbox.get("run_url"):
+                st.caption("Nguồn · Máy ảo Windows tạm thời của GitHub Actions. Web đối chiếu báo cáo đã lưu bằng SHA-256.")
+                st.link_button("Xem lần chạy trên máy ảo Windows", run_url)
             return
         for run in sandbox.get("runs", []):
             st.text(run["name"])

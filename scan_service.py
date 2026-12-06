@@ -34,6 +34,7 @@ from signatures import ZIP_BOMB_TYPE
 from storage import DB_PATH, lookup_signature, prepare_store, published_zip_bomb
 from vendor_report import lookup_vendor_report, vendor_findings
 from virustotal_client import VendorReportNotFound
+from windows_vm_report import WINDOWS_DEMO_SHA256, load_windows_demo_report
 from zip_profile import inspect_zip_profile
 
 HERE = Path(__file__).resolve().parent
@@ -313,6 +314,8 @@ def scan_staged_file(sample, size, digest, looks_like_pe, api_key="", ollama_url
         if progress:
             progress("Đang chạy mẫu lành trong bộ giả lập x64…")
         result["sandbox"] = run_sandbox_demo(sample)
+    elif digest == WINDOWS_DEMO_SHA256 and av_status != "detected":
+        result["sandbox"] = load_windows_demo_report(digest)
     ghidra = ghidra_notice = None
     ghidra_state = None
     if looks_like_pe and size > MAX_PE_ANALYSIS_BYTES and not av_flagged:
