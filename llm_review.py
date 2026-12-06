@@ -254,6 +254,21 @@ def evidence_context(result):
 
 
 def make_review_request(context):
+    if context.windows_demo_live:
+        return [
+            {"role": "system", "content": (
+                "Giải thích hành vi vừa ghi nhận của một mẫu lành trong hai câu tiếng Việt dễ hiểu. "
+                "Nêu dòng chữ mẫu đã in, tên tệp mẫu đã tạo và giải thích mã thoát 0 là kết thúc bình thường. "
+                "Giữ nguyên dòng chữ và tên tệp từ dữ liệu. Chỉ nói về hành vi đã quan sát. "
+                "Trả JSON với duy nhất trường behavior_explanation chứa lời giải thích."
+            )},
+            {"role": "user", "content": context.facts["SANDBOX"]},
+        ], {
+            "type": "object",
+            "properties": {"behavior_explanation": {"type": "string", "minLength": 30, "maxLength": 420}},
+            "required": ["behavior_explanation"],
+            "additionalProperties": False,
+        }
     types = sorted(context.type_sources)
     if not context.known_zip_bomb:
         types.append("unknown")
@@ -265,8 +280,6 @@ def make_review_request(context):
     }
     if not context.fixed_limit:
         properties["missing_information"] = {"type": "string"}
-    if context.windows_demo_live:
-        properties["behavior_explanation"] = {"type": "string"}
     schema = {"type": "object", "properties": properties, "required": list(properties), "additionalProperties": False}
     data = {
         "verdict_options": {verdict: VERDICT_LABELS[verdict] for verdict in context.verdicts},
@@ -315,11 +328,6 @@ def make_review_request(context):
     elif "SANDBOX" in context.finding_sources:
         if "test_sample" in context.verdicts:
             decision_instruction = "Dẫn SANDBOX. Chọn test_sample cho mẫu lành và diễn giải hành vi đã quan sát trong môi trường cách ly. "
-            if context.windows_demo_live:
-                decision_instruction += (
-                    "behavior_explanation viết hai câu tiếng Việt dễ hiểu về thông điệp in ra, tệp được tạo "
-                    "và ý nghĩa mã thoát 0. Chỉ dùng dữ kiện trong SANDBOX. "
-                )
         else:
             decision_instruction = "Dẫn SANDBOX. Cảnh báo từ lần chạy sandbox là căn cứ để chọn suspicious và cần xác minh thêm. "
     if context.known_zip_bomb:
@@ -352,6 +360,15 @@ def read_model_text(report, field):
 
 
 def validate_review(report, context):
+    if context.windows_demo_live:
+        return {
+            "verdict": "test_sample",
+            "malware_type": "unknown",
+            "assessment": read_model_text(report, "behavior_explanation"),
+            "missing_information": context.limit,
+            "coverage": list(context.coverage),
+            "evidence_ids": ["SANDBOX"],
+        }
     verdict = report["verdict"]
     category = report[context.type_field]
     supporting = report["supporting_evidence"]
@@ -388,8 +405,6 @@ def validate_review(report, context):
         "coverage": list(context.coverage),
         "evidence_ids": list(dict.fromkeys(cited)),
     }
-    if context.windows_demo_live:
-        review["assessment"] = read_model_text(report, "behavior_explanation")
     if context.verified_origin and supporting == "VT" and verdict in {"suspicious", "inconclusive"}:
         warning_detail = " ".join((context.facts["VT"], *context.vendor_examples))
         origin_detail = (

@@ -56,12 +56,11 @@ class WindowsDemoTests(TestCase):
         self.assertIn("windows-demo-note.txt", sandbox["detail"])
         result = {"sandbox": sandbox, "antivirus": {"status": "not_run"}, "signature": None, "evidence": []}
         context = evidence_context(result)
-        self.assertIn("behavior_explanation", make_review_request(context)[1]["required"])
-        explanation = "Mẫu hiện dòng chữ trên màn hình, lưu một tệp ghi chú rồi kết thúc bình thường."
-        model_reply = {
-            "verdict": "test_sample", "malware_type": "unknown", "supporting_evidence": "SANDBOX",
-            "secondary_evidence": "none", "behavior_explanation": explanation,
-        }
+        schema = make_review_request(context)[1]
+        self.assertEqual(schema["required"], ["behavior_explanation"])
+        self.assertGreaterEqual(schema["properties"]["behavior_explanation"]["minLength"], 15)
+        explanation = "Mẫu in WINDOWS_VM_DEMO, tạo windows-demo-note.txt và thoát với mã 0, tức là kết thúc bình thường."
+        model_reply = {"behavior_explanation": explanation}
         review = validate_review(model_reply, context)
         self.assertEqual(review["assessment"], explanation)
         self.assertEqual(review["evidence_ids"], ["SANDBOX"])
