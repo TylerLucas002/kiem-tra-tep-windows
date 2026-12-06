@@ -307,6 +307,7 @@ def validate_review(report, context):
             "missing_information": context.limit,
             "coverage": list(context.coverage),
             "evidence_ids": ["SANDBOX"],
+            "supporting_evidence": "SANDBOX",
         }
     verdict = report["verdict"]
     category = report[context.type_field]
@@ -341,6 +342,7 @@ def validate_review(report, context):
         "missing_information": missing,
         "coverage": list(context.coverage),
         "evidence_ids": list(dict.fromkeys(cited)),
+        "supporting_evidence": supporting,
     }
     if context.explains_local_scan and "explanation" in report:
         try:

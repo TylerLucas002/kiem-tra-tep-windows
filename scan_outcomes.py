@@ -28,6 +28,23 @@ AV_REASON = {
     "empty_scan": "ClamAV không ghi nhận đã quét tệp. Chưa có kết luận.",
 }
 
+SHORT_FINDINGS = {
+    SECTION_INDICATOR: "Một phần của tệp có thể bị sửa rồi chạy.",
+    PROCESS_INDICATOR: "Tệp có chức năng can thiệp vào chương trình khác.",
+}
+EVIDENCE_LABELS = {
+    "SHA": "Dấu vân tay tệp", "GHIDRA": "Ghidra qua MCP", "PE": "Cấu trúc tệp",
+    "CERT": "Chữ ký số", "WINGET": "Nguồn WinGet",
+}
+AV_FINDINGS = {
+    "clear": "Đã quét và chưa phát hiện mã độc.",
+    "detected": "Bộ quét đã báo mã độc.",
+    "test": "Nhận ra mẫu thử EICAR.",
+    "partial": "Mới quét được một phần.",
+    "unavailable": "Chưa có kết quả quét.",
+    "skipped": "Bước quét được bỏ qua.",
+}
+
 
 def scan_summary(result):
     if result["status"] == "unavailable":
@@ -52,10 +69,7 @@ def scan_summary(result):
     if (result.get("zip_profile") or {}).get("status") == "suspicious":
         return "warning", "Tệp nén cần kiểm tra", "Nội dung có thể làm máy quá tải khi giải nén.", "Khoan giải nén tệp."
     if indicators := result.get("indicators"):
-        short_reason = {
-            SECTION_INDICATOR: "Một phần của tệp có thể bị sửa rồi chạy.",
-            PROCESS_INDICATOR: "Tệp có chức năng can thiệp vào chương trình khác.",
-        }.get(indicators[0], "Web thấy điểm bất thường khi đọc tệp.")
+        short_reason = SHORT_FINDINGS.get(indicators[0], "Web thấy điểm bất thường khi đọc tệp.")
         return "warning", "Cần kiểm tra thêm", short_reason, "Khoan mở. Hãy kiểm tra nguồn gửi."
     if status != "clear" or verdict == "inconclusive":
         reason = "Bộ quét đã hết thời gian." if antivirus.get("reason") == "timeout" else "Dữ liệu quét hiện chưa đủ."
@@ -65,6 +79,30 @@ def scan_summary(result):
     if verdict == "test_sample":
         return "info", "Đã kiểm tra tệp thử", "Đây là mẫu lành dùng để minh họa.", ""
     return "success", "Chưa thấy dấu hiệu mã độc", "", "Chỉ mở tệp từ nguồn bạn tin cậy."
+
+
+def review_evidence(result):
+    report = result.get("report") or {}
+    cited = report.get("evidence_ids") or []
+    primary = report.get("supporting_evidence") or next((code for code in cited if code.startswith("FLAG")), None)
+    codes = dict.fromkeys((primary, "AV", *cited))
+    facts = {item["id"]: item["detail"] for item in result.get("evidence", [])}
+    rows = []
+    for code in codes:
+        if code not in cited:
+            continue
+        if code == "AV" and (antivirus := result.get("antivirus")):
+            detail = "Bộ quét hết thời gian." if antivirus.get("reason") == "timeout" else AV_FINDINGS.get(antivirus.get("status"))
+            if detail:
+                rows.append(("ClamAV", detail))
+        elif code == "SANDBOX" and (sandbox := result.get("sandbox")):
+            rows.append(("Lần chạy mẫu", sandbox["detail"]))
+        elif detail := facts.get(code):
+            label = "Cấu trúc tệp" if code.startswith("FLAG") else EVIDENCE_LABELS.get(code, "Dữ liệu từ tệp")
+            rows.append((label, SHORT_FINDINGS.get(detail, detail.partition(". ")[0])))
+        if len(rows) == 2:
+            break
+    return rows
 
 
 def antivirus_detail(antivirus):

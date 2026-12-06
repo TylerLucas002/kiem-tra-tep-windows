@@ -1,7 +1,7 @@
 from unittest import TestCase
 
 from behaviors import SECTION_INDICATOR
-from scan_outcomes import scan_summary
+from scan_outcomes import review_evidence, scan_summary
 from signatures import ZIP_BOMB_TYPE
 
 
@@ -28,3 +28,17 @@ class ScanSummaryTests(TestCase):
         simulated = {"status": "match", "signature": {"type": "Trojan", "simulated": True}}
         self.assertEqual(scan_summary(archive)[-1], "Đừng giải nén tệp.")
         self.assertEqual(scan_summary(simulated)[:2], ("info", "Mô phỏng Trojan"))
+
+    def test_review_shows_the_actual_warning_and_the_scan_outcome(self):
+        result = {
+            "antivirus": {"status": "clear"},
+            "evidence": [{"id": "FLAG1", "detail": SECTION_INDICATOR}, {"id": "GHIDRA", "detail": "Đã đọc hàm."}],
+            "report": {"evidence_ids": ["AV", "FLAG1", "GHIDRA"]},
+        }
+        expected = [
+            ("Cấu trúc tệp", "Một phần của tệp có thể bị sửa rồi chạy."),
+            ("ClamAV", "Đã quét và chưa phát hiện mã độc."),
+        ]
+        self.assertEqual(review_evidence(result), expected)
+        result["report"]["supporting_evidence"] = "FLAG1"
+        self.assertEqual(review_evidence(result), expected)

@@ -15,9 +15,9 @@ from behaviors import PLAIN_INDICATORS
 from llm_review import MALWARE_TYPE_LABELS, VERDICT_LABELS, is_trojan_demo
 from sandbox_demo import DEMO_FILE
 from scan_limits import MAX_DIRECT_UPLOAD_MB, MAX_UPLOAD_BYTES, MAX_UPLOAD_MB, UPLOAD_PART_BYTES
-from scan_outcomes import CHECK_LABELS, LIMITED_CHECKS, coverage_notes, scan_rows, scan_summary
+from scan_outcomes import CHECK_LABELS, LIMITED_CHECKS, review_evidence, scan_rows, scan_summary
 from scan_service import check_upload, generate_report, known_zip_bomb_result, scan_staged_file
-from signatures import FAMILY_DEMOS, MALWARE_FAMILIES, TROJAN_DEMO_FILE, TROJAN_DEMO_LABEL, ZIP_BOMB_TYPE
+from signatures import FAMILY_DEMOS, MALWARE_FAMILIES, TROJAN_DEMO_FILE, ZIP_BOMB_TYPE
 from storage import list_scans, load_scan, local_scan_record, lookup_signature, prepare_store, published_zip_bomb, save_scan
 from upload_parts import UploadParts, read_part
 from windows_demo_actions import WindowsDemoActions, WindowsDemoError
@@ -168,60 +168,25 @@ def plain_text(text):
 
 
 def render_explanation(result):
-    report = result["report"]
-    ai_review = report and "missing_information" in report
-    verdict = report.get("verdict") if report else None
-    if verdict:
-        trojan_demo = is_trojan_demo(result)
-        st.caption(f"Nhận định của AI · {VERDICT_LABELS[verdict]}")
-        if trojan_demo:
-            st.markdown("**Loại AI chọn trong ca mô phỏng**")
-            st.text(MALWARE_TYPE_LABELS[report.get("simulated_type", "unknown")])
-        elif verdict == "known_zip_bomb":
-            st.markdown("**Loại tệp nguy hiểm**")
-            st.text(MALWARE_TYPE_LABELS[report["malware_type"]])
-        elif verdict in {"suspicious", "malware_likely"} and report["malware_type"] != "unknown":
-            st.markdown("**Loại nghi ngờ**")
-            st.text(MALWARE_TYPE_LABELS[report["malware_type"]])
-        st.text(plain_text(report.get("explanation") or report["assessment"]))
-        sources = {
-            "AV": "ClamAV", "SHA": "Chữ ký tệp đã biết", "GHIDRA": "Ghidra qua MCP", "PE": "Cấu trúc tệp Windows",
-            "CERT": "Chữ ký số của nhà phát hành", "WINGET": "SHA-256 đối chiếu với WinGet",
-            "SANDBOX": "Báo cáo hành vi sandbox",
-        }
-        if trojan_demo:
-            sources["SHA"] = f"Chữ ký mô phỏng {TROJAN_DEMO_LABEL} (SHA-256)"
-        cited = [sources.get(code, "Dấu hiệu cấu trúc tệp" if code.startswith("FLAG") else code) for code in report["evidence_ids"]]
-        st.caption("AI dựa vào " + " · ".join(dict.fromkeys(cited)))
-        st.markdown("**Giới hạn của lần kiểm tra**")
-        st.text(plain_text(report["missing_information"]))
-    elif ai_review:
-        st.markdown("**AI giải thích**")
-        st.text(plain_text(report["assessment"]))
-        if static_assessment := report.get("static_assessment"):
-            st.text(plain_text(static_assessment))
-        st.markdown("**Cần biết thêm gì?**")
-        st.text(plain_text(report["missing_information"]))
-    elif report:
-        abilities = [
-            item["detail"] for item in result["evidence"]
-            if item["id"] in report["evidence_ids"] and item["detail"].startswith("Có thể ")
-        ]
-        if abilities:
-            st.markdown("**Tệp có thể làm gì?**")
-            st.markdown("\n".join(f"- {ability}" for ability in abilities))
-            st.caption("AI chọn các chi tiết này từ phần tệp đã đọc.")
-    else:
+    report = result.get("report")
+    if not report:
         st.caption(result.get("report_notice") or "Chưa có nhận định từ AI cho lần kiểm tra này.")
-
-    notes = report.get("coverage", []) if report else []
-    if not notes and "pe_state" in result:
-        notes = coverage_notes(result)
-    if notes:
-        st.markdown("**Những mục còn thiếu dữ liệu**")
-        for note in notes:
-            st.text(note)
-        st.caption("Các mục chưa hoàn tất vẫn để ngỏ kết quả kiểm tra.")
+        return
+    st.markdown("**AI thấy gì?**")
+    verdict = report.get("verdict")
+    category = report.get("malware_type", "unknown")
+    finding = VERDICT_LABELS.get(verdict) or report.get("assessment", "Xem bằng chứng trong báo cáo đã lưu.")
+    if is_trojan_demo(result) and report.get("simulated_type") == "trojan":
+        finding = "Nhận ra nhãn Trojan trong ca mô phỏng."
+    elif verdict == "suspicious":
+        finding = "Có dấu hiệu đáng ngờ, chưa đủ bằng chứng để xác nhận mã độc."
+    elif verdict == "malware_likely" and category != "unknown" and category in MALWARE_TYPE_LABELS:
+        finding = f"Loại mã độc nghi ngờ · {MALWARE_TYPE_LABELS[category]}"
+    st.text(plain_text(finding))
+    if rows := review_evidence(result):
+        st.markdown("**Dựa vào đâu?**")
+        for source, detail in rows:
+            st.text(f"{source} — {plain_text(detail)}")
 
 
 def render_details(filename, result):
@@ -266,6 +231,13 @@ def render_details(filename, result):
     if report := result["report"]:
         st.caption(f"Mô hình AI · {report['model']}")
         st.text("Mã bằng chứng — " + ", ".join(report["evidence_ids"]))
+        if explanation := report.get("explanation") or report.get("assessment"):
+            st.text(plain_text(explanation))
+        if static_assessment := report.get("static_assessment"):
+            st.text(plain_text(static_assessment))
+        if limit := report.get("missing_information"):
+            st.caption("Giới hạn của lượt kiểm tra")
+            st.text(plain_text(limit))
     elif result["report_notice"]:
         st.caption("AI chưa trả được phần giải thích.")
     for item in result["evidence"]:
@@ -323,12 +295,12 @@ def render_result(filename, result):
             if advice:
                 st.markdown(f"**{advice}**")
         if result["status"] != "unavailable":
-            with st.expander("Xem AI và bằng chứng"), st.container(key="explanation_card"):
+            with st.expander("Xem AI và bằng chứng"), st.container(key="explanation_card", gap="small"):
                 render_explanation(result)
+            with st.expander("Chi tiết kỹ thuật"):
                 if (signature := result["signature"]) and not signature["simulated"] and signature["source"]:
                     st.link_button("Đọc cảnh báo gốc", signature["source"])
                 render_sandbox(result)
-                st.divider()
                 render_details(filename, result)
 
 

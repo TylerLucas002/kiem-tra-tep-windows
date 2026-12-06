@@ -42,6 +42,7 @@ class TestReviewGrounding(unittest.TestCase):
         proposal = proposed_review("suspicious", "FLAG1", secondary="GHIDRA")
         review = validate_review(proposal, context)
         self.assertEqual(review["verdict"], "suspicious")
+        self.assertEqual(review["supporting_evidence"], "FLAG1")
         self.assertEqual(review["evidence_ids"], ["AV", "FLAG1", "GHIDRA"])
         self.assertIn("Khi đọc cấu trúc tệp", review["assessment"])
         self.assertNotIn("Ghidra", review["assessment"])

@@ -1,6 +1,6 @@
 # Kiểm tra tệp virus
 
-Chọn tệp để web tự quét. Ô tải trực tiếp nhận tối đa 200 MB. Mở **Tệp lớn hơn 200 MB** để gửi tệp đến 500 MB theo từng phần. Mở **Xem AI và bằng chứng** để đọc nhận định và kết quả từng bước.
+Chọn tệp để web tự quét. Ô tải trực tiếp nhận tối đa 200 MB. Mở **Tệp lớn hơn 200 MB** để gửi tệp đến 500 MB theo từng phần. Mở **Xem AI và bằng chứng** để đọc nhận định ngắn và **Chi tiết kỹ thuật** để xem kết quả từng bước.
 
 ## Luồng phân tích
 
@@ -17,17 +17,17 @@ Mở [web công khai](https://kiem-tra-tep-windows.streamlit.app/) rồi mở **
 
 | Ca thử | Bấm trên web | Điểm cần chỉ khi trình bày |
 | --- | --- | --- |
-| EICAR | **Thử bộ quét bằng EICAR** | ClamAV nhận ra mẫu thử chuẩn. **Xem AI và bằng chứng** hiện `Eicar-Test-Signature` và nhận định **Mẫu kiểm thử lành**. |
+| EICAR | **Thử bộ quét bằng EICAR** | ClamAV nhận ra mẫu thử chuẩn. **Xem AI và bằng chứng** hiện nhận định **Mẫu kiểm thử lành**. Tên dấu hiệu ClamAV nằm trong **Chi tiết kỹ thuật**. |
 | Tệp có dấu hiệu đáng ngờ | Chọn **Cần kiểm tra thêm** rồi bấm **Kiểm tra mẫu này** | ClamAV chưa phát hiện mã độc. Bộ đọc PE thấy vùng `.lab` có cả quyền ghi và chạy. AI nhận định **Có dấu hiệu đáng ngờ** và để loại là **Chưa xác định**. Trong chi tiết, Ghidra qua MCP ghi nhận lời gọi `GetSystemMetrics` trong chương trình đọc chiều rộng màn hình. |
 | Trojan mô phỏng | **Thử mô phỏng Trojan** | ClamAV chưa phát hiện mã độc. AI chọn **Trojan** trong ca mô phỏng vì dấu vân tay của tệp lành khớp **DEMO-02**, mục thử có nhãn Trojan. |
 
-Trong **Xem AI và bằng chứng** của hai tệp Windows, có dòng `analyze_uploaded_pe`, các hàm được gọi trực tiếp và tên mô hình Qwen. EICAR dùng làm mẫu thử nhận diện antivirus. [Tệp kiểm thử EICAR](https://www.eicar.org/download-anti-malware-testfile/)
+Trong **Chi tiết kỹ thuật** của hai tệp Windows, có dòng `analyze_uploaded_pe`, các hàm được gọi trực tiếp và tên mô hình Qwen. EICAR dùng làm mẫu thử nhận diện antivirus. [Tệp kiểm thử EICAR](https://www.eicar.org/download-anti-malware-testfile/)
 
 - Trong **Thêm mẫu để thử**, có thể tải tệp Trojan mô phỏng rồi thử lại bằng ô tải lên. **Chưa thấy dấu hiệu** trong danh sách thử dùng tệp `hello.exe` để so sánh.
 - Mở **Thêm mẫu để thử** để thử mẫu đọc kích thước màn hình hoặc chọn mẫu minh họa cho Akira, LummaC2 hoặc AsyncRAT. Ba tệp mô phỏng theo họ được tạo từ `samples/demo_family.c`, mỗi tệp chỉ in một dòng nhãn và có SHA-256 riêng trong kho mô phỏng.
 - **Xem thông tin mẫu đã biết** tra một SHA-256 đã công bố của họ được chọn. Kho hiện có 21 chữ ký công khai cho 3 họ mã độc. [Akira, 10 mã Windows từ CISA](https://www.cisa.gov/sites/default/files/2024-04/aa24-109a-stopransomware-akira-ransomware_2.pdf#page=7) · [LummaC2, 4 mã từ bảng 6 của FBI và CISA](https://www.fbi.gov/file-repository/cyber-alerts/threat-actors-deploy-lummac2-malware-to-exfiltrate-sensitive-data-from-organizations-052125.pdf#page=9) · [AsyncRAT, 7 mã từ mục AsyncRAT của Unit 42](https://unit42.paloaltonetworks.com/dll-hijacking-techniques/)
 - Có thể suy luận một số khả năng từ import và đường gọi đã đọc. Phân tích tĩnh trong luồng này không chứng minh một hành vi đã xảy ra và không phủ được mọi hàm hoặc biến thể.
-- **Xem AI và bằng chứng** hiển thị nhận định, nguồn dữ liệu, thông tin còn thiếu và nút tải bản sao. Tệp có dấu hiệu bất thường có thể nhận cảnh báo mà loại mã độc vẫn là **Chưa xác định**.
+- **Xem AI và bằng chứng** hiển thị nhận định và bằng chứng chính. **Chi tiết kỹ thuật** có giới hạn của lượt quét, bảng kết quả và nút tải bản sao.
 
 ### Đọc bảng kết quả
 
