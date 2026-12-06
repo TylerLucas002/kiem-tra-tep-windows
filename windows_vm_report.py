@@ -14,19 +14,22 @@ def load_windows_demo_report(digest, path=REPORT_PATH):
 
     try:
         evidence = json.loads(path.read_text(encoding="utf-8"))
-        run_id = evidence["run_id"]
-        if (
-            evidence["sha256"] != digest or evidence["os"] != "Windows"
-            or type(run_id) is not int or run_id <= 0
-            or evidence["stdout"] != "WINDOWS_VM_DEMO"
-            or evidence["file_name"] != "windows-demo-note.txt"
-            or evidence["file_content"] != "WINDOWS_DEMO_NOTE"
-            or type(evidence["exit_code"]) is not int or evidence["exit_code"] != 0
-        ):
-            raise ValueError("Windows evidence does not match the approved test")
+        return observed_windows_behavior(evidence)
     except (OSError, ValueError, KeyError, TypeError):
         return {"kind": "windows_vm_demo", "status": "no_report", "detail": "Chưa có báo cáo lần chạy Windows hợp lệ cho mẫu này."}
 
+def observed_windows_behavior(evidence, *, expected_run_id=None):
+    run_id = evidence["run_id"]
+    if (
+        evidence["sha256"] != WINDOWS_DEMO_SHA256 or evidence["os"] != "Windows"
+        or type(run_id) is not int or run_id <= 0
+        or (expected_run_id is not None and run_id != expected_run_id)
+        or evidence["stdout"] != "WINDOWS_VM_DEMO"
+        or evidence["file_name"] != "windows-demo-note.txt"
+        or evidence["file_content"] != "WINDOWS_DEMO_NOTE"
+        or type(evidence["exit_code"]) is not int or evidence["exit_code"] != 0
+    ):
+        raise ValueError("Windows evidence does not match the approved test")
     return {
         "kind": "windows_vm_demo", "status": "completed", "run_url": f"{RUN_URL}{run_id}",
         "detail": (

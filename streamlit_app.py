@@ -7,6 +7,7 @@ import re
 import secrets
 import sqlite3
 import string
+from time import monotonic
 
 import streamlit as st
 
@@ -23,6 +24,7 @@ from signatures import FAMILY_DEMOS, MALWARE_FAMILIES, TROJAN_DEMO_FILE, TROJAN_
 from storage import list_scans, load_scan, lookup_signature, prepare_store, published_zip_bomb, save_scan, update_scan_report
 from upload_parts import UploadParts, read_part
 from vendor_report import MAX_REPORT_BYTES, VENDOR_CATEGORIES, lookup_vendor_report, parse_vendor_report, vendor_findings
+from windows_demo_actions import WindowsDemoActions, WindowsDemoError
 from windows_vm_report import WINDOWS_DEMO_FILE
 
 HERE = Path(__file__).resolve().parent
@@ -31,7 +33,7 @@ QUICK_SAMPLES = {
     "Chưa thấy dấu hiệu": ("hello.exe", "Tệp chỉ in một dòng chữ."),
     "Cần kiểm tra thêm": ("demo_can_kiem_tra.exe", "Tệp lành có một dấu hiệu để thử phần cảnh báo và giải thích của AI."),
     "Chạy mẫu lành trong sandbox": (DEMO_FILE, "Xem tệp Windows lành ghi thông điệp vào bộ nhớ ảo và kết thúc."),
-    "Xem mẫu lành chạy trên máy ảo Windows": (WINDOWS_DEMO_FILE, "Xem thông điệp và tệp mà mẫu đã tạo trong một lần chạy Windows riêng."),
+    "Xem báo cáo Windows đã lưu": (WINDOWS_DEMO_FILE, "Xem thông điệp và tệp mà mẫu đã tạo trong một lần chạy trước."),
 }
 MORE_SAMPLES = {
     "Chỉ đọc kích thước màn hình": ("entry_import_demo.exe", "Thử xem web đọc được chức năng này từ tệp."),
@@ -498,6 +500,75 @@ def choose_sample(samples, key, label):
     return (sample_data, filename) if selected else None
 
 
+@st.cache_resource
+def windows_actions_client(token):
+    return WindowsDemoActions(token)
+
+
+@st.fragment(run_every="5s")
+def poll_windows_demo(client):
+    demo = st.session_state["windows_demo"]
+    if monotonic() >= demo["deadline"]:
+        demo["error"] = "Chưa nhận được báo cáo trong vòng 6 phút. Có thể kiểm tra lượt chạy trên GitHub Actions."
+    else:
+        try:
+            demo["sandbox"] = client.report(demo["id"])
+        except WindowsDemoError as error:
+            demo["error"] = str(error)
+        except OSError:
+            st.caption("Kết nối GitHub chậm. Web sẽ tiếp tục kiểm tra.")
+    if demo.get("sandbox") or demo.get("error"):
+        st.rerun()
+    st.info(f"Đang chờ máy ảo Windows trả kết quả · Lượt {demo['id']}")
+
+
+def render_windows_demo():
+    token = configured_key("GITHUB_WINDOWS_DEMO_TOKEN")
+    demo = st.session_state.get("windows_demo")
+    active = bool(demo and not demo.get("sandbox") and not demo.get("error"))
+    started = st.button("Chạy mẫu trên Windows", key="windows_demo_start", disabled=not token or active)
+    st.caption("Chạy một mẫu lành có sẵn trên GitHub Actions và xem AI giải thích hành vi.")
+    if not token:
+        st.caption("Web chưa kết nối quyền chạy GitHub Actions.")
+        return
+    client = windows_actions_client(token)
+    if started:
+        try:
+            run_id = client.dispatch()
+        except WindowsDemoError as error:
+            st.warning(str(error))
+        except OSError:
+            st.warning("Kết nối GitHub bị gián đoạn. Web chưa xác nhận được yêu cầu chạy mẫu.")
+        else:
+            st.session_state["windows_demo"] = {"id": run_id, "deadline": monotonic() + 360}
+            st.rerun()
+    if not demo:
+        return
+    if active:
+        poll_windows_demo(client)
+        return
+    if demo.get("error"):
+        st.warning(demo["error"])
+        return
+    sandbox = demo["sandbox"]
+    observed_at = datetime.fromisoformat(sandbox["observed_at"]).astimezone(LOCAL_TIME)
+    st.success(f"Đã chạy trên Windows · Lượt {demo['id']} · {observed_at:%H:%M:%S %d/%m/%Y} (giờ Việt Nam)")
+    st.write(sandbox["detail"])
+    st.link_button("Xem nhật ký GitHub Actions", sandbox["run_url"])
+    if "review" not in demo:
+        with st.spinner("AI đang giải thích hành vi vừa ghi nhận…"):
+            demo["review"], demo["review_notice"] = generate_report(
+                {"sandbox": sandbox, "antivirus": {"status": "not_run"}, "signature": None, "evidence": []},
+                configured_key("GROQ_API_KEY"), os.environ.get("PE_OLLAMA_URL", ""),
+            )
+    if review := demo["review"]:
+        st.markdown("**AI giải thích kết quả**")
+        st.text(plain_text(review["assessment"]))
+        st.caption(f"{review['model']} · Bằng chứng từ lượt chạy {demo['id']}")
+    else:
+        st.caption(demo["review_notice"])
+
+
 def render_published_lookup():
     public_family = st.selectbox("Chọn tên mã độc", list(MALWARE_FAMILIES))
     if not st.button("Xem thông tin mẫu đã biết"):
@@ -556,6 +627,8 @@ def render_scan(visitor):
         with trojan:
             trojan_scan = st.button("Thử mô phỏng Trojan", key="trojan_scan", width="stretch")
             st.caption("Xem AI phân loại theo nhãn mô phỏng của một tệp lành.")
+        st.divider()
+        render_windows_demo()
         st.divider()
         quick_scan = choose_sample(QUICK_SAMPLES, "quick", "Chọn kết quả muốn thử")
     with st.expander("Thêm mẫu để thử", icon=":material/folder_open:"):

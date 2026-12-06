@@ -35,7 +35,7 @@ Trong **Chi tiết kỹ thuật** của hai tệp Windows, chỉ dòng `analyze_
 - Khi ClamAV hết thời gian, web tự tra báo cáo VirusTotal nếu `VIRUSTOTAL_API_KEY` được cấu hình trong Secrets của Streamlit hoặc biến môi trường. Lệnh tra cứu chỉ gửi SHA-256 của tệp để lấy báo cáo đã có. Web xác nhận báo cáo đúng SHA-256 trước khi gửi bằng chứng tóm tắt cho AI. Mục **Đối chiếu nhiều bộ quét với VirusTotal** cũng hỗ trợ tra cứu thủ công và nhập báo cáo JSON API v3 có `last_analysis_results`. [Get a file report](https://docs.virustotal.com/reference/file-info)
 - Khi tra cứu được báo cáo VirusTotal, web dùng cùng SHA-256 để đọc báo cáo hành vi có sẵn từ sandbox của VirusTotal. Web hiển thị các hoạt động được ghi nhận và chuyển bản tóm tắt cho AI. Nếu API thiếu báo cáo hoặc chưa cấp quyền đọc, kết quả ghi rõ trạng thái này. [Báo cáo hành vi VirusTotal](https://docs.virustotal.com/reference/get-all-behavior-reports-for-a-file)
 - Chọn **Thử bằng tệp có sẵn → Chạy mẫu lành trong sandbox** để chạy `sandbox_demo.exe`. Web chỉ đưa đúng SHA-256 của mẫu lành này vào bộ giả lập x64, với giới hạn số lệnh và thời gian. AI nhận kết quả đọc từ bộ nhớ ảo sau khi mẫu chạy. Tệp Windows bất kỳ vẫn được quét tĩnh và có thể đối chiếu báo cáo hành vi theo SHA-256.
-- Chọn **Thử bằng tệp có sẵn → Xem mẫu lành chạy trên máy ảo Windows** để xem báo cáo của `windows_vm_demo.exe`. Báo cáo lấy từ một lần chạy mẫu đã xác minh SHA-256 trên máy ảo GitHub Actions. Web khớp SHA-256 và dùng báo cáo đã lưu để AI giải thích thông điệp, tệp tạo ra và mã thoát được quan sát. [Nhật ký lần chạy](https://github.com/TylerLucas002/kiem-tra-tep-windows/actions/runs/47670073926)
+- Chọn **Thử bằng tệp có sẵn → Chạy mẫu trên Windows** để chạy mới `windows_vm_demo.exe` qua GitHub Actions. Workflow xác minh SHA-256 của mẫu có sẵn, chạy trên máy Windows tạm thời và gửi báo cáo của đúng lượt chạy về để AI giải thích. Mục **Xem báo cáo Windows đã lưu** mở một lượt chạy trước. [Nhật ký lượt chạy đã lưu](https://github.com/TylerLucas002/kiem-tra-tep-windows/actions/runs/47670073926)
 - Mỗi lượt tải tính và đối chiếu SHA-256 trước khi quét. Nếu trùng mẫu ZIP bomb `42.zip` (ZOD), web ghi nhận mẫu dựa trên chữ ký và dừng trước ClamAV và bộ đọc ZIP. AI giải thích dựa trên mã khớp. Có thể thử phần giải thích bằng **Thêm mẫu để thử → Zip bomb → Xem thông tin mẫu đã biết**.
 - Với ZIP nhỏ chưa khớp chữ ký, web đọc bảng thông tin bên ngoài để ghi nhận nội dung có khóa, nhiều ZIP có khóa bên trong hoặc dung lượng bung ra khai báo bất thường. Cảnh báo dựa trên cấu trúc của ZIP lạ cần được kiểm tra thêm.
 - Lượt ClamAV thường có tối đa 3 phút, 10.000 mục và 750 MB dữ liệu. Tệp Windows từ 128 MiB trở lên có chữ ký hợp lệ và trùng SHA-256 trong WinGet được quét tới 10 phút, 150.000 mục và 1.536 MB dữ liệu. Khi chạm giới hạn, bảng ghi rõ phần kiểm tra còn thiếu. Web giữ kết quả VirusTotal cho lượt quét kỹ để AI có thể đối chiếu cả khi ClamAV hoàn tất.
@@ -54,6 +54,8 @@ Khi có khóa Groq, web dùng model `openai/gpt-oss-20b`. Có thể tạo khóa 
 ```toml
 GROQ_API_KEY = "DAN_KHOA_CUA_EM_VAO_DAY"
 ```
+
+Để bật nút **Chạy mẫu trên Windows**, thêm `GITHUB_WINDOWS_DEMO_TOKEN` vào **Manage app → Settings → Secrets**. Dùng fine-grained token chỉ cấp quyền **Actions: Read and write** cho repo này. Web gửi yêu cầu chạy workflow trên nhánh `main`, nhận báo cáo theo mã lượt chạy và có khoảng nghỉ giữa hai lần bấm. [Quyền của API chạy workflow](https://docs.github.com/en/rest/actions/workflows#create-a-workflow-dispatch-event)
 
 ## Chạy trên Windows
 

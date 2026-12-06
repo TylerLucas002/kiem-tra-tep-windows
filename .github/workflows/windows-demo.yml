@@ -2,6 +2,10 @@ name: Windows VM benign demo
 
 on: workflow_dispatch
 
+concurrency:
+  group: windows-benign-demo
+  cancel-in-progress: false
+
 permissions:
   contents: read
 
@@ -58,6 +62,7 @@ jobs:
           $evidence = [ordered]@{
             sha256 = $hash
             run_id = [long]$env:GITHUB_RUN_ID
+            observed_at = [DateTimeOffset]::UtcNow.ToString('o')
             os = $env:RUNNER_OS
             stdout = $stdout
             file_name = 'windows-demo-note.txt'
@@ -65,3 +70,11 @@ jobs:
             exit_code = $exitCode
           }
           Write-Output ('WINDOWS_DEMO_EVIDENCE=' + ($evidence | ConvertTo-Json -Compress))
+          $evidence | ConvertTo-Json | Set-Content -Encoding utf8NoBOM -LiteralPath (Join-Path $env:RUNNER_TEMP 'windows_vm_demo_report.json')
+      - name: Publish the observed behavior
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: windows-benign-demo-report
+          path: ${{ runner.temp }}/windows_vm_demo_report.json
+          if-no-files-found: error
+          retention-days: 1
