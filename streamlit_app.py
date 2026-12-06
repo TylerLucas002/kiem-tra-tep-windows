@@ -12,10 +12,11 @@ import streamlit as st
 
 from antivirus import fetch_eicar
 from behaviors import PLAIN_INDICATORS
-from llm_review import MALWARE_TYPE_LABELS, VERDICT_LABELS, is_trojan_demo
+from llm_review import MALWARE_TYPE_LABELS, VERDICT_LABELS
+from release_provenance import OCCT_DOCS, occt_purpose
 from sandbox_demo import DEMO_FILE
 from scan_limits import MAX_DIRECT_UPLOAD_MB, MAX_UPLOAD_BYTES, MAX_UPLOAD_MB, UPLOAD_PART_BYTES
-from scan_outcomes import CHECK_LABELS, LIMITED_CHECKS, review_evidence, scan_rows, scan_summary
+from scan_outcomes import CHECK_LABELS, LIMITED_CHECKS, review_evidence, review_gap, scan_rows, scan_summary
 from scan_service import check_upload, generate_report, known_zip_bomb_result, scan_staged_file
 from signatures import FAMILY_DEMOS, MALWARE_FAMILIES, TROJAN_DEMO_FILE, ZIP_BOMB_TYPE
 from storage import list_scans, load_scan, local_scan_record, lookup_signature, prepare_store, published_zip_bomb, save_scan
@@ -168,25 +169,18 @@ def plain_text(text):
 
 
 def render_explanation(result):
-    report = result.get("report")
+    report = result.get("report") or {}
     if not report:
         st.caption(result.get("report_notice") or "Chưa có nhận định từ AI cho lần kiểm tra này.")
-        return
-    st.markdown("**AI thấy gì?**")
-    verdict = report.get("verdict")
-    category = report.get("malware_type", "unknown")
-    finding = VERDICT_LABELS.get(verdict) or report.get("assessment", "Xem bằng chứng trong báo cáo đã lưu.")
-    if is_trojan_demo(result) and report.get("simulated_type") == "trojan":
-        finding = "Nhận ra nhãn Trojan trong ca mô phỏng."
-    elif verdict == "suspicious":
-        finding = "Có dấu hiệu đáng ngờ, chưa đủ bằng chứng để xác nhận mã độc."
-    elif verdict == "malware_likely" and category != "unknown" and category in MALWARE_TYPE_LABELS:
-        finding = f"Loại mã độc nghi ngờ · {MALWARE_TYPE_LABELS[category]}"
-    st.text(plain_text(finding))
-    if rows := review_evidence(result):
-        st.markdown("**Dựa vào đâu?**")
-        for source, detail in rows:
-            st.text(f"{source} — {plain_text(detail)}")
+    st.markdown("**Tệp có thể làm gì?**")
+    capability = report.get("capability") or occt_purpose(result) or "Chưa xác định được chức năng từ phần tệp đã đọc."
+    st.text(plain_text(capability))
+    st.markdown("**Web đã ghi nhận gì?**")
+    rows = review_evidence(result) or [("Lượt kiểm tra", "Chưa có bằng chứng đủ rõ để tóm tắt.")]
+    for source, detail in rows:
+        st.text(f"{source} — {plain_text(detail)}")
+    st.markdown("**Còn thiếu gì?**")
+    st.text(review_gap(result))
 
 
 def render_details(filename, result):
@@ -194,6 +188,8 @@ def render_details(filename, result):
     release = result.get("winget") or {}
     if release.get("status") == "matched":
         st.link_button("Xem nguồn đối chiếu WinGet", release["source"])
+    if occt_purpose(result):
+        st.link_button("Xem chức năng OCCT từ OCBASE", OCCT_DOCS)
     if result["bits"]:
         st.caption(f"Tệp Windows · {result['bits']}-bit · {result['size']:,} byte")
     else:
@@ -230,7 +226,15 @@ def render_details(filename, result):
         st.caption(result["ghidra_notice"])
     if report := result["report"]:
         st.caption(f"Mô hình AI · {report['model']}")
+        if verdict := VERDICT_LABELS.get(report.get("verdict")):
+            st.text(verdict)
+        if simulated := report.get("simulated_type"):
+            st.text(f"Loại mô phỏng — {MALWARE_TYPE_LABELS[simulated]}")
+        elif report.get("malware_type") in MALWARE_TYPE_LABELS and report["malware_type"] != "unknown":
+            st.text(f"Loại nghi ngờ — {MALWARE_TYPE_LABELS[report['malware_type']]}")
         st.text("Mã bằng chứng — " + ", ".join(report["evidence_ids"]))
+        if capability_source := report.get("capability_evidence"):
+            st.text(f"Căn cứ về chức năng — {capability_source}")
         if explanation := report.get("explanation") or report.get("assessment"):
             st.text(plain_text(explanation))
         if static_assessment := report.get("static_assessment"):

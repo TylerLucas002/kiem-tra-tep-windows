@@ -1,5 +1,6 @@
 from antivirus import CLAMAV_LIMIT_REASONS, ENGINE_MESSAGES
 from behaviors import PROCESS_INDICATOR, SECTION_INDICATOR
+from release_provenance import occt_purpose
 from scan_limits import MAX_CLAMAV_FILES, MAX_CLAMAV_SCAN_MB, MAX_PE_ANALYSIS_MB, MAX_UPLOAD_MB
 from signatures import ZIP_BOMB_TYPE
 
@@ -84,6 +85,16 @@ def scan_summary(result):
 def review_evidence(result):
     report = result.get("report") or {}
     cited = report.get("evidence_ids") or []
+    antivirus = result.get("antivirus") or {}
+    av_detail = "Bộ quét hết thời gian." if antivirus.get("reason") == "timeout" else AV_FINDINGS.get(antivirus.get("status"))
+    if occt_purpose(result):
+        release = result["winget"]
+        rows = [("Nguồn tệp", f"Khớp OCCT {release['version']} trên WinGet, chữ ký OCBASE hợp lệ.")]
+        if av_detail:
+            rows.append(("ClamAV", av_detail))
+        return rows
+    if not cited and av_detail:
+        return [("ClamAV", av_detail)]
     primary = report.get("supporting_evidence") or next((code for code in cited if code.startswith("FLAG")), None)
     codes = dict.fromkeys((primary, "AV", *cited))
     facts = {item["id"]: item["detail"] for item in result.get("evidence", [])}
@@ -91,10 +102,9 @@ def review_evidence(result):
     for code in codes:
         if code not in cited:
             continue
-        if code == "AV" and (antivirus := result.get("antivirus")):
-            detail = "Bộ quét hết thời gian." if antivirus.get("reason") == "timeout" else AV_FINDINGS.get(antivirus.get("status"))
-            if detail:
-                rows.append(("ClamAV", detail))
+        if code == "AV":
+            if av_detail:
+                rows.append(("ClamAV", av_detail))
         elif code == "SANDBOX" and (sandbox := result.get("sandbox")):
             rows.append(("Lần chạy mẫu", sandbox["detail"]))
         elif detail := facts.get(code):
@@ -103,6 +113,26 @@ def review_evidence(result):
         if len(rows) == 2:
             break
     return rows
+
+
+def review_gap(result):
+    antivirus = result.get("antivirus") or {}
+    signature = result.get("signature") or {}
+    if antivirus.get("status") == "test" or signature.get("simulated"):
+        return "Mẫu lành này chỉ minh họa cách kiểm tra."
+    if (result.get("sandbox") or {}).get("status") == "completed":
+        return "Chỉ ghi nhận hành vi trong lần chạy mẫu này."
+    if signature.get("type") == ZIP_BOMB_TYPE:
+        return "Chưa đọc nội dung bên trong tệp nén."
+    if antivirus.get("status") in {"partial", "unavailable"}:
+        if result.get("bits"):
+            return "Chưa quét đủ và chưa quan sát tệp khi chạy."
+        return "Một phần của tệp vẫn chưa được quét."
+    if result.get("bits"):
+        if result.get("pe_state") == "headers":
+            return "Bước đọc cấu trúc chỉ xem phần đầu. Chưa quan sát tệp khi chạy."
+        return "Chưa quan sát tệp khi chạy."
+    return "Nhận định dựa trên phần dữ liệu đã kiểm tra."
 
 
 def antivirus_detail(antivirus):

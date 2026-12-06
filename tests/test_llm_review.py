@@ -39,6 +39,7 @@ class TestReviewGrounding(unittest.TestCase):
         self.assertNotIn("SHA", facts)
         self.assertEqual(schema["properties"]["malware_type"]["enum"], ["unknown"])
         self.assertEqual(schema["properties"]["supporting_evidence"]["enum"], ["FLAG1"])
+        self.assertEqual(schema["properties"]["capability_evidence"]["enum"], ["GetSystemMetrics"])
         proposal = proposed_review("suspicious", "FLAG1", secondary="GHIDRA")
         review = validate_review(proposal, context)
         self.assertEqual(review["verdict"], "suspicious")
@@ -46,6 +47,8 @@ class TestReviewGrounding(unittest.TestCase):
         self.assertEqual(review["evidence_ids"], ["AV", "FLAG1", "GHIDRA"])
         self.assertIn("Khi đọc cấu trúc tệp", review["assessment"])
         self.assertNotIn("Ghidra", review["assessment"])
+        proposal["capability_evidence"] = "GetSystemMetrics"
+        self.assertIn("có thể đọc kích thước màn hình", validate_review(proposal, context)["capability"])
         proposal["explanation"] = "Một phần của tệp vừa có thể bị sửa, vừa có thể chạy như lệnh."
         self.assertEqual(validate_review(proposal, context)["explanation"], proposal["explanation"])
         proposal["explanation"] = "FLAG1 cho biết có dữ liệu có thể bị sửa và có thể được"

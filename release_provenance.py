@@ -20,6 +20,8 @@ GITHUB_REPO = "https://github.com/microsoft/winget-pkgs/blob/master"
 GITHUB_CONTENTS = "https://api.github.com/repos/microsoft/winget-pkgs/contents"
 GITHUB_RAW = "https://raw.githubusercontent.com/microsoft/winget-pkgs/master"
 RECENT_VERSIONS = 6
+OCCT_PACKAGE = "OCBase.OCCT.Personal"
+OCCT_DOCS = "https://ocbase.com/occt"
 
 
 @dataclass(frozen=True)
@@ -36,7 +38,7 @@ class WingetPackage:
 
 
 WINGET_PACKAGES = (
-    WingetPackage("OCBase.OCCT.Personal", "OCCT Personal", "OCBASE", "17.2.7.0"),
+    WingetPackage(OCCT_PACKAGE, "OCCT Personal", "OCBASE", "17.2.7.0"),
     WingetPackage("Notepad++.Notepad++", "Notepad++", "Notepad++", "8.9.9.1"),
     WingetPackage("VideoLAN.VLC", "VLC", "VideoLAN", "3.0.24"),
     WingetPackage("Python.Python.3.14", "Python 3.14", "Python Software Foundation", "3.14.10"),
@@ -170,6 +172,12 @@ def verified_release(result):
         and bool(publisher)
         and publisher.casefold() == (release.get("publisher") or "").casefold()
     )
+
+
+def occt_purpose(result):
+    if verified_release(result) and result["winget"].get("package") == OCCT_PACKAGE:
+        return "Theo OCBASE, OCCT có thể tạo tải cao cho CPU, GPU hoặc RAM để thử độ ổn định của máy."
+    return None
 
 
 if __name__ == "__main__":

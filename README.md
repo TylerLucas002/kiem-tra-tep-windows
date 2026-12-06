@@ -27,7 +27,7 @@ Trong **Chi tiết kỹ thuật** của hai tệp Windows, có dòng `analyze_up
 - Mở **Thêm mẫu để thử** để thử mẫu đọc kích thước màn hình hoặc chọn mẫu minh họa cho Akira, LummaC2 hoặc AsyncRAT. Ba tệp mô phỏng theo họ được tạo từ `samples/demo_family.c`, mỗi tệp chỉ in một dòng nhãn và có SHA-256 riêng trong kho mô phỏng.
 - **Xem thông tin mẫu đã biết** tra một SHA-256 đã công bố của họ được chọn. Kho hiện có 21 chữ ký công khai cho 3 họ mã độc. [Akira, 10 mã Windows từ CISA](https://www.cisa.gov/sites/default/files/2024-04/aa24-109a-stopransomware-akira-ransomware_2.pdf#page=7) · [LummaC2, 4 mã từ bảng 6 của FBI và CISA](https://www.fbi.gov/file-repository/cyber-alerts/threat-actors-deploy-lummac2-malware-to-exfiltrate-sensitive-data-from-organizations-052125.pdf#page=9) · [AsyncRAT, 7 mã từ mục AsyncRAT của Unit 42](https://unit42.paloaltonetworks.com/dll-hijacking-techniques/)
 - Có thể suy luận một số khả năng từ import và đường gọi đã đọc. Phân tích tĩnh trong luồng này không chứng minh một hành vi đã xảy ra và không phủ được mọi hàm hoặc biến thể.
-- **Xem AI và bằng chứng** hiển thị nhận định và bằng chứng chính. **Chi tiết kỹ thuật** có giới hạn của lượt quét, bảng kết quả và nút tải bản sao.
+- **Xem AI và bằng chứng** tóm tắt chức năng có thể có, kết quả đã ghi nhận và dữ liệu còn thiếu. Với tệp khớp bản OCCT Personal có chữ ký hợp lệ của OCBASE, hệ thống đưa thông tin tạo tải theo tài liệu của nhà phát hành vào phần chức năng. **Chi tiết kỹ thuật** có bảng kết quả và nút tải bản sao. [Chức năng OCCT](https://ocbase.com/occt)
 
 ### Đọc bảng kết quả
 

@@ -2,8 +2,8 @@ from dataclasses import dataclass
 import json
 import re
 
-from behaviors import PLAIN_INDICATORS
-from release_provenance import verified_release
+from behaviors import API_BEHAVIORS, PLAIN_INDICATORS
+from release_provenance import occt_purpose, verified_release
 from scan_outcomes import coverage_notes
 from signatures import TROJAN_DEMO_LABEL, ZIP_BOMB_TYPE
 
@@ -32,6 +32,7 @@ MALWARE_TYPE_LABELS = {
 @dataclass(frozen=True)
 class ReviewContext:
     facts: dict[str, str]
+    capabilities: dict[str, str]
     verdicts: list[str]
     finding_sources: set[str]
     type_sources: dict[str, str]
@@ -88,6 +89,10 @@ def evidence_context(result):
     scan_timed_out = antivirus.get("reason") == "timeout"
     signature = result["signature"]
     facts = {item["id"]: item["detail"] for item in result["evidence"] if item["id"] not in {"VT", "SANDBOX"}}
+    if purpose := occt_purpose(result):
+        capabilities = {"OCCT_PURPOSE": purpose}
+    else:
+        capabilities = {code: f"Tệp có thể {API_BEHAVIORS[code]}." for code in facts if code in API_BEHAVIORS}
     coverage = coverage_notes(result) if "pe_state" in result else []
     sandbox = result.get("sandbox") or {}
     demo_kind = sandbox.get("kind")
@@ -196,7 +201,7 @@ def evidence_context(result):
         if item["id"] in facts.keys() - {"AV", "GHIDRA", "PE", "SHA", "CERT", "WINGET", "SANDBOX"} - flags:
             facts[item["id"]] += " Nguồn quan sát — " + item["label"].split(" · ", 1)[-1] + "."
     return ReviewContext(
-        facts, verdicts, finding_sources, type_sources, limit, trojan_demo, verified_origin,
+        facts, capabilities, verdicts, finding_sources, type_sources, limit, trojan_demo, verified_origin,
         scan_timed_out, tuple(coverage),
     )
 
@@ -230,6 +235,8 @@ def make_review_request(context):
         properties["missing_information"] = {"type": "string"}
     if context.explains_local_scan:
         properties["explanation"] = {"type": "string", "minLength": 25, "maxLength": 300}
+    if context.capabilities:
+        properties["capability_evidence"] = {"type": "string", "enum": list(context.capabilities)}
     schema = {"type": "object", "properties": properties, "required": list(properties), "additionalProperties": False}
     data = {
         "verdict_options": {verdict: VERDICT_LABELS[verdict] for verdict in context.verdicts},
@@ -245,8 +252,15 @@ def make_review_request(context):
         data["evidence_for_explanation"] = {
             code: context.facts[code] for code in sorted(context.finding_sources)
         }
+    if context.capabilities:
+        data["possible_capabilities"] = context.capabilities
     type_instruction = "Chọn malware_type theo type_evidence nếu có căn cứ, nếu thiếu chọn unknown. "
     limit_instruction = "" if context.fixed_limit else "missing_information viết lại review_limit bằng một câu. "
+    capability_instruction = (
+        "capability_evidence chọn một mục trong possible_capabilities. Đó là khả năng của tệp, "
+        "dữ liệu hành vi đã quan sát chỉ có trong SANDBOX. "
+        if context.capabilities else ""
+    )
     explanation_instruction = (
         "explanation là một câu tiếng Việt ngắn, kết thúc bằng dấu chấm. "
         "Chỉ diễn giải căn cứ chính trong evidence_for_explanation bằng lời dễ hiểu. "
@@ -281,6 +295,7 @@ def make_review_request(context):
             "Một bước kiểm tra bị lỗi, quá thời gian hoặc không hỗ trợ là thiếu dữ liệu. "
             "Không đoán họ mã độc, cam đoan tệp an toàn hay xem lời gọi là hành vi đã xảy ra. "
             f"{explanation_instruction}"
+            f"{capability_instruction}"
             f"{limit_instruction}Không yêu cầu chạy tệp."
         )},
         {"role": "user", "content": json.dumps(data, ensure_ascii=False)},
@@ -344,6 +359,10 @@ def validate_review(report, context):
         "evidence_ids": list(dict.fromkeys(cited)),
         "supporting_evidence": supporting,
     }
+    capability = report.get("capability_evidence")
+    if isinstance(capability, str) and capability in context.capabilities:
+        review["capability_evidence"] = capability
+        review["capability"] = context.capabilities[capability]
     if context.explains_local_scan and "explanation" in report:
         try:
             explanation = read_model_text(report, "explanation")

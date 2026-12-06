@@ -3,7 +3,7 @@ from unittest.mock import patch
 
 from llm_review import evidence_context, make_review_request, validate_review
 from release_provenance import WINGET_PACKAGES, lookup_winget_release, manifest_hashes, winget_catalog
-from scan_outcomes import provenance_rows
+from scan_outcomes import provenance_rows, review_evidence, review_gap
 
 
 DIGEST = "d" * 64
@@ -70,8 +70,24 @@ Installers:
         self.assertIn(VERSION, report["assessment"])
         self.assertIn("OCBASE", report["assessment"])
         self.assertIn("chưa được quét đầy đủ", report["missing_information"])
+
+        messages, schema = make_review_request(context)
+        self.assertEqual(schema["properties"]["capability_evidence"]["enum"], ["OCCT_PURPOSE"])
+        self.assertIn("tạo tải cao", messages[1]["content"])
+        reviewed = validate_review({
+            "verdict": "inconclusive", "malware_type": "unknown",
+            "supporting_evidence": "AV", "secondary_evidence": "none",
+            "capability_evidence": "OCCT_PURPOSE",
+        }, context)
+        self.assertIn("tạo tải cao", reviewed["capability"])
+        self.assertEqual(review_evidence({**result, "report": reviewed}), [
+            ("Nguồn tệp", f"Khớp OCCT {VERSION} trên WinGet, chữ ký OCBASE hợp lệ."),
+            ("ClamAV", "Bộ quét hết thời gian."),
+        ])
+        self.assertEqual(review_gap({**result, "bits": 64}), "Chưa quét đủ và chưa quan sát tệp khi chạy.")
         result["authenticode"]["publisher"] = "Other publisher"
         self.assertFalse(evidence_context(result).verified_origin)
+        self.assertNotIn("OCCT_PURPOSE", evidence_context(result).capabilities)
         result["authenticode"]["publisher"] = "OCBASE"
         result["antivirus"].update(status="detected", reason=None, signature="Win.Trojan.Example")
         context = evidence_context(result)
