@@ -89,6 +89,11 @@
     background: #0d5649;
   }
   .st-key-upload_card [data-testid="stFileUploaderDropzone"] button p { font-weight: 650; }
+  .st-key-upload_card [data-testid="stFileUploaderDropzone"] button[aria-label="Đổi tệp"]::after {
+    content: "Đổi tệp";
+    margin-inline-start: .35rem;
+    font-weight: 650;
+  }
   .st-key-upload_card [data-testid="stFileUploaderDropzone"] button:focus-visible {
     outline: 2px solid var(--scan-accent);
     outline-offset: 2px;
@@ -159,7 +164,7 @@
       for (const alert of uploader.querySelectorAll("[role='alert']")) {
         translateText(alert, text => {
           if (text.endsWith("files are not allowed.")) return "Web chưa nhận được loại tệp này.";
-          if (text.startsWith("File must be ") || text.startsWith("File exceeds ")) return "Tệp vượt giới hạn tải lên. Hãy chọn tệp nhỏ hơn.";
+          if (text.startsWith("File must be ") || text.startsWith("File exceeds ")) return "Tệp quá lớn cho ô này. Dùng mục Tệp lớn cho tệp đến 500 MB.";
           if (text === "Error: ") return "Lỗi · ";
         });
         if (alert.getAttribute("aria-label") === "Error") {
