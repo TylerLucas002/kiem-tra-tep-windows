@@ -49,6 +49,22 @@ class ScanSummaryTests(TestCase):
         self.assertEqual(rows["Ghidra qua MCP"], "suspicious")
         self.assertEqual(review_evidence(result)[0][0], "Ghidra qua MCP")
 
+    def test_calls_outside_the_entry_chain_need_the_same_caller_for_a_warning(self):
+        first = {"api": "WriteProcessMemory", "caller": "0x140001000", "address": "0x140001020"}
+        second = {"api": "CreateRemoteThread", "caller": "0x140002000", "address": "0x140002040"}
+        ghidra = {"focus_basis": "entry_point", "external_calls": [], "import_call_sites": [first, second]}
+        self.assertEqual(ghidra_indicators(ghidra), [])
+        api = next(item for item in observations({"api_names": [], "indicators": []}, ghidra, None)
+                   if item["id"] == "WriteProcessMemory")
+        self.assertIn("0x140001020", api["label"])
+
+        ghidra["import_call_sites"][1] = {**second, "caller": first["caller"], "address": "0x140001040"}
+        warnings = ghidra_indicators(ghidra)
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("cùng hàm 0x140001000", warnings[0])
+        self.assertIn("WriteProcessMemory tại 0x140001020", warnings[0])
+        self.assertIn("CreateRemoteThread tại 0x140001040", warnings[0])
+
     def test_archive_and_simulation_are_labeled_by_what_was_found(self):
         archive = {"status": "match", "signature": {"type": ZIP_BOMB_TYPE, "simulated": False}}
         simulated = {"status": "match", "signature": {"type": "Trojan", "simulated": True}}

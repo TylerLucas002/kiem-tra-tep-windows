@@ -2,7 +2,7 @@ import json
 import unittest
 
 from antivirus import ENGINE_MESSAGES
-from behaviors import SECTION_INDICATOR, observations
+from behaviors import SECTION_INDICATOR, ghidra_indicators, observations
 from llm_review import evidence_context, make_review_request, validate_review
 from signatures import TROJAN_DEMO_LABEL
 
@@ -28,6 +28,24 @@ def proposed_review(verdict, supporting, malware_type="unknown", secondary="none
 
 
 class TestReviewGrounding(unittest.TestCase):
+    def test_colocated_calls_reach_the_ai_as_static_evidence_without_a_family(self):
+        ghidra = {
+            "focus_basis": "entry_point", "external_calls": [],
+            "import_call_sites": [
+                {"api": "URLDownloadToFileW", "caller": "0x140002400", "address": "0x140002430"},
+                {"api": "CreateProcessW", "caller": "0x140002400", "address": "0x140002490"},
+            ],
+        }
+        pe = {"api_names": [], "indicators": [], "ghidra_indicators": ghidra_indicators(ghidra)}
+        context = evidence_context({
+            "antivirus": {"status": "clear", "signature": None}, "signature": None, **pe,
+            "evidence": [{"id": "AV", "detail": ENGINE_MESSAGES["clear"]}] + observations(pe, ghidra, None),
+        })
+        review = validate_review(proposed_review("suspicious", "FLAG1", secondary="GHIDRA"), context)
+        self.assertEqual(review["malware_type"], "unknown")
+        self.assertEqual(review["evidence_ids"], ["AV", "FLAG1", "GHIDRA"])
+        self.assertIn("URLDownloadToFileW tại 0x140002430", review["assessment"])
+
     def test_pua_cannot_escalate_to_malware_or_a_family(self):
         context = review_context("pua", "PUA.Win.Tool.Trojan-1")
         self.assertEqual((context.verdicts, context.type_sources), (["suspicious"], {}))

@@ -1,3 +1,6 @@
+import re
+
+
 API_BEHAVIORS = {
     "GetSystemMetrics": "đọc kích thước màn hình hoặc thông tin tương tự về Windows",
     "GetComputerNameW": "đọc tên máy tính",
@@ -22,6 +25,19 @@ API_BEHAVIORS = {
 }
 CANONICAL_NAMES = {name.casefold(): name for name in API_BEHAVIORS}
 MONITORED_APIS = frozenset(CANONICAL_NAMES)
+LAUNCH_APIS = {"createprocessa", "createprocessw", "shellexecuteexa", "shellexecuteexw"}
+DOWNLOAD_APIS = {"urldownloadtofilea", "urldownloadtofilew"}
+DEBUG_APIS = {"isdebuggerpresent", "checkremotedebuggerpresent"}
+HTTP_APIS = {"winhttpsendrequest", "internetopenurla", "internetopenurlw"}
+MEMORY_EDIT_APIS = {"writeprocessmemory"}
+REMOTE_THREAD_APIS = {"createremotethread", "createremotethreadex"}
+COLOCATED_CALL_RULES = (
+    (MEMORY_EDIT_APIS, REMOTE_THREAD_APIS),
+    (DOWNLOAD_APIS, LAUNCH_APIS),
+    (DEBUG_APIS, HTTP_APIS, LAUNCH_APIS),
+)
+CALL_SITE_APIS = MONITORED_APIS.union(*(group for rule in COLOCATED_CALL_RULES for group in rule))
+CODE_ADDRESS = re.compile(r"0x[0-9a-f]{1,16}", re.IGNORECASE)
 
 PROCESS_INDICATOR = "Cùng khai báo WriteProcessMemory và CreateRemoteThread. Cần kiểm tra cách chúng được dùng."
 SECTION_INDICATOR = "Có vùng trong tệp vừa cho phép ghi, vừa cho phép thực thi."
@@ -39,16 +55,36 @@ PLAIN_INDICATORS = {
 }
 
 
+def import_call_sites(ghidra):
+    for site in (ghidra or {}).get("import_call_sites", []):
+        if not isinstance(site, dict):
+            continue
+        api, caller, address = (site.get(field) for field in ("api", "caller", "address"))
+        if all(isinstance(value, str) for value in (api, caller, address)):
+            key = api.casefold()
+            if key in CALL_SITE_APIS and CODE_ADDRESS.fullmatch(caller) and CODE_ADDRESS.fullmatch(address):
+                yield key, caller.lower(), address.lower()
+
+
 def ghidra_indicators(ghidra):
+    by_caller = {}
+    for api, caller, address in import_call_sites(ghidra):
+        by_caller.setdefault(caller, {}).setdefault(api, address)
+    for rule in COLOCATED_CALL_RULES:
+        for caller, sites in by_caller.items():
+            candidates = [sorted(sites.keys() & group) for group in rule]
+            if all(candidates):
+                matched = [apis[0] for apis in candidates]
+                details = [f"{CANONICAL_NAMES.get(api, api)} tại {sites[api]}" for api in matched]
+                return [f"Ghidra tìm thấy trong cùng hàm {caller} các lời gọi " + ", ".join(details) + "."]
+
     calls = {name.casefold() for name in (ghidra or {}).get("external_calls", []) if isinstance(name, str)}
-    launches = calls & {"createprocessa", "createprocessw", "shellexecuteexa", "shellexecuteexw"}
+    launches = calls & LAUNCH_APIS
     if not launches:
         return []
-    if calls & {"urldownloadtofilea", "urldownloadtofilew"}:
+    if calls & DOWNLOAD_APIS:
         return [DOWNLOAD_LAUNCH_INDICATOR]
-    if calls & {"isdebuggerpresent", "checkremotedebuggerpresent"} and calls & {
-        "winhttpsendrequest", "internetopenurla", "internetopenurlw",
-    }:
+    if calls & DEBUG_APIS and calls & HTTP_APIS:
         return [DEBUG_NETWORK_LAUNCH_INDICATOR]
     return []
 
@@ -65,6 +101,10 @@ def observations(pe, ghidra, signature):
         items[0]["detail"] = signature["description"]
     if ghidra:
         scope = " Ghidra cũng dò các lời gọi thư viện qua một số hàm liên quan." if "external_calls" in ghidra else ""
+        if "import_call_sites" in ghidra:
+            scope += " Đã tra thêm vị trí gọi các hàm Windows đã chọn trong phần mã nhận diện được."
+        if ghidra.get("import_call_search_limited"):
+            scope += " Việc tra vị trí gọi chỉ hoàn tất một phần."
         items.append({
             "id": "GHIDRA", "label": "Dữ liệu từ Ghidra qua MCP",
             "detail": f"Đã đọc bảng import và lời gọi trực tiếp trong hàm được chọn ({ghidra['focus_basis'] or 'không xác định'}).{scope}",
@@ -75,12 +115,15 @@ def observations(pe, ghidra, signature):
 
     calls = {name.casefold() for name in (ghidra or {}).get("calls", []) if isinstance(name, str)}
     external_calls = {name.casefold() for name in (ghidra or {}).get("external_calls", []) if isinstance(name, str)}
+    located_at = {}
+    for api, _, address in import_call_sites(ghidra):
+        located_at.setdefault(api, address)
     imports = set(pe["api_names"])
     from_ghidra = {
         record["name"].casefold() for record in (ghidra or {}).get("imports", [])
         if isinstance(record.get("name"), str)
     }
-    observed_calls = calls | external_calls
+    observed_calls = calls | external_calls | located_at.keys()
     for key in sorted((observed_calls | imports | from_ghidra) & MONITORED_APIS, key=lambda value: (value not in observed_calls, value)):
         api = CANONICAL_NAMES[key]
         where = "Khai báo trong bảng import"
@@ -88,6 +131,8 @@ def observations(pe, ghidra, signature):
             where = "Lời gọi trực tiếp trong hàm Ghidra đã phân tích"
         elif key in external_calls:
             where = "Lời gọi thư viện trong phần mã Ghidra đã đọc"
+        elif key in located_at:
+            where = f"Lời gọi Ghidra nhận diện tại {located_at[key]}"
         items.append({"id": api, "label": f"{api} · {where}", "detail": f"Có thể {API_BEHAVIORS[api]}."})
     flags = [(indicator, "Cấu trúc tệp") for indicator in pe["indicators"]]
     flags.extend((indicator, "Ghidra qua MCP") for indicator in pe.get("ghidra_indicators", []))

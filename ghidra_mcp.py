@@ -12,7 +12,7 @@ server = FastMCP("Ghidra PE Evidence")
 
 @server.tool()
 def analyze_uploaded_pe() -> dict:
-    """Read entry point, declared imports and selected-function calls from the authorized Windows PE."""
+    """Read the PE entry point, imports, and bounded static call sites for selected Windows APIs."""
     sample = Path(os.environ["PE_MCP_INPUT"])
     if not sample.is_file() or sample.stat().st_size > MAX_PE_ANALYSIS_BYTES:
         raise ValueError("The selected upload is unavailable or too large.")

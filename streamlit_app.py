@@ -12,7 +12,7 @@ from time import monotonic
 import streamlit as st
 
 from antivirus import fetch_eicar
-from behaviors import PLAIN_INDICATORS
+from behaviors import CANONICAL_NAMES, PLAIN_INDICATORS, import_call_sites
 from llm_review import MALWARE_TYPE_LABELS, VERDICT_LABELS
 from release_provenance import OCCT_DOCS, occt_purpose
 from sample_review import SAMPLE_NAME, WAIT_SECONDS, prepare_demo_runtime, start_sample_review
@@ -260,6 +260,14 @@ def render_details(filename, result):
         if "external_calls" in ghidra:
             count = len(ghidra["external_calls"])
             st.caption(f"Đã dò các hàm liên quan, ghi nhận {count} hàm thư viện được gọi trong phần mã đã đọc.")
+        if sites := list(import_call_sites(ghidra)):
+            st.caption("Vị trí gọi hàm Windows tìm được khi đọc mã")
+            st.dataframe([
+                {"Hàm Windows": CANONICAL_NAMES.get(api, api), "Vị trí gọi": address, "Hàm chứa lời gọi": caller}
+                for api, caller, address in sites
+            ], hide_index=True)
+        if ghidra.get("import_call_search_limited"):
+            st.caption("Tìm vị trí gọi hàm Windows mới được một phần.")
     elif result["ghidra_notice"]:
         st.caption(result["ghidra_notice"])
     if report := result["report"]:

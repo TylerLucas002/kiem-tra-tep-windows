@@ -11,6 +11,8 @@ import time
 from urllib.request import Request, urlopen
 import zipfile
 
+from behaviors import CALL_SITE_APIS
+
 HERE = Path(__file__).resolve().parent
 GHIDRA_RELEASE = (
     "https://github.com/NationalSecurityAgency/ghidra/releases/download/Ghidra_12.2_build/ghidra_12.2_PUBLIC_20261016.zip",
@@ -95,6 +97,7 @@ def analyze_pe(sample):
             str(launcher), str(job), "inspection", "-import", str(sample), "-readOnly",
             "-analysisTimeoutPerFile", "28", "-max-cpu", "2", "-log", str(job / "ghidra.log"),
             "-scriptPath", str(HERE / "ghidra_scripts"), "-postScript", "ExportHelloEvidence.java", str(report),
+            ",".join(sorted(CALL_SITE_APIS)),
         ]
         with (job / "console.log").open("wb") as log:
             process = subprocess.Popen(

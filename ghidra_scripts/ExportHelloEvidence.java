@@ -12,15 +12,21 @@ import ghidra.app.util.bin.format.pe.OptionalHeader;
 import ghidra.app.util.bin.format.pe.PortableExecutable;
 import ghidra.program.database.mem.FileBytes;
 import ghidra.program.model.address.Address;
+import ghidra.program.model.listing.Data;
 import ghidra.program.model.listing.Function;
+import ghidra.program.model.listing.Instruction;
+import ghidra.program.model.symbol.Reference;
+import ghidra.program.model.symbol.ReferenceIterator;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayDeque;
 import java.util.Comparator;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
@@ -29,14 +35,18 @@ public class ExportHelloEvidence extends GhidraScript {
     private static final int MAX_ITEMS = 160;
     private static final int MAX_CALL_DEPTH = 4;
     private static final int MAX_FUNCTIONS = 24;
+    private static final int MAX_REFS_PER_TARGET = 96;
+    private static final long IMPORT_SEARCH_BUDGET = 1_500_000_000L;
     private record PeImport(String library, String name) {}
     private record CallNode(Function function, int depth) {}
+    private record ImportCall(String api, String caller, String address) {}
+    private record ImportCallSearch(Set<ImportCall> sites, boolean limited) {}
 
     @Override
     protected void run() throws Exception {
         String[] arguments = getScriptArgs();
-        if (arguments.length != 1) {
-            throw new IllegalArgumentException("Provide one argument: the output JSON path.");
+        if (arguments.length < 1 || arguments.length > 2) {
+            throw new IllegalArgumentException("Provide an output JSON path and optional monitored imports.");
         }
 
         // Read the Windows PE headers and import table from the original file bytes.
@@ -81,6 +91,12 @@ public class ExportHelloEvidence extends GhidraScript {
         evidence.put("calls", focus == null ? List.of() : readCalls(focus));
         if (focus != null) {
             evidence.put("external_calls", readExternalCalls(focus));
+        }
+        if (arguments.length == 2) {
+            Set<String> monitored = new HashSet<>(List.of(arguments[1].split(",")));
+            ImportCallSearch search = readImportCallSites(monitored);
+            evidence.put("import_call_sites", search.sites());
+            evidence.put("import_call_search_limited", search.limited());
         }
 
         Path output = Path.of(arguments[0]).toAbsolutePath();
@@ -154,6 +170,69 @@ public class ExportHelloEvidence extends GhidraScript {
             }
         }
         return externalCalls;
+    }
+
+    private ImportCallSearch readImportCallSites(Set<String> monitored) throws Exception {
+        long deadline = System.nanoTime() + IMPORT_SEARCH_BUDGET;
+        Set<ImportCall> sites = new LinkedHashSet<>();
+        boolean limited = false;
+        var functions = currentProgram.getFunctionManager();
+        var references = currentProgram.getReferenceManager();
+        var listing = currentProgram.getListing();
+        for (Function imported : functions.getExternalFunctions()) {
+            monitor.checkCancelled();
+            if (System.nanoTime() >= deadline) {
+                return new ImportCallSearch(sites, true);
+            }
+            String api = imported.getName().toLowerCase(Locale.ROOT);
+            if (!monitored.contains(api)) {
+                continue;
+            }
+            Set<Address> targets = new LinkedHashSet<>();
+            targets.add(imported.getEntryPoint());
+            Address[] thunks = imported.getFunctionThunkAddresses(true);
+            if (thunks != null) {
+                for (Address address : thunks) {
+                    targets.add(address);
+                }
+            }
+            ReferenceIterator toExternal = references.getReferencesTo(imported.getEntryPoint());
+            for (int count = 0; count < MAX_REFS_PER_TARGET && toExternal.hasNext(); count++) {
+                Address from = toExternal.next().getFromAddress();
+                Data data = listing.getDefinedDataAt(from);
+                if (data != null && data.isPointer()) {
+                    targets.add(from);
+                }
+            }
+            limited |= toExternal.hasNext();
+            for (Address target : targets) {
+                Data data = listing.getDefinedDataAt(target);
+                boolean pointer = data != null && data.isPointer();
+                ReferenceIterator inbound = references.getReferencesTo(target);
+                for (int count = 0; count < MAX_REFS_PER_TARGET && inbound.hasNext(); count++) {
+                    monitor.checkCancelled();
+                    if (System.nanoTime() >= deadline || sites.size() >= MAX_ITEMS) {
+                        return new ImportCallSearch(sites, true);
+                    }
+                    Reference reference = inbound.next();
+                    Address from = reference.getFromAddress();
+                    Instruction instruction = listing.getInstructionAt(from);
+                    if (instruction == null || !instruction.getFlowType().isCall()) {
+                        continue;
+                    }
+                    if (!reference.getReferenceType().isCall() && !(pointer && instruction.getFlowType().isComputed()
+                            && reference.getReferenceType().isRead())) {
+                        continue;
+                    }
+                    Function caller = functions.getFunctionContaining(from);
+                    if (caller != null && !caller.isThunk()) {
+                        sites.add(new ImportCall(api, "0x" + caller.getEntryPoint(), "0x" + from));
+                    }
+                }
+                limited |= inbound.hasNext();
+            }
+        }
+        return new ImportCallSearch(sites, limited);
     }
 
 }
