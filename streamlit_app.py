@@ -255,6 +255,9 @@ def render_details(filename, result):
             st.text(f"Phần mã được xem — {ghidra['function']} ({ghidra['address']})")
         if ghidra.get("calls"):
             st.text("Các hàm được gọi trực tiếp — " + ", ".join(ghidra["calls"]))
+        if "external_calls" in ghidra:
+            count = len(ghidra["external_calls"])
+            st.caption(f"Đã dò các hàm liên quan, ghi nhận {count} hàm thư viện được gọi trong phần mã đã đọc.")
     elif result["ghidra_notice"]:
         st.caption(result["ghidra_notice"])
     if report := result["report"]:

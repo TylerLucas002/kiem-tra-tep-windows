@@ -1,4 +1,4 @@
-// Export the PE entry point, declared imports, and evidence from one function.
+// Export the PE entry point, imports, and a bounded set of statically identified calls.
 // @category Windows File Review
 
 import com.google.gson.GsonBuilder;
@@ -16,7 +16,9 @@ import ghidra.program.model.listing.Function;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayDeque;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -25,7 +27,10 @@ import java.util.TreeSet;
 
 public class ExportHelloEvidence extends GhidraScript {
     private static final int MAX_ITEMS = 160;
+    private static final int MAX_CALL_DEPTH = 4;
+    private static final int MAX_FUNCTIONS = 24;
     private record PeImport(String library, String name) {}
+    private record CallNode(Function function, int depth) {}
 
     @Override
     protected void run() throws Exception {
@@ -74,6 +79,9 @@ public class ExportHelloEvidence extends GhidraScript {
         evidence.put("function", focus == null ? null : focus.getName());
         evidence.put("address", focus == null ? null : "0x" + focus.getEntryPoint());
         evidence.put("calls", focus == null ? List.of() : readCalls(focus));
+        if (focus != null) {
+            evidence.put("external_calls", readExternalCalls(focus));
+        }
 
         Path output = Path.of(arguments[0]).toAbsolutePath();
         String json = new GsonBuilder().setPrettyPrinting().serializeNulls().create().toJson(evidence);
@@ -116,6 +124,36 @@ public class ExportHelloEvidence extends GhidraScript {
             calls.add(callee.getName());
         }
         return calls;
+    }
+
+    private Set<String> readExternalCalls(Function focus) throws Exception {
+        Set<String> externalCalls = new TreeSet<>();
+        Set<Address> visited = new HashSet<>();
+        ArrayDeque<CallNode> queue = new ArrayDeque<>();
+        queue.add(new CallNode(focus, 1));
+        visited.add(focus.getEntryPoint());
+        while (!queue.isEmpty()) {
+            monitor.checkCancelled();
+            CallNode node = queue.remove();
+            List<Function> callees = node.function().getCalledFunctions(monitor).stream()
+                .sorted(Comparator.comparing(Function::getEntryPoint)).limit(MAX_ITEMS).toList();
+            for (Function callee : callees) {
+                Function target = callee.isThunk() ? callee.getThunkedFunction(true) : callee;
+                if (target == null) {
+                    continue;
+                }
+                if (target.isExternal()) {
+                    externalCalls.add(target.getName());
+                    if (externalCalls.size() >= MAX_ITEMS) {
+                        return externalCalls;
+                    }
+                } else if (node.depth() < MAX_CALL_DEPTH && visited.size() < MAX_FUNCTIONS
+                        && visited.add(target.getEntryPoint())) {
+                    queue.add(new CallNode(target, node.depth() + 1));
+                }
+            }
+        }
+        return externalCalls;
     }
 
 }

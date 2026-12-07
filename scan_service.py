@@ -19,7 +19,7 @@ from mcp.client.stdio import stdio_client
 from mcp.types import TextContent
 
 from antivirus import scan_antivirus
-from behaviors import observations, warning_reasons
+from behaviors import ghidra_indicators, observations, warning_reasons
 from cloud_model import REVIEW_TOKENS, run_model
 from llm_review import evidence_context, make_review_request, validate_review
 from release_provenance import lookup_winget_release, verified_release, verify_authenticode
@@ -314,6 +314,7 @@ def scan_staged_file(
     status = av_status if av_flagged else "match" if signature else "no_match"
     result.update(status=status, signature=signature, ghidra=ghidra, ghidra_notice=ghidra_notice, antivirus=antivirus)
     result.update(pe_state=pe_state, ghidra_state=ghidra_state, lookup_failed=bool(lookup_notice))
+    result["ghidra_indicators"] = ghidra_indicators(ghidra)
     result["warning_reasons"] = warning_reasons(result)
     result["evidence"] = observations(result, ghidra, signature)
     if lookup_notice:

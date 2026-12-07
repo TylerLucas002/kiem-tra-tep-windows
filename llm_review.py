@@ -99,10 +99,11 @@ def evidence_context(result):
     sandbox_demo = demo_kind in {"demo", "windows_vm_demo"} and sandbox.get("status") == "completed"
     if sandbox_demo:
         facts["SANDBOX"] = sandbox["detail"] + " Dữ liệu hành vi chỉ phản ánh các lần chạy đã được quan sát."
-    flags = {item["id"] for item in result["evidence"] if item["id"].startswith("FLAG")}
-    for code in flags:
+    flags = {item["id"]: item["label"] for item in result["evidence"] if item["id"].startswith("FLAG")}
+    for code, source in flags.items():
         detail = PLAIN_INDICATORS.get(facts[code], facts[code])
-        facts[code] = f"Khi đọc cấu trúc tệp, web thấy {detail[0].lower()}{detail[1:]}"
+        intro = "Ghidra qua MCP cho thấy" if source == "Ghidra qua MCP" else "Khi đọc cấu trúc tệp, web thấy"
+        facts[code] = f"{intro} {detail[0].lower()}{detail[1:]}"
     if av_status == "detected" and antivirus["signature"] and antivirus["signature"] not in facts["AV"]:
         facts["AV"] += f" Tên nhận diện ClamAV là {antivirus['signature']}."
     trojan_demo = is_trojan_demo(result)
@@ -174,7 +175,7 @@ def evidence_context(result):
         limit = "Cần đối chiếu với tệp tải trực tiếp từ nhà phát hành để xác minh vì sao chữ ký không khớp."
     elif flags:
         verdicts = ["suspicious", "inconclusive"]
-        finding_sources = flags
+        finding_sources = set(flags)
         if result.get("zip_profile"):
             limit = "Chưa xác minh nội dung và tổng dung lượng sau khi giải nén các lớp ZIP."
         else:
@@ -198,7 +199,7 @@ def evidence_context(result):
 
     # Keep the context compact and describe what Ghidra observed without arbitrary strings from the file.
     for item in result["evidence"]:
-        if item["id"] in facts.keys() - {"AV", "GHIDRA", "PE", "SHA", "CERT", "WINGET", "SANDBOX"} - flags:
+        if item["id"] in facts.keys() - {"AV", "GHIDRA", "PE", "SHA", "CERT", "WINGET", "SANDBOX"} - flags.keys():
             facts[item["id"]] += " Nguồn quan sát — " + item["label"].split(" · ", 1)[-1] + "."
     return ReviewContext(
         facts, capabilities, verdicts, finding_sources, type_sources, limit, trojan_demo, verified_origin,

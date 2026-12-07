@@ -1,7 +1,7 @@
 from unittest import TestCase
 
-from behaviors import SECTION_INDICATOR
-from scan_outcomes import review_evidence, scan_summary
+from behaviors import DEBUG_NETWORK_LAUNCH_INDICATOR, SECTION_INDICATOR, ghidra_indicators, observations
+from scan_outcomes import review_evidence, scan_rows, scan_summary
 from signatures import ZIP_BOMB_TYPE
 
 
@@ -22,6 +22,32 @@ class ScanSummaryTests(TestCase):
             "warning", "Cần kiểm tra thêm", "Một phần của tệp có thể bị sửa rồi chạy.",
             "Khoan mở. Hãy kiểm tra nguồn gửi.",
         ))
+
+    def test_finished_scan_and_inconclusive_ai_explain_the_difference(self):
+        result = {"status": "no_match", "antivirus": {"status": "clear"}, "report": {"verdict": "inconclusive"}}
+        level, title, detail, advice = scan_summary(result)
+        self.assertEqual((level, title), ("warning", "Cần xác minh tệp"))
+        self.assertIn("ClamAV đã quét", detail)
+        self.assertIn("nguồn tệp", advice)
+
+    def test_genuine_static_calls_are_required_to_flag_combined_capabilities(self):
+        apis = ["IsDebuggerPresent", "WinHttpSendRequest", "CreateProcessW"]
+        imports_only = {"imports": [{"name": name} for name in apis], "external_calls": ["CreateFileW"]}
+        self.assertEqual(ghidra_indicators(imports_only), [])
+
+        ghidra = {**imports_only, "focus_basis": "entry_point", "external_calls": apis}
+        result = {
+            "status": "no_match", "bits": 64, "api_names": [], "indicators": [], "ghidra": ghidra,
+            "antivirus": {"status": "clear"}, "ghidra_indicators": ghidra_indicators(ghidra),
+            "report": {"evidence_ids": ["AV", "FLAG1", "GHIDRA"], "supporting_evidence": "FLAG1"},
+        }
+        self.assertEqual(result["ghidra_indicators"], [DEBUG_NETWORK_LAUNCH_INDICATOR])
+        result["evidence"] = observations(result, ghidra, None)
+        self.assertEqual(scan_summary(result)[:2], ("warning", "Cần kiểm tra thêm"))
+        rows = {row["source"]: row["status"] for row in scan_rows(result)}
+        self.assertEqual(rows["Đọc cấu trúc PE"], "completed")
+        self.assertEqual(rows["Ghidra qua MCP"], "suspicious")
+        self.assertEqual(review_evidence(result)[0][0], "Ghidra qua MCP")
 
     def test_archive_and_simulation_are_labeled_by_what_was_found(self):
         archive = {"status": "match", "signature": {"type": ZIP_BOMB_TYPE, "simulated": False}}

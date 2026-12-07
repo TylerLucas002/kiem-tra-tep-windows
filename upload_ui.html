@@ -15,16 +15,16 @@
     background: linear-gradient(115deg, #143d38, #186252);
     border-radius: 1rem;
     box-shadow: 0 0.65rem 1.7rem rgb(15 69 56 / 14%);
-    padding: 1rem 1.25rem;
   }
   .st-key-app_brand h1 {
     color: #fff;
     font-size: clamp(1.55rem, 3.8vw, 2rem);
     letter-spacing: -0.025em;
-    line-height: 1.18;
-    padding: 0;
+    line-height: 1.25;
+    margin: 0;
+    padding: 0.85rem clamp(0.85rem, 3vw, 1.25rem);
   }
-  .st-key-app_brand h1 [data-testid="stIconMaterial"] { color: #acf3d5; }
+  .st-key-app_brand h1 [data-testid="stIconMaterial"] { color: #acf3d5; vertical-align: -0.1em; }
   .st-key-page_intro [role="radiogroup"] { max-width: 21rem; }
   .st-key-page_intro [role="radiogroup"] button { flex: 1; min-height: 2.75rem; min-width: 0; }
 
@@ -89,10 +89,19 @@
     background: #0d5649;
   }
   .st-key-upload_card [data-testid="stFileUploaderDropzone"] button p { font-weight: 650; }
+  .st-key-upload_card [data-testid="stFileUploaderDropzone"] button[aria-label="Đổi tệp"] {
+    display: inline-flex;
+    flex-shrink: 0;
+    align-items: center;
+    justify-content: center;
+    gap: 0.4rem;
+    min-width: max-content;
+    padding-inline: 0.75rem;
+  }
   .st-key-upload_card [data-testid="stFileUploaderDropzone"] button[aria-label="Đổi tệp"]::after {
     content: "Đổi tệp";
-    margin-inline-start: .35rem;
     font-weight: 650;
+    white-space: nowrap;
   }
   .st-key-upload_card [data-testid="stFileUploaderDropzone"] button:focus-visible {
     outline: 2px solid var(--scan-accent);
@@ -101,8 +110,7 @@
 
   @media (max-width: 35rem) {
     [data-testid="stMainBlockContainer"] { padding: 3.6rem 0.85rem 3rem; }
-    .st-key-app_brand { border-radius: 1rem; padding: 1.05rem; }
-    .st-key-app_brand h1 { font-size: clamp(1.25rem, 6.1vw, 1.75rem); }
+    .st-key-app_brand h1 { font-size: clamp(1.25rem, 5.8vw, 1.75rem); }
     .st-key-page_intro [role="radiogroup"] { max-width: none; width: 100%; }
     .st-key-upload_card [data-testid="stFileUploaderDropzone"] { align-items: stretch; flex-direction: column; }
     .st-key-upload_card [data-testid="stFileUploaderDropzone"] button { width: 100%; }

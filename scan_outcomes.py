@@ -1,5 +1,5 @@
 from antivirus import CLAMAV_LIMIT_REASONS, ENGINE_MESSAGES
-from behaviors import PROCESS_INDICATOR, SECTION_INDICATOR
+from behaviors import DEBUG_NETWORK_LAUNCH_INDICATOR, DOWNLOAD_LAUNCH_INDICATOR, PROCESS_INDICATOR, SECTION_INDICATOR
 from release_provenance import occt_purpose
 from scan_limits import MAX_CLAMAV_FILES, MAX_CLAMAV_SCAN_MB, MAX_PE_ANALYSIS_MB, MAX_UPLOAD_MB
 from signatures import ZIP_BOMB_TYPE
@@ -32,6 +32,8 @@ AV_REASON = {
 SHORT_FINDINGS = {
     SECTION_INDICATOR: "Một phần của tệp có thể bị sửa rồi chạy.",
     PROCESS_INDICATOR: "Tệp có chức năng can thiệp vào chương trình khác.",
+    DOWNLOAD_LAUNCH_INDICATOR: "Ghidra thấy chức năng tải dữ liệu và mở tệp hoặc chương trình.",
+    DEBUG_NETWORK_LAUNCH_INDICATOR: "Ghidra thấy các chức năng kiểm tra gỡ lỗi, truy cập mạng và mở tệp hoặc chương trình.",
 }
 EVIDENCE_LABELS = {
     "SHA": "Dấu vân tay tệp", "GHIDRA": "Ghidra qua MCP", "PE": "Cấu trúc tệp",
@@ -69,12 +71,18 @@ def scan_summary(result):
         return "info", "Đã nhận ra tệp thử", "Đây là mẫu lành dùng để minh họa.", ""
     if (result.get("zip_profile") or {}).get("status") == "suspicious":
         return "warning", "Tệp nén cần kiểm tra", "Nội dung có thể làm máy quá tải khi giải nén.", "Khoan giải nén tệp."
-    if indicators := result.get("indicators"):
+    if indicators := result.get("indicators") or result.get("ghidra_indicators"):
         short_reason = SHORT_FINDINGS.get(indicators[0], "Web thấy điểm bất thường khi đọc tệp.")
         return "warning", "Cần kiểm tra thêm", short_reason, "Khoan mở. Hãy kiểm tra nguồn gửi."
-    if status != "clear" or verdict == "inconclusive":
-        reason = "Bộ quét đã hết thời gian." if antivirus.get("reason") == "timeout" else "Dữ liệu quét hiện chưa đủ."
+    if status != "clear":
+        reason = "Bộ quét đã hết thời gian." if antivirus.get("reason") == "timeout" else antivirus_detail(antivirus)
         return "warning", "Chưa đủ dữ liệu", reason, "Thử quét lại trước khi mở."
+    if verdict == "inconclusive":
+        return (
+            "warning", "Cần xác minh tệp",
+            "ClamAV đã quét và chưa phát hiện mã độc. Các bước đã chạy chưa đủ để xác nhận tệp an toàn.",
+            "Nếu chưa rõ nguồn tệp, khoan mở và kiểm tra lại nơi tải.",
+        )
     if verdict in {"suspicious", "malware_likely"}:
         return "warning", "Cần kiểm tra thêm", "AI thấy có dấu hiệu cần xác minh.", "Khoan mở. Hãy kiểm tra nguồn gửi."
     if verdict == "test_sample":
@@ -97,7 +105,7 @@ def review_evidence(result):
         return [("ClamAV", av_detail)]
     primary = report.get("supporting_evidence") or next((code for code in cited if code.startswith("FLAG")), None)
     codes = dict.fromkeys((primary, "AV", *cited))
-    facts = {item["id"]: item["detail"] for item in result.get("evidence", [])}
+    facts = {item["id"]: item for item in result.get("evidence", [])}
     rows = []
     for code in codes:
         if code not in cited:
@@ -107,8 +115,11 @@ def review_evidence(result):
                 rows.append(("ClamAV", av_detail))
         elif code == "SANDBOX" and (sandbox := result.get("sandbox")):
             rows.append(("Lần chạy mẫu", sandbox["detail"]))
-        elif detail := facts.get(code):
-            label = "Cấu trúc tệp" if code.startswith("FLAG") else EVIDENCE_LABELS.get(code, "Dữ liệu từ tệp")
+        elif item := facts.get(code):
+            detail = item["detail"]
+            label = EVIDENCE_LABELS.get(code, "Dữ liệu từ tệp")
+            if code.startswith("FLAG"):
+                label = "Ghidra qua MCP" if item.get("label") == "Ghidra qua MCP" else "Cấu trúc tệp"
             rows.append((label, SHORT_FINDINGS.get(detail, detail.partition(". ")[0])))
         if len(rows) == 2:
             break
@@ -131,6 +142,8 @@ def review_gap(result):
     if result.get("bits"):
         if result.get("pe_state") == "headers":
             return "Bước đọc cấu trúc chỉ xem phần đầu. Chưa quan sát tệp khi chạy."
+        if (result.get("report") or {}).get("verdict") == "inconclusive":
+            return "Kết quả chỉ dựa trên phần mã đã đọc. Chưa quan sát tệp thực sự làm gì khi chạy."
         return "Chưa quan sát tệp khi chạy."
     return "Nhận định dựa trên phần dữ liệu đã kiểm tra."
 
@@ -220,7 +233,9 @@ def scan_rows(result):
             "failure": ("failure", "Bộ đọc PE chưa phân tích được cấu trúc tệp."),
         }.get(result.get("pe_state"), ("unknown", "Chưa có dữ liệu về bước đọc cấu trúc tệp."))
 
-    if result.get("ghidra"):
+    if result.get("ghidra_indicators"):
+        ghidra = ("suspicious", result["ghidra_indicators"][0])
+    elif result.get("ghidra"):
         ghidra = ("completed", "Ghidra qua MCP đã trả dữ liệu về mã và lời gọi hàm.")
     elif result.get("ghidra_state") == "limited":
         ghidra = ("limited", f"Ghidra qua MCP áp dụng cho tệp Windows tối đa {MAX_PE_ANALYSIS_MB} MB.")
