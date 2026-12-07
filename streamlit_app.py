@@ -15,7 +15,7 @@ from antivirus import fetch_eicar
 from behaviors import PLAIN_INDICATORS
 from llm_review import MALWARE_TYPE_LABELS, VERDICT_LABELS
 from release_provenance import OCCT_DOCS, occt_purpose
-from sample_review import SAMPLE_NAME, WAIT_SECONDS, start_sample_review
+from sample_review import SAMPLE_NAME, WAIT_SECONDS, prepare_demo_runtime, start_sample_review
 from sandbox_demo import DEMO_FILE
 from scan_limits import MAX_DIRECT_UPLOAD_MB, MAX_UPLOAD_BYTES, MAX_UPLOAD_MB, UPLOAD_PART_BYTES
 from scan_outcomes import CHECK_LABELS, LIMITED_CHECKS, review_evidence, review_gap, scan_rows, scan_summary
@@ -594,6 +594,8 @@ st.set_page_config(page_title=APP_TITLE, page_icon="🛡️", layout="wide")
 st.html(HERE / "upload_ui.html", unsafe_allow_javascript=True)
 if "visitor" not in st.session_state:
     st.session_state["visitor"] = secrets.token_hex(24)
+    options = scan_options()
+    prepare_demo_runtime(use_cpu_model=not (options["api_key"] or options["ollama_url"]))
 visitor = st.session_state["visitor"]
 with st.container(key="page_intro"):
     with st.container(key="app_brand", gap="small"):

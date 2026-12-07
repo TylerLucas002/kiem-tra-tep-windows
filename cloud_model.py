@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+from threading import Lock
 
 from ghidra_runtime import download, install_runtime
 
@@ -21,21 +22,28 @@ REVIEW_MODEL_RELEASE = (
     "https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/91cad51170dc346986eccefdc2dd33a9da36ead9/qwen2.5-1.5b-instruct-q4_k_m.gguf",
     "6a1a2eb6d15622bf3c96857206351ba97e1af16c30d7a74ee38970e434e9407e",
 )
+asset_lock = Lock()
 
 
-def run_model(messages, schema, *, narrative=False):
+def prepare_model(*, narrative=False):
     root = Path(os.environ.get("PE_RUNTIME_ROOT", Path.home() / ".cache/pe-review/runtime"))
     root.mkdir(parents=True, exist_ok=True)
     engine = root / "llama-b12927"
     release = REVIEW_MODEL_RELEASE if narrative else MODEL_RELEASE
     model = root / release[0].rsplit("/", 1)[-1]
-    install_runtime(engine, LLAMA_RELEASE, zipped=False)
-
-    with tempfile.TemporaryDirectory(prefix="report-", dir=root) as directory:
+    with asset_lock:
+        install_runtime(engine, LLAMA_RELEASE, zipped=False)
         if not model.is_file():
-            pending = Path(directory) / "model.gguf"
-            download(pending, *release)
-            pending.rename(model)
+            with tempfile.TemporaryDirectory(prefix="model-", dir=root) as directory:
+                pending = Path(directory) / "model.gguf"
+                download(pending, *release)
+                pending.rename(model)
+    return engine, model
+
+
+def run_model(messages, schema, *, narrative=False):
+    engine, model = prepare_model(narrative=narrative)
+    with tempfile.TemporaryDirectory(prefix="report-", dir=model.parent) as directory:
         prompt = Path(directory) / "prompt.txt"
         grammar = Path(directory) / "response.json"
         prompt.write_text("".join(f"<|im_start|>{item['role']}\n{item['content']}<|im_end|>\n" for item in messages) + "<|im_start|>assistant\n", encoding="utf-8")

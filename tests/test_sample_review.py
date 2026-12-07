@@ -9,6 +9,18 @@ from scan_service import check_upload
 
 
 class SampleReviewTests(TestCase):
+    def test_first_visitor_schedules_runtime_preparation_once(self):
+        with patch("sample_review.platform.system", return_value="Linux"), \
+                patch("sample_review.platform.machine", return_value="x86_64"), \
+                patch.object(sample_review, "runtime_preparation_started", False), \
+                patch.object(sample_review.runtime_executor, "submit") as submit:
+            sample_review.prepare_demo_runtime(use_cpu_model=True)
+            sample_review.prepare_demo_runtime(use_cpu_model=True)
+        self.assertEqual(
+            [(call.args[1], call.kwargs) for call in submit.call_args_list],
+            [("Ghidra", {}), ("Qwen", {"narrative": True})],
+        )
+
     def test_demo_bypasses_publisher_lookup_and_still_runs_scan_tools(self):
         antivirus = {"status": "clear", "signature": None}
         ghidra = {"focus_basis": "main", "calls": ["GetSystemMetrics"], "imports": []}
