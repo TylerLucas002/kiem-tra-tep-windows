@@ -91,6 +91,8 @@ def recommended_action(result, review=None):
         return "Có thể chọn một tệp khác để kiểm tra. EICAR chỉ dùng để thử bộ quét."
     if antivirus == "detected":
         return "Giữ tệp ở nguyên vị trí, đừng mở và nhờ người phụ trách an toàn thông tin kiểm tra."
+    if antivirus == "pua":
+        return "Khoan mở tệp. Hãy kiểm tra nguồn tải và mục đích của phần mềm."
     if signature and signature["simulated"]:
         return "Thử một tệp mẫu khác để xem kết quả khi danh sách chưa có tệp trùng."
     if (signature and signature["type"] == ZIP_BOMB_TYPE) or (result.get("zip_profile") or {}).get("status") == "suspicious":
@@ -254,7 +256,9 @@ def scan_staged_file(
             progress("ClamAV đang quét virus. Lần đầu có thể mất thêm thời gian để tải dữ liệu nhận diện…")
     if runtime_slot.acquire(timeout=12):
         try:
-            antivirus = scan_antivirus(sample, digest, extended=extended_scan)
+            antivirus = scan_antivirus(
+                sample, digest, extended=extended_scan, detect_pua=looks_like_pe and size <= MAX_PE_ANALYSIS_BYTES,
+            )
         finally:
             runtime_slot.release()
     else:

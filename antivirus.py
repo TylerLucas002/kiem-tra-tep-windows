@@ -21,6 +21,7 @@ EICAR_SHA256 = "275a021bbfb6489e54d471899f7db9d1663fc695ec2fe2a2c4538aabf651fd0f
 ENGINE_MESSAGES = {
     "clear": "ClamAV đã quét tệp và chưa phát hiện mã độc trong lần này.",
     "detected": "ClamAV phát hiện dấu hiệu mã độc và trả về tên nhận diện.",
+    "pua": "ClamAV cảnh báo ứng dụng có thể không mong muốn (PUA). Cần xác minh thêm trước khi mở.",
     "test": "ClamAV nhận ra EICAR, tệp lành chuẩn dùng để thử bộ quét virus.",
     "partial": "ClamAV chưa kiểm tra được toàn bộ nội dung do tệp có phần bị khóa hoặc vượt giới hạn đọc.",
     "unavailable": "ClamAV chưa quét xong tệp. Chưa có kết quả từ bộ quét virus.",
@@ -32,6 +33,7 @@ CLAMAV_LIMIT_REASONS = {
     "maxscansize": "scan_size",
     "maxrecursion": "recursion",
 }
+INCOMPLETE_ALERT_PREFIXES = ("heuristics.limits.", "heuristics.encrypted.")
 
 
 def fetch_eicar():
@@ -89,7 +91,7 @@ def select_database():
     return (system_database, None) if has_database(system_database) else (None, None)
 
 
-def scan_antivirus(sample, sha256, *, extended=False):
+def scan_antivirus(sample, sha256, *, extended=False, detect_pua=False):
     result = {"engine": "ClamAV", "status": "unavailable", "signature": None, "database_checked_at": None}
     scan_seconds = CLAMAV_EXTENDED_SCAN_SECONDS if extended else CLAMAV_SCAN_SECONDS
     scan_mb = CLAMAV_EXTENDED_SCAN_MB if extended else MAX_CLAMAV_SCAN_MB
@@ -106,10 +108,13 @@ def scan_antivirus(sample, sha256, *, extended=False):
             return result
         result["database_checked_at"] = checked
         result.update(time_limit_seconds=scan_seconds, scan_limit_mb=scan_mb, file_count_limit=max_files)
+        pua_options = ["--detect-pua=yes", "--heuristic-scan-precedence=no"] if detect_pua else []
+        result["pua_enabled"] = detect_pua
         process = subprocess.run(
             [scanner, f"--database={database}", "--stdout", "--infected",
              f"--max-filesize={MAX_UPLOAD_MB}M", f"--max-scansize={scan_mb}M", f"--max-files={max_files}",
-             f"--max-scantime={scan_seconds * 1000}", "--alert-exceeds-max=yes", "--alert-encrypted=yes", "--", str(sample)],
+             f"--max-scantime={scan_seconds * 1000}", "--alert-exceeds-max=yes", "--alert-encrypted=yes",
+             *pua_options, "--", str(sample)],
             capture_output=True, text=True, errors="replace", timeout=scan_seconds + 60, check=False,
             env={**os.environ, "LC_ALL": "C"},
         )
@@ -123,20 +128,26 @@ def scan_antivirus(sample, sha256, *, extended=False):
                 result["reason"] = "empty_scan"
         elif process.returncode == 1:
             findings = re.findall(r"^.*: ([A-Za-z0-9_.-]+) FOUND\r?$", process.stdout, re.MULTILINE)
-            alert = next((name for name in findings if not name.startswith(("Heuristics.Limits.", "Heuristics.Encrypted."))), None)
+            pua = next((name for name in findings if name.casefold().startswith("pua.")), None)
+            incomplete = next((name for name in findings if name.casefold().startswith(INCOMPLETE_ALERT_PREFIXES)), None)
+            alert = next((name for name in findings if not name.casefold().startswith((*INCOMPLETE_ALERT_PREFIXES, "pua."))), None)
             if alert:
                 result["signature"] = alert
                 result["status"] = "test" if sha256 == EICAR_SHA256 and "eicar" in alert.casefold() else "detected"
-            elif findings:
-                signature = findings[0]
-                limit_name = signature.rsplit(".", 1)[-1].casefold()
-                if signature.startswith("Heuristics.Encrypted."):
+            elif pua:
+                result.update(status="pua", signature=pua)
+            if incomplete:
+                limit_name = incomplete.rsplit(".", 1)[-1].casefold()
+                if incomplete.casefold().startswith("heuristics.encrypted."):
                     reason = "encrypted"
                 elif "time" in limit_name:
                     reason = "timeout"
                 else:
                     reason = CLAMAV_LIMIT_REASONS.get(limit_name, "scan_limit")
-                result.update(status="partial", signature=signature, reason=reason)
+                if alert or pua:
+                    result["coverage_reason"] = reason
+                else:
+                    result.update(status="partial", signature=incomplete, reason=reason)
         else:
             logger.warning("ClamAV scan failed (%s) %s", process.returncode, (process.stderr or process.stdout)[-800:])
     except (OSError, subprocess.TimeoutExpired) as error:

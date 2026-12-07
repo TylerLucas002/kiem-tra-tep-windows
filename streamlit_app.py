@@ -236,6 +236,8 @@ def render_details(filename, result):
         else:
             st.caption(f"{result['section_count']} vùng trong tệp · {result['import_count']} chức năng được khai báo")
     if antivirus := result.get("antivirus"):
+        if antivirus.get("pua_enabled"):
+            st.caption("ClamAV kiểm tra thêm dấu hiệu ứng dụng có thể không mong muốn (PUA).")
         if antivirus["signature"]:
             st.text(f"Tên nhận diện ClamAV — {antivirus['signature']}")
         if scanned := antivirus.get("data_scanned"):
@@ -273,7 +275,7 @@ def render_details(filename, result):
             st.text(f"Căn cứ về chức năng — {capability_source}")
         primary_source = report.get("supporting_evidence") or ""
         explanation = report.get("explanation")
-        if primary_source.startswith("FLAG"):
+        if primary_source.startswith("FLAG") or (result.get("antivirus") or {}).get("status") == "pua":
             explanation = report.get("assessment")
         if explanation := explanation or report.get("assessment"):
             st.text(plain_text(explanation))

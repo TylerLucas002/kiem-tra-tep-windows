@@ -71,6 +71,7 @@ class ReviewContext:
         return (
             self.trojan_demo or self.known_zip_bomb or self.confirmed_release or self.scan_timed_out
             or "SANDBOX" in self.finding_sources
+            or (self.verdicts == ["suspicious"] and self.finding_sources == {"AV"})
         )
 
 
@@ -104,7 +105,7 @@ def evidence_context(result):
         detail = PLAIN_INDICATORS.get(facts[code], facts[code])
         intro = "Ghidra qua MCP cho thấy" if source == "Ghidra qua MCP" else "Khi đọc cấu trúc tệp, web thấy"
         facts[code] = f"{intro} {detail[0].lower()}{detail[1:]}"
-    if av_status == "detected" and antivirus["signature"] and antivirus["signature"] not in facts["AV"]:
+    if av_status in {"detected", "pua"} and antivirus["signature"] and antivirus["signature"] not in facts["AV"]:
         facts["AV"] += f" Tên nhận diện ClamAV là {antivirus['signature']}."
     trojan_demo = is_trojan_demo(result)
     if trojan_demo:
@@ -163,6 +164,12 @@ def evidence_context(result):
         verdicts = ["malware_likely", "suspicious"]
         finding_sources = {"AV"}
         limit = "Chưa quan sát chương trình thực sự làm gì khi chạy."
+    elif av_status == "pua":
+        verdicts = ["suspicious"]
+        finding_sources = {"AV"}
+        limit = "Cần kiểm tra nguồn tải và mục đích ứng dụng. Dữ liệu hiện có chỉ hỗ trợ cảnh báo ứng dụng có thể không mong muốn."
+        if antivirus.get("coverage_reason"):
+            limit += " ClamAV chưa đọc được toàn bộ nội dung."
     elif sandbox_demo:
         verdicts = ["test_sample"]
         finding_sources = {"SANDBOX"}

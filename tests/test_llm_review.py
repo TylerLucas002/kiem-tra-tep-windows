@@ -28,6 +28,15 @@ def proposed_review(verdict, supporting, malware_type="unknown", secondary="none
 
 
 class TestReviewGrounding(unittest.TestCase):
+    def test_pua_cannot_escalate_to_malware_or_a_family(self):
+        context = review_context("pua", "PUA.Win.Tool.Trojan-1")
+        self.assertEqual((context.verdicts, context.type_sources), (["suspicious"], {}))
+        report = validate_review(proposed_review("suspicious", "AV"), context)
+        self.assertIn("PUA.Win.Tool.Trojan-1", report["assessment"])
+        self.assertIn("không mong muốn", report["missing_information"])
+        with self.assertRaises(ValueError):
+            validate_review(proposed_review("malware_likely", "AV", "trojan"), context)
+
     def test_passes_allowlisted_ghidra_observations_and_validates_a_suspicious_review(self):
         ghidra = {"focus_basis": "main", "calls": ["GetSystemMetrics", "untrusted_string"], "imports": []}
         context = review_context(indicator=True, ghidra=ghidra)

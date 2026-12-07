@@ -42,6 +42,7 @@ EVIDENCE_LABELS = {
 AV_FINDINGS = {
     "clear": "Đã quét và chưa phát hiện mã độc.",
     "detected": "Bộ quét đã báo mã độc.",
+    "pua": "ClamAV cảnh báo ứng dụng có thể không mong muốn (PUA).",
     "test": "Nhận ra mẫu thử EICAR.",
     "partial": "Mới quét được một phần.",
     "unavailable": "Chưa có kết quả quét.",
@@ -65,6 +66,8 @@ def scan_summary(result):
         return "error", "Phát hiện tệp nguy hiểm", f"Tệp trùng mẫu {signature['family']} đã biết.", "Đừng mở tệp."
     if status == "detected":
         return "error", "Bộ quét đã báo mã độc", "", "Đừng mở tệp."
+    if status == "pua":
+        return "warning", "Ứng dụng cần xem xét", antivirus_detail(antivirus), "Khoan mở. Hãy kiểm tra nguồn tải."
     if signature and signature["simulated"]:
         if signature["type"] == "Trojan":
             return "info", "Mô phỏng Trojan", "Đây là tệp lành dùng để minh họa cảnh báo.", ""
@@ -72,7 +75,7 @@ def scan_summary(result):
     if (result.get("zip_profile") or {}).get("status") == "suspicious":
         return "warning", "Tệp nén cần kiểm tra", "Nội dung có thể làm máy quá tải khi giải nén.", "Khoan giải nén tệp."
     if indicators := result.get("indicators") or result.get("ghidra_indicators"):
-        short_reason = SHORT_FINDINGS.get(indicators[0], "Web thấy điểm bất thường khi đọc tệp.")
+        short_reason = SHORT_FINDINGS.get(indicators[0], indicators[0])
         return "warning", "Cần kiểm tra thêm", short_reason, "Khoan mở. Hãy kiểm tra nguồn gửi."
     if status != "clear":
         reason = "Bộ quét đã hết thời gian." if antivirus.get("reason") == "timeout" else antivirus_detail(antivirus)
@@ -139,6 +142,10 @@ def review_gap(result):
         if result.get("bits"):
             return "Chưa quét đủ và chưa quan sát tệp khi chạy."
         return "Một phần của tệp vẫn chưa được quét."
+    if antivirus.get("status") == "pua":
+        if antivirus.get("coverage_reason"):
+            return "ClamAV chưa đọc được toàn bộ nội dung. Cần kiểm tra lại nguồn tải và mục đích của ứng dụng."
+        return "Cần kiểm tra nguồn tải và mục đích của ứng dụng để biết cảnh báo có đáng lo hay không."
     if result.get("bits"):
         if result.get("pe_state") == "headers":
             return "Bước đọc cấu trúc chỉ xem phần đầu. Chưa quan sát tệp khi chạy."
@@ -156,14 +163,17 @@ def antivirus_detail(antivirus):
         limit_name = (antivirus.get("signature") or "").rsplit(".", 1)[-1].casefold()
         reason = "legacy_file_count" if limit_name == "maxfiles" else CLAMAV_LIMIT_REASONS.get(limit_name, reason)
     file_count_limit = antivirus.get("file_count_limit", MAX_CLAMAV_FILES)
-    av_detail = AV_REASON.get(reason, ENGINE_MESSAGES[status]).format(
-        file_count_limit=f"{file_count_limit:,}".replace(",", "."),
-        scan_limit_mb=antivirus.get("scan_limit_mb", MAX_CLAMAV_SCAN_MB),
-    )
-    if status in {"detected", "test"} and antivirus.get("signature"):
+    limits = {
+        "file_count_limit": f"{file_count_limit:,}".replace(",", "."),
+        "scan_limit_mb": antivirus.get("scan_limit_mb", MAX_CLAMAV_SCAN_MB),
+    }
+    av_detail = AV_REASON.get(reason, ENGINE_MESSAGES[status]).format(**limits)
+    if status in {"detected", "test", "pua"} and antivirus.get("signature"):
         av_detail += f" Tên nhận diện {antivirus['signature']}."
     elif status == "partial" and antivirus.get("signature"):
         av_detail += f" Mã từ ClamAV {antivirus['signature']}."
+    if coverage := AV_REASON.get(antivirus.get("coverage_reason")):
+        av_detail += " " + coverage.format(**limits)
     return av_detail
 
 
@@ -198,7 +208,7 @@ def scan_rows(result):
     antivirus = result.get("antivirus") or {}
     status = antivirus.get("status", "unavailable")
     av_label = {
-        "clear": "undetected", "detected": "detected", "test": "test", "partial": "partial", "skipped": "skipped",
+        "clear": "undetected", "detected": "detected", "pua": "suspicious", "test": "test", "partial": "partial", "skipped": "skipped",
     }.get(status, "failure")
     if antivirus.get("reason") == "timeout":
         av_label = "timeout"

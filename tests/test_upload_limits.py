@@ -30,8 +30,9 @@ class UploadLimitTests(TestCase):
         engine = {"engine": "ClamAV", "status": "clear", "signature": None}
         staged_paths = []
 
-        def inspect_stage(sample, digest, *, extended):
+        def inspect_stage(sample, digest, *, extended, detect_pua):
             self.assertFalse(extended)
+            self.assertFalse(detect_pua)
             self.assertEqual(sample.stat().st_size, len(data))
             self.assertEqual(digest, sha256(data).hexdigest())
             staged_paths.append(sample)
@@ -116,3 +117,22 @@ class UploadLimitTests(TestCase):
         previous = {**result, "reason": "scan_limit"}
         self.assertIn("giới hạn số mục", antivirus_detail(previous))
         self.assertNotIn(f"{MAX_CLAMAV_FILES:,}".replace(",", "."), antivirus_detail(previous))
+
+    def test_pua_preserves_limits_and_a_stronger_alert_takes_priority(self):
+        pua = "PUA.Win.Tool.Trojan-1"
+        incomplete = "Heuristics.Limits.Exceeded.MaxFiles"
+        archive = f"sample: {pua} FOUND\nsample: {incomplete} FOUND\n"
+        with patch("antivirus.shutil.which", return_value="clamscan"), \
+                patch("antivirus.select_database", return_value=(Path("defs"), None)), \
+                patch("antivirus.subprocess.run") as run:
+            run.return_value = CompletedProcess([], 1, archive, "")
+            pua_result = scan_antivirus(Path("sample.exe"), "digest", detect_pua=True)
+            self.assertIn("--detect-pua=yes", run.call_args.args[0])
+            self.assertIn("--heuristic-scan-precedence=no", run.call_args.args[0])
+            self.assertEqual((pua_result["status"], pua_result["signature"]), ("pua", pua))
+            self.assertEqual(pua_result["coverage_reason"], "file_count")
+            self.assertIn("giới hạn 10.000 mục", antivirus_detail(pua_result))
+
+            run.return_value = CompletedProcess([], 1, archive + "sample: Win.Trojan.Test FOUND\n", "")
+            malware = scan_antivirus(Path("sample.exe"), "digest", detect_pua=True)
+            self.assertEqual((malware["status"], malware["signature"]), ("detected", "Win.Trojan.Test"))

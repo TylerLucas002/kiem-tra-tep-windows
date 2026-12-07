@@ -8,6 +8,9 @@ from behaviors import MONITORED_APIS, PROCESS_INDICATOR, SECTION_INDICATOR
 from scan_limits import MAX_PE_ANALYSIS_BYTES, MAX_PE_ANALYSIS_MB, MAX_PE_HEADER_BYTES
 
 IMPORT_LIMIT = 120
+DEBUG_IMPORTS = {"isdebuggerpresent", "checkremotedebuggerpresent"}
+LAUNCH_IMPORTS = {"createprocessa", "createprocessw", "shellexecuteexa", "shellexecuteexw"}
+NETWORK_IMPORTS = {"winhttpsendrequest", "urldownloadtofilea", "urldownloadtofilew", "internetopenurla", "internetopenurlw"}
 
 
 def display_name(data):
@@ -48,12 +51,32 @@ def inspect_headers(data):
     return header_features(executable)
 
 
+def inspect_dense_entry(executable, import_names, file_size):
+    if not DEBUG_IMPORTS & import_names or not (LAUNCH_IMPORTS | NETWORK_IMPORTS) & import_names:
+        return None
+    rva = executable.OPTIONAL_HEADER.AddressOfEntryPoint
+    section = executable.get_section_by_rva(rva) if rva else None
+    if section is None or not section.Characteristics & 0x20000000:
+        return None
+    if section.SizeOfRawData < 32 * 1024 or section.PointerToRawData + section.SizeOfRawData > file_size:
+        return None
+    entropy = section.get_entropy()
+    if entropy < 7.4:
+        return None
+    capability = "khởi chạy chương trình" if LAUNCH_IMPORTS & import_names else "truy cập mạng"
+    return (
+        f"Vùng mã chứa điểm bắt đầu có dữ liệu phân bố gần ngẫu nhiên ({entropy:.2f}/8 theo thước đo entropy). "
+        f"Tệp cũng khai báo hàm kiểm tra công cụ gỡ lỗi và {capability}."
+    )
+
+
 def inspect_exe(data):
     if len(data) > MAX_PE_ANALYSIS_BYTES:
         raise ValueError(f"Phân tích cấu trúc PE áp dụng cho tệp tối đa {MAX_PE_ANALYSIS_MB} MB.")
     executable = open_exe(data)
-    executable.parse_data_directories(directories=[pefile.DIRECTORY_ENTRY["IMAGE_DIRECTORY_ENTRY_IMPORT"]])
-    import_table = getattr(executable, "DIRECTORY_ENTRY_IMPORT", ())
+    directories = ("IMAGE_DIRECTORY_ENTRY_IMPORT", "IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT")
+    executable.parse_data_directories(directories=[pefile.DIRECTORY_ENTRY[name] for name in directories])
+    import_table = (*getattr(executable, "DIRECTORY_ENTRY_IMPORT", ()), *getattr(executable, "DIRECTORY_ENTRY_DELAY_IMPORT", ()))
     imports = []
     import_names = set()
     import_count = 0
@@ -69,6 +92,8 @@ def inspect_exe(data):
     features = header_features(executable)
     if {"writeprocessmemory", "createremotethread"}.issubset(import_names):
         features["indicators"].insert(0, PROCESS_INDICATOR)
+    if dense_entry := inspect_dense_entry(executable, import_names, len(data)):
+        features["indicators"].append(dense_entry)
 
     return {
         **features,
