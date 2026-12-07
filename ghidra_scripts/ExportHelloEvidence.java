@@ -93,7 +93,7 @@ public class ExportHelloEvidence extends GhidraScript {
             evidence.put("external_calls", readExternalCalls(focus));
         }
         if (arguments.length == 2) {
-            Set<String> monitored = new HashSet<>(List.of(arguments[1].split(",")));
+            Set<String> monitored = new HashSet<>(List.of(arguments[1].split(":")));
             ImportCallSearch search = readImportCallSites(monitored);
             evidence.put("import_call_sites", search.sites());
             evidence.put("import_call_search_limited", search.limited());

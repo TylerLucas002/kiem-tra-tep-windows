@@ -93,11 +93,13 @@ def analyze_pe(sample):
         if java:
             env["JAVA_HOME"] = java
             env["PATH"] = str(Path(java) / "bin") + os.pathsep + env.get("PATH", "")
+        # The Windows batch launcher treats commas as argument separators.
+        monitored_imports = ":".join(sorted(CALL_SITE_APIS))
         command = [
             str(launcher), str(job), "inspection", "-import", str(sample), "-readOnly",
             "-analysisTimeoutPerFile", "28", "-max-cpu", "2", "-log", str(job / "ghidra.log"),
             "-scriptPath", str(HERE / "ghidra_scripts"), "-postScript", "ExportHelloEvidence.java", str(report),
-            ",".join(sorted(CALL_SITE_APIS)),
+            monitored_imports,
         ]
         with (job / "console.log").open("wb") as log:
             process = subprocess.Popen(
