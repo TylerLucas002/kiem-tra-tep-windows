@@ -561,6 +561,7 @@ def scan_time_label(row):
 def render_scan_guide():
     st.markdown(
         "- **ClamAV** quét tìm dấu hiệu mã độc.\n"
+        "- **YARA** tìm thêm dấu hiệu trong PDF, tài liệu Office và lệnh PowerShell.\n"
         "- **Ghidra qua MCP** đọc cấu trúc tệp Windows phù hợp.\n"
         "- **AI** giải thích kết quả dựa trên dữ liệu đã đọc."
     )

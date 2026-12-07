@@ -4,5 +4,6 @@ mcp==1.30.0
 PyYAML==6.0.3
 signify==0.9.3
 unicorn==2.1.4
+yara-python==4.5.4
 # PyPI's oscrypto cannot load recent OpenSSL 3.0.x versions on Streamlit.
 oscrypto @ https://github.com/wbond/oscrypto/archive/1547f535001ba568b239b8797465536759c742a3.tar.gz ; sys_platform == "linux"

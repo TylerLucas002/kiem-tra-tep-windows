@@ -2,7 +2,7 @@ from dataclasses import dataclass
 import json
 import re
 
-from behaviors import API_BEHAVIORS, PLAIN_INDICATORS
+from behaviors import API_BEHAVIORS, PLAIN_INDICATORS, YARA_SOURCE
 from release_provenance import occt_purpose, verified_release
 from scan_outcomes import coverage_notes
 from signatures import TROJAN_DEMO_LABEL, ZIP_BOMB_TYPE
@@ -103,6 +103,9 @@ def evidence_context(result):
     flags = {item["id"]: item["label"] for item in result["evidence"] if item["id"].startswith("FLAG")}
     for code, source in flags.items():
         detail = PLAIN_INDICATORS.get(facts[code], facts[code])
+        if source == YARA_SOURCE:
+            facts[code] = f"Quy tắc YARA khớp dấu hiệu sau. {detail}"
+            continue
         intro = "Ghidra qua MCP cho thấy" if source == "Ghidra qua MCP" else "Khi đọc cấu trúc tệp, web thấy"
         facts[code] = f"{intro} {detail[0].lower()}{detail[1:]}"
     if av_status in {"detected", "pua"} and antivirus["signature"] and antivirus["signature"] not in facts["AV"]:

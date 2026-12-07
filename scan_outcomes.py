@@ -1,5 +1,5 @@
 from antivirus import CLAMAV_LIMIT_REASONS, ENGINE_MESSAGES
-from behaviors import DEBUG_NETWORK_LAUNCH_INDICATOR, DOWNLOAD_LAUNCH_INDICATOR, PROCESS_INDICATOR, SECTION_INDICATOR
+from behaviors import DEBUG_NETWORK_LAUNCH_INDICATOR, DOWNLOAD_LAUNCH_INDICATOR, PROCESS_INDICATOR, SECTION_INDICATOR, YARA_SOURCE
 from release_provenance import occt_purpose
 from scan_limits import MAX_CLAMAV_FILES, MAX_CLAMAV_SCAN_MB, MAX_PE_ANALYSIS_MB, MAX_UPLOAD_MB
 from signatures import ZIP_BOMB_TYPE
@@ -77,6 +77,8 @@ def scan_summary(result):
     if indicators := result.get("indicators") or result.get("ghidra_indicators"):
         short_reason = SHORT_FINDINGS.get(indicators[0], indicators[0])
         return "warning", "Cần kiểm tra thêm", short_reason, "Khoan mở. Hãy kiểm tra nguồn gửi."
+    if (yara_result := result.get("yara") or {}).get("status") == "suspicious":
+        return "warning", "Cần kiểm tra thêm", yara_result["detail"], "Khoan mở. Hãy kiểm tra nguồn gửi."
     if status != "clear":
         reason = "Bộ quét đã hết thời gian." if antivirus.get("reason") == "timeout" else antivirus_detail(antivirus)
         return "warning", "Chưa đủ dữ liệu", reason, "Thử quét lại trước khi mở."
@@ -104,11 +106,12 @@ def review_evidence(result):
         if av_detail:
             rows.append(("ClamAV", av_detail))
         return rows
-    if not cited and av_detail:
-        return [("ClamAV", av_detail)]
+    facts = {item["id"]: item for item in result.get("evidence", [])}
+    if not cited:
+        cited = [code for code, item in facts.items() if code.startswith("FLAG") and item.get("label") == YARA_SOURCE]
+        cited.append("AV")
     primary = report.get("supporting_evidence") or next((code for code in cited if code.startswith("FLAG")), None)
     codes = dict.fromkeys((primary, "AV", *cited))
-    facts = {item["id"]: item for item in result.get("evidence", [])}
     rows = []
     for code in codes:
         if code not in cited:
@@ -122,7 +125,7 @@ def review_evidence(result):
             detail = item["detail"]
             label = EVIDENCE_LABELS.get(code, "Dữ liệu từ tệp")
             if code.startswith("FLAG"):
-                label = "Ghidra qua MCP" if item.get("label") == "Ghidra qua MCP" else "Cấu trúc tệp"
+                label = item.get("label") or "Cấu trúc tệp"
             rows.append((label, SHORT_FINDINGS.get(detail, detail.partition(". ")[0])))
         if len(rows) == 2:
             break
@@ -146,6 +149,8 @@ def review_gap(result):
         if antivirus.get("coverage_reason"):
             return "ClamAV chưa đọc được toàn bộ nội dung. Cần kiểm tra lại nguồn tải và mục đích của ứng dụng."
         return "Cần kiểm tra nguồn tải và mục đích của ứng dụng để biết cảnh báo có đáng lo hay không."
+    if (result.get("yara") or {}).get("status") == "suspicious":
+        return "YARA mới đọc dấu hiệu trong tệp. Chưa xác minh hành vi khi mở tệp."
     if result.get("bits"):
         if result.get("pe_state") == "headers":
             return "Bước đọc cấu trúc chỉ xem phần đầu. Chưa quan sát tệp khi chạy."
@@ -264,6 +269,8 @@ def scan_rows(result):
     if profile := result.get("zip_profile"):
         rows.insert(2, {"source": "Thông tin ZIP", **profile})
     rows[2:2] = provenance_rows(result)
+    if yara_result := result.get("yara"):
+        rows.insert(1, {"source": YARA_SOURCE, "status": yara_result["status"], "detail": yara_result["detail"]})
     sandbox = result.get("sandbox") or {}
     if sandbox.get("kind") in {"demo", "windows_vm_demo"}:
         rows.append({"source": "Hành vi sandbox", "status": sandbox["status"], "detail": sandbox["detail"]})

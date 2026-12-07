@@ -1,0 +1,31 @@
+rule PDF_OpenAction_And_JavaScript {
+    strings:
+        $header = "%PDF-"
+        $open_action = /\/OpenAction[\x00\x09\x0a\x0c\x0d ()<>\[\]{}\/%]/
+        $javascript = /\/JavaScript[\x00\x09\x0a\x0c\x0d ()<>\[\]{}\/%]/
+    condition:
+        $header at 0 and $open_action and $javascript
+}
+
+rule Office_VBA_Project_Member {
+    strings:
+        $types = "[Content_Types].xml"
+        $vba = /(word|xl|ppt)\/vbaProject\.bin/ nocase
+    condition:
+        uint32(0) == 0x04034b50 and
+        for any i in (1..#types) : (
+            @types[i] >= 30 and uint32(@types[i] - 30) == 0x04034b50 and
+            uint16(@types[i] - 4) == !types[i]
+        ) and
+        for any i in (1..#vba) : (
+            @vba[i] >= 30 and uint32(@vba[i] - 30) == 0x04034b50 and
+            uint16(@vba[i] - 4) == !vba[i]
+        )
+}
+
+rule Script_PowerShell_Encoded_Command {
+    strings:
+        $invocation = /(^|\n)[ \t]{0,32}(powershell|pwsh)(\.exe)?[ \t][^\r\n]{0,100}-EncodedCommand[ \t]{1,8}[A-Za-z0-9+\/]{12,64}/ ascii wide nocase
+    condition:
+        text_candidate and $invocation
+}

@@ -1,5 +1,7 @@
 import re
 
+YARA_SOURCE = "YARA"
+
 
 API_BEHAVIORS = {
     "GetSystemMetrics": "đọc kích thước màn hình hoặc thông tin tương tự về Windows",
@@ -92,7 +94,9 @@ def ghidra_indicators(ghidra):
 def warning_reasons(result):
     if result["signature"]:
         return []
-    return [PLAIN_INDICATORS.get(indicator, indicator) for indicator in result["indicators"] + result.get("ghidra_indicators", [])]
+    indicators = result["indicators"] + result.get("ghidra_indicators", [])
+    indicators.extend(item["detail"] for item in (result.get("yara") or {}).get("findings", []))
+    return [PLAIN_INDICATORS.get(indicator, indicator) for indicator in indicators]
 
 
 def observations(pe, ghidra, signature):
@@ -136,6 +140,7 @@ def observations(pe, ghidra, signature):
         items.append({"id": api, "label": f"{api} · {where}", "detail": f"Có thể {API_BEHAVIORS[api]}."})
     flags = [(indicator, "Cấu trúc tệp") for indicator in pe["indicators"]]
     flags.extend((indicator, "Ghidra qua MCP") for indicator in pe.get("ghidra_indicators", []))
+    flags.extend((item["detail"], YARA_SOURCE) for item in (pe.get("yara") or {}).get("findings", []))
     for index, (indicator, source) in enumerate(flags, 1):
         items.append({"id": f"FLAG{index}", "label": source, "detail": indicator})
     return items

@@ -32,6 +32,7 @@ from scan_outcomes import antivirus_detail, provenance_rows
 from signatures import ZIP_BOMB_TYPE
 from storage import DB_PATH, lookup_signature, prepare_store, published_zip_bomb
 from windows_vm_report import WINDOWS_DEMO_SHA256, load_windows_demo_report
+from yara_scan import scan_with_yara
 from zip_profile import inspect_zip_profile
 
 HERE = Path(__file__).resolve().parent
@@ -268,6 +269,8 @@ def scan_staged_file(
     if progress:
         progress(engine_detail)
     av_flagged = av_status in {"test", "detected"}
+    if not av_flagged:
+        result["yara"] = scan_with_yara(sample, size)
     pe_state = "unsupported"
     if looks_like_pe and av_flagged:
         pe_state = "skipped"
