@@ -271,7 +271,11 @@ def render_details(filename, result):
         st.text("Mã bằng chứng — " + ", ".join(report["evidence_ids"]))
         if capability_source := report.get("capability_evidence"):
             st.text(f"Căn cứ về chức năng — {capability_source}")
-        if explanation := report.get("explanation") or report.get("assessment"):
+        primary_source = report.get("supporting_evidence") or ""
+        explanation = report.get("explanation")
+        if primary_source.startswith("FLAG"):
+            explanation = report.get("assessment")
+        if explanation := explanation or report.get("assessment"):
             st.text(plain_text(explanation))
         if static_assessment := report.get("static_assessment"):
             st.text(plain_text(static_assessment))
