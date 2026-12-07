@@ -1,0 +1,52 @@
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Event
+from unittest import TestCase
+from unittest.mock import patch
+
+import sample_review
+from scan_service import check_upload
+
+
+class SampleReviewTests(TestCase):
+    def test_demo_bypasses_publisher_lookup_and_still_runs_scan_tools(self):
+        antivirus = {"status": "clear", "signature": None}
+        ghidra = {"focus_basis": "main", "calls": ["GetSystemMetrics"], "imports": []}
+        with TemporaryDirectory() as directory, \
+                patch("scan_service.lookup_winget_release") as lookup, \
+                patch("scan_service.verify_authenticode") as verify, \
+                patch("scan_service.scan_antivirus", return_value=antivirus) as scan, \
+                patch("scan_service.read_ghidra", return_value=(ghidra, None)) as read_ghidra, \
+                patch("scan_service.generate_report", return_value=(None, None)) as review:
+            result = check_upload(
+                sample_review.FILE.read_bytes(), db_path=Path(directory) / "scans.sqlite3", verify_publisher=False,
+            )
+        lookup.assert_not_called()
+        verify.assert_not_called()
+        scan.assert_called_once()
+        read_ghidra.assert_called_once()
+        review.assert_called_once()
+        self.assertEqual(result["ghidra_state"], "completed")
+        self.assertIs(result["ghidra"], ghidra)
+
+    def test_concurrent_visits_share_running_review_and_can_run_again(self):
+        finish = Event()
+
+        def scan(data, *, progress, verify_publisher):
+            progress("Reading sample")
+            finish.wait(timeout=5)
+            return {"status": "finished"}
+
+        with patch.object(sample_review, "check_upload", side_effect=scan) as check, \
+                patch.object(sample_review, "current_review", None):
+            first = sample_review.start_sample_review({})
+            try:
+                self.assertIs(sample_review.start_sample_review({}), first)
+            finally:
+                finish.set()
+            self.assertEqual(first.future.result(timeout=5), {"status": "finished"})
+            self.assertEqual(first.step, "Reading sample")
+            second = sample_review.start_sample_review({})
+            self.assertIsNot(second, first)
+            second.future.result(timeout=5)
+            self.assertEqual(check.call_count, 2)

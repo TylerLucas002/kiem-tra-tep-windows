@@ -1,6 +1,7 @@
 from datetime import datetime, timedelta, timezone
 from html import escape
 import json
+import logging
 import os
 from pathlib import Path
 import re
@@ -14,6 +15,7 @@ from antivirus import fetch_eicar
 from behaviors import PLAIN_INDICATORS
 from llm_review import MALWARE_TYPE_LABELS, VERDICT_LABELS
 from release_provenance import OCCT_DOCS, occt_purpose
+from sample_review import SAMPLE_NAME, WAIT_SECONDS, start_sample_review
 from sandbox_demo import DEMO_FILE
 from scan_limits import MAX_DIRECT_UPLOAD_MB, MAX_UPLOAD_BYTES, MAX_UPLOAD_MB, UPLOAD_PART_BYTES
 from scan_outcomes import CHECK_LABELS, LIMITED_CHECKS, review_evidence, review_gap, scan_rows, scan_summary
@@ -25,10 +27,11 @@ from windows_demo_actions import WindowsDemoActions, WindowsDemoError
 from windows_vm_report import WINDOWS_DEMO_FILE
 
 HERE = Path(__file__).resolve().parent
+logger = logging.getLogger(__name__)
 APP_TITLE = "Kiểm tra tệp virus"
 QUICK_SAMPLES = {
     "Chưa thấy dấu hiệu": ("hello.exe", "Tệp chỉ in một dòng chữ."),
-    "Cần kiểm tra thêm": ("demo_can_kiem_tra.exe", "Tệp lành có một dấu hiệu để thử phần cảnh báo và giải thích của AI."),
+    "Cần kiểm tra thêm": (SAMPLE_NAME, "Tệp lành có một dấu hiệu để thử phần cảnh báo và giải thích của AI."),
     "Chạy mẫu lành trong sandbox": (DEMO_FILE, "Xem tệp Windows lành ghi thông điệp vào bộ nhớ ảo và kết thúc."),
     "Xem báo cáo Windows đã lưu": (WINDOWS_DEMO_FILE, "Xem thông điệp và tệp mà mẫu đã tạo trong một lần chạy trước."),
 }
@@ -79,6 +82,8 @@ def configured_key(name):
 
 def clear_result():
     st.session_state.pop("scan_result", None)
+    st.session_state.pop("sample_review", None)
+    st.session_state.pop("sample_review_notice", None)
 
 
 def upload_changed():
@@ -133,20 +138,48 @@ def cancel_large_upload():
     st.session_state["large_receipt"] = {"id": upload_id, "phase": "canceled"}
 
 
+def scan_options():
+    return {"api_key": configured_key("GROQ_API_KEY"), "ollama_url": os.environ.get("PE_OLLAMA_URL", "")}
+
+
 def run_scan(data, filename, visitor):
+    clear_result()
     with st.spinner("Đang quét tệp…", show_time=True):
-        options = {
-            "api_key": configured_key("GROQ_API_KEY"), "ollama_url": os.environ.get("PE_OLLAMA_URL", ""),
-        }
+        options = scan_options()
         if isinstance(data, UploadParts):
             result = scan_staged_file(data.path, data.size, data.digest.hexdigest(), data.looks_like_pe, **options)
         else:
             result = check_upload(data, **options)
+    remember_scan(filename, result, visitor)
+
+
+def remember_scan(filename, result, visitor):
     st.session_state["scan_result"] = (filename, result)
     try:
         save_scan(visitor, filename, result)
     except (sqlite3.Error, OSError):
         st.warning("Chưa lưu được vào lịch sử. Bạn vẫn có thể tải kết quả.")
+
+
+@st.fragment(run_every="1s")
+def poll_sample_review(visitor):
+    review = st.session_state["sample_review"]
+    if review.future.done():
+        st.session_state.pop("sample_review")
+        try:
+            result = review.future.result()
+        except Exception:
+            logger.exception("Demo sample review failed")
+            st.session_state["sample_review_notice"] = "Chưa kiểm tra được tệp mẫu. Hãy thử lại."
+        else:
+            remember_scan(SAMPLE_NAME, result, visitor)
+        st.rerun()
+    elif monotonic() >= st.session_state["sample_view_deadline"]:
+        logger.warning("Demo sample still running after %.1fs: %s", review.elapsed(), review.step)
+        st.session_state["sample_review_notice"] = f"Tệp mẫu xử lý lâu hơn dự kiến. Bước gần nhất: {review.step}"
+        st.rerun()
+    else:
+        st.info(f"{review.step} · {int(review.elapsed())} giây")
 
 
 def plain_text(text):
@@ -485,7 +518,20 @@ def render_scan(visitor):
             run_scan((HERE / "samples" / TROJAN_DEMO_FILE).read_bytes(), TROJAN_DEMO_FILE, visitor)
         elif sample := quick_scan or more_scan:
             data, filename = sample
-            run_scan(data, filename, visitor)
+            if filename == SAMPLE_NAME:
+                clear_result()
+                st.session_state["sample_review"] = start_sample_review(scan_options())
+                st.session_state["sample_view_deadline"] = monotonic() + WAIT_SECONDS
+            else:
+                run_scan(data, filename, visitor)
+        if notice := st.session_state.get("sample_review_notice"):
+            st.warning(notice)
+            if "sample_review" in st.session_state and st.button("Xem lại trạng thái"):
+                st.session_state.pop("sample_review_notice")
+                st.session_state["sample_view_deadline"] = monotonic() + WAIT_SECONDS
+                st.rerun()
+        elif "sample_review" in st.session_state:
+            poll_sample_review(visitor)
         if saved := st.session_state.get("scan_result"):
             render_result(*saved)
 

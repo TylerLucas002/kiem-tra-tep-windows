@@ -170,7 +170,7 @@ def stage_upload(source, sample):
     return size, digest.hexdigest()
 
 
-def check_upload(data, api_key="", ollama_url="", db_path=DB_PATH, progress=None):
+def check_upload(data, api_key="", ollama_url="", db_path=DB_PATH, progress=None, *, verify_publisher=True):
     source = BytesIO(data) if isinstance(data, bytes) else data
     with tempfile.TemporaryDirectory(prefix="scan-upload-") as directory:
         try:
@@ -184,7 +184,10 @@ def check_upload(data, api_key="", ollama_url="", db_path=DB_PATH, progress=None
         except OSError:
             logger.exception("Staging the upload failed")
             return {"status": "unavailable", "error": "Chưa chuẩn bị được tệp để quét. Hãy thử lại sau."}
-        return scan_staged_file(sample, size, digest, looks_like_pe, api_key, ollama_url, db_path, progress)
+        return scan_staged_file(
+            sample, size, digest, looks_like_pe, api_key, ollama_url, db_path, progress,
+            verify_publisher=verify_publisher,
+        )
 
 
 def scan_result(size, digest):
@@ -211,7 +214,10 @@ def known_zip_bomb_result(signature, size=None):
     return result
 
 
-def scan_staged_file(sample, size, digest, looks_like_pe, api_key="", ollama_url="", db_path=DB_PATH, progress=None):
+def scan_staged_file(
+    sample, size, digest, looks_like_pe, api_key="", ollama_url="", db_path=DB_PATH, progress=None,
+    *, verify_publisher=True,
+):
     if progress:
         progress("Đang đối chiếu dấu vân tay SHA-256…")
     signature = published_zip_bomb(digest)
@@ -234,7 +240,7 @@ def scan_staged_file(sample, size, digest, looks_like_pe, api_key="", ollama_url
 
     result = scan_result(size, digest)
     release = None
-    if looks_like_pe and size >= CLAMAV_EXTENDED_MIN_BYTES and signature is None:
+    if verify_publisher and looks_like_pe and size >= CLAMAV_EXTENDED_MIN_BYTES and signature is None:
         if progress:
             progress("Đang đối chiếu nguồn bộ cài Windows lớn…")
         release = lookup_winget_release(digest)
@@ -282,7 +288,7 @@ def scan_staged_file(sample, size, digest, looks_like_pe, api_key="", ollama_url
         except OSError:
             logger.warning("ZIP metadata inspection failed")
 
-    if result["bits"] and "authenticode" not in result:
+    if verify_publisher and result["bits"] and "authenticode" not in result:
         if progress:
             progress("Đang kiểm tra chữ ký số và đối chiếu SHA-256 với manifest WinGet…")
         result["authenticode"] = verify_authenticode(sample)
