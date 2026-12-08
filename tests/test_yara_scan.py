@@ -11,6 +11,7 @@ from llm_review import evidence_context
 from scan_limits import MAX_ZIP_PE_FILES, MIB
 from scan_outcomes import coverage_notes, review_evidence, scan_rows, scan_summary
 from scan_service import check_upload
+from storage import lookup_signatures
 from yara_scan import MAX_YARA_MB, scan_with_yara
 from zip_profile import ZIP_SIZE_WARNING
 
@@ -92,7 +93,7 @@ class YaraScanTests(TestCase):
                 result = scan_with_yara(sample, len(payload))
         self.assertEqual(result["status"], "suspicious")
         self.assertTrue(result["archive_incomplete"])
-        self.assertIn("kiểm tra 1 tệp", result["archive_detail"])
+        self.assertIn("kiểm tra 1/2 tệp", result["archive_detail"])
         self.assertIn("vượt giới hạn", result["archive_detail"])
         checked = {"antivirus": {"status": "clear"}, "yara": result}
         self.assertTrue(any(note.startswith("YARA · ") for note in coverage_notes(checked)))
@@ -104,12 +105,44 @@ class YaraScanTests(TestCase):
             sample = Path(directory) / "sample.zip"
             sample.write_bytes(payload)
             nested = scan_with_yara(sample, len(payload))
-            with patch("yara_scan.MAX_ZIP_METADATA_BYTES", 30):
+            with patch("zip_profile.MAX_ZIP_METADATA_BYTES", 30):
                 limited = scan_with_yara(sample, len(payload))
         self.assertEqual(nested["status"], "partial")
         self.assertIn("ZIP lồng", nested["archive_detail"])
         self.assertEqual(limited["status"], "partial")
         self.assertIn("Bảng thông tin ZIP", limited["archive_detail"])
+
+    def test_zip_checks_yara_and_signatures_after_the_first_batch(self):
+        av = {"engine": "ClamAV", "status": "clear", "signature": None, "database_checked_at": None}
+        simulated = (Path(__file__).resolve().parents[1] / "samples" / "demo_trojan.exe").read_bytes()
+        entries = {f"first-{i}.txt": f"Benign {i}" for i in range(64)}
+        entries["later.pdf"] = PDF_WITH_MARKERS
+        entries.update({f"second-{i}.txt": f"Benign {i}" for i in range(64)})
+        entries["last.exe"] = simulated
+        batches = []
+
+        def track_lookup(digests, db_path):
+            keys = tuple(digests)
+            batches.append(len(keys))
+            return lookup_signatures(keys, db_path)
+
+        with (
+            TemporaryDirectory() as directory,
+            patch("scan_service.scan_antivirus", return_value=av),
+            patch("scan_service.lookup_signatures", side_effect=track_lookup),
+            patch("scan_service.read_ghidra", return_value=(None, None)),
+            patch("scan_service.generate_report", return_value=(None, None)),
+        ):
+            result = check_upload(zip_contents(entries), db_path=Path(directory) / "scan.sqlite", verify_publisher=False)
+        self.assertEqual(batches, [64, 64, 2])
+        yara = result["yara"]
+        self.assertEqual(yara["archive_members_checked"], 130)
+        self.assertFalse(yara["archive_incomplete"])
+        self.assertEqual(yara["findings"][0]["rule"], "PDF_OpenAction_And_JavaScript")
+        self.assertEqual(result["zip_members"][-1]["signature"]["label"], "DEMO-02")
+        hash_row = next(row for row in scan_rows(result) if row["source"] == "Chữ ký SHA-256 trong ZIP")
+        self.assertIn("130/130", hash_row["detail"])
+        self.assertFalse(hash_row["incomplete"])
 
     def test_suspicious_zip_profile_skips_expansion(self):
         antivirus = {"engine": "ClamAV", "status": "clear", "signature": None, "database_checked_at": None}

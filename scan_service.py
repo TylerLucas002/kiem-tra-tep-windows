@@ -211,6 +211,7 @@ def scan_result(size, digest):
 
 def scan_yara_and_zip_members(sample, size, result, db_path):
     members = []
+    pending = []
     candidates = []
     executable_count = 0
 
@@ -220,6 +221,7 @@ def scan_yara_and_zip_members(sample, size, result, db_path):
         safe_name = "".join(ch for ch in leaf_name if ch.isprintable())[:120]
         member = {"name": safe_name or "Tệp trong ZIP", "sha256": hashlib.sha256(data).hexdigest()}
         members.append(member)
+        pending.append(member)
         # Confirm the PE signature before spending a Ghidra slot on this member.
         if data.startswith(b"MZ") and len(data) >= 64:
             pe_offset = int.from_bytes(data[60:64], "little")
@@ -229,20 +231,28 @@ def scan_yara_and_zip_members(sample, size, result, db_path):
                 if len(candidates) < MAX_ZIP_PE_FILES:
                     candidates.append((len(members), data))
 
-    yara = scan_with_yara(sample, size, on_member=collect_member)
+    def check_batch_signatures():
+        if not pending:
+            return
+        batch_checked = True
+        try:
+            matches = lookup_signatures((member["sha256"] for member in pending), db_path)
+        except (sqlite3.Error, OSError):
+            logger.exception("ZIP member signature lookup failed")
+            result["zip_hash_failed"] = True
+            batch_checked = False
+            matches = {}
+        for member in pending:
+            digest = member["sha256"]
+            member["signature"] = published_zip_bomb(digest) or matches.get(digest)
+            member["hash_checked"] = batch_checked or bool(member["signature"])
+        pending.clear()
+
+    yara = scan_with_yara(sample, size, on_member=collect_member, on_batch=check_batch_signatures)
     result["yara"] = yara
     if yara.get("archive_detail"):
         result["zip_members"] = members
         result["zip_pe_count"] = executable_count
-        try:
-            matches = lookup_signatures((member["sha256"] for member in members), db_path)
-        except (sqlite3.Error, OSError):
-            logger.exception("ZIP member signature lookup failed")
-            result["zip_hash_failed"] = True
-            matches = {}
-        for member in members:
-            digest = member["sha256"]
-            member["signature"] = published_zip_bomb(digest) or matches.get(digest)
     return candidates
 
 

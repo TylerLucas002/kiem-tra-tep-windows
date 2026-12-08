@@ -25,6 +25,13 @@ class ZipProfileTests(TestCase):
             with patch.object(ZipFile, "open", side_effect=AssertionError("no payload may be opened")):
                 self.assertEqual(inspect_zip_profile(path, path.stat().st_size)["status"], "completed")
 
+    def test_archive_size_does_not_prevent_reading_a_small_directory(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "sample.zip"
+            with ZipFile(path, "w") as archive:
+                archive.writestr("sample.bin", bytes(3 * 1024 * 1024))
+            self.assertEqual(inspect_zip_profile(path, path.stat().st_size)["status"], "completed")
+
     def test_encrypted_nested_archives_warn_using_metadata(self):
         with TemporaryDirectory() as directory:
             path = Path(directory) / "sample.zip"

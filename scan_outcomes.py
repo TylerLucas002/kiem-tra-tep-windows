@@ -345,17 +345,26 @@ def scan_rows(result):
             "incomplete": yara_result.get("archive_incomplete", False),
         })
     if (members := result.get("zip_members")) is not None:
-        incomplete = (result.get("yara") or {}).get("archive_incomplete", False) or result.get("zip_hash_failed", False)
+        archive = result.get("yara") or {}
+        hash_failed = result.get("zip_hash_failed", False)
+        total = archive.get("archive_members_total")
+        checked = sum(member.get("hash_checked", not hash_failed) for member in members)
+        count = str(checked) if total is None else f"{checked}/{total}"
+        incomplete = hash_failed or (checked < total if total is not None else archive.get("archive_incomplete", False))
+        detail = f"Đã đối chiếu {count} tệp ở lớp đầu ZIP."
         simulated = sum(bool(member.get("signature") and member["signature"]["simulated"]) for member in members)
         if known := zip_known_signature(result):
-            status, detail = "detected", f"Có tệp bên trong khớp dấu vân tay mẫu {known['family']} đã biết."
-        elif result.get("zip_hash_failed"):
-            status, detail = "failure", "Chưa đối chiếu được các dấu vân tay trong ZIP."
+            status = "detected"
+            detail += f" Có tệp khớp dấu vân tay mẫu {known['family']} đã biết."
         elif simulated:
-            status, detail = "test", f"Có {simulated}/{len(members)} tệp đã đọc khớp mẫu lành dùng để kiểm thử."
+            status = "test"
+            detail += f" Có {simulated} tệp khớp mẫu lành dùng để kiểm thử."
+        elif hash_failed:
+            status = "partial" if checked else "failure"
+            detail += " Có lô chưa đối chiếu được."
         else:
             status = "partial" if incomplete else "no_match"
-            detail = f"Đã đối chiếu {len(members)} tệp đọc được bên trong ZIP. Chưa có dấu vân tay nào khớp."
+            detail += " Chưa có dấu vân tay nào khớp."
         rows.insert(3, {
             "source": "Chữ ký SHA-256 trong ZIP", "status": status, "detail": detail, "incomplete": incomplete,
         })
