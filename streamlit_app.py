@@ -17,7 +17,7 @@ from llm_review import MALWARE_TYPE_LABELS, VERDICT_LABELS
 from release_provenance import OCCT_DOCS, occt_purpose
 from sample_review import SAMPLE_NAME, WAIT_SECONDS, prepare_demo_runtime, start_sample_review
 from sandbox_demo import DEMO_FILE
-from scan_limits import MAX_DIRECT_UPLOAD_MB, MAX_UPLOAD_BYTES, MAX_UPLOAD_MB, UPLOAD_PART_BYTES
+from scan_limits import MAX_DIRECT_UPLOAD_MB, MAX_UPLOAD_BYTES, MAX_UPLOAD_MB, MAX_ZIP_PE_FILES, UPLOAD_PART_BYTES
 from scan_outcomes import CHECK_LABELS, LIMITED_CHECKS, review_evidence, review_gap, scan_rows, scan_summary
 from scan_service import check_upload, generate_report, known_zip_bomb_result, scan_staged_file
 from signatures import FAMILY_DEMOS, MALWARE_FAMILIES, TROJAN_DEMO_FILE, ZIP_BOMB_TYPE
@@ -205,6 +205,9 @@ def render_explanation(result):
     report = result.get("report") or {}
     if not report:
         st.caption(result.get("report_notice") or "Chưa có nhận định từ AI cho lần kiểm tra này.")
+    if index := report.get("zip_member_index"):
+        member = result["zip_members"][index - 1]
+        st.text(f"Tệp AI đề nghị kiểm tra — {member['name']} (tệp thứ {index} trong ZIP)")
     st.markdown("**Tệp có thể làm gì?**")
     capability = report.get("capability") or occt_purpose(result) or "Chưa xác định được chức năng từ phần tệp đã đọc."
     st.text(plain_text(capability))
@@ -253,14 +256,28 @@ def render_details(filename, result):
         st.text(f"Mã trong danh sách — {signature['label']}")
     if members := result.get("zip_members"):
         st.caption("Dấu vân tay của từng tệp đọc được trong ZIP")
+        batch = {entry["member_index"]: entry for entry in result.get("zip_ghidra", [])}
         entries = []
-        for member in members:
+        for index, member in enumerate(members, 1):
             if signature := member.get("signature"):
                 match = f"Mẫu lành kiểm thử · {signature['label']}" if signature["simulated"] else signature["family"]
             else:
                 match = "Chưa đối chiếu được" if result.get("zip_hash_failed") else "Chưa khớp"
-            entries.append({"Tệp": member["name"], "SHA-256": member["sha256"], "Đối chiếu": match})
+            row = {"Tệp": member["name"], "SHA-256": member["sha256"], "Đối chiếu": match}
+            if batch:
+                analysis = batch.get(index)
+                if analysis:
+                    row["Ghidra"] = "Có dấu hiệu" if analysis.get("indicators") else CHECK_LABELS[analysis["status"]]
+                else:
+                    row["Ghidra"] = "Chưa tới lượt" if member.get("windows_pe") else "Không áp dụng"
+            entries.append(row)
         st.dataframe(entries, hide_index=True)
+        if batch:
+            st.caption("Ghidra được gọi qua MCP bằng `analyze_uploaded_zip_pe`.")
+            for index, entry in batch.items():
+                member = members[index - 1]
+                state = "Có dấu hiệu đáng ngờ" if entry.get("indicators") else CHECK_LABELS[entry["status"]]
+                st.text(f"Tệp thứ {index} · {member['name']} — {state}")
     if member := result.get("ghidra_member"):
         st.text(f"Tệp Windows chuyển cho Ghidra qua MCP — {member['name']}")
     if ghidra := result["ghidra"]:
@@ -286,6 +303,8 @@ def render_details(filename, result):
         st.caption(f"Mô hình AI · {report['model']}")
         if verdict := VERDICT_LABELS.get(report.get("verdict")):
             st.text(verdict)
+        if index := report.get("zip_member_index"):
+            st.text(f"Tệp gắn với bằng chứng AI — {result['zip_members'][index - 1]['name']}")
         if simulated := report.get("simulated_type"):
             st.text(f"Loại mô phỏng — {MALWARE_TYPE_LABELS[simulated]}")
         elif report.get("malware_type") in MALWARE_TYPE_LABELS and report["malware_type"] != "unknown":
@@ -574,7 +593,7 @@ def render_scan_guide():
     st.markdown(
         "- **ClamAV** quét tìm dấu hiệu mã độc.\n"
         "- **YARA** tìm thêm dấu hiệu trong PDF, tài liệu Office và lệnh PowerShell, kể cả tệp nằm ngay trong một lớp ZIP.\n"
-        "- **Ghidra qua MCP** đọc cấu trúc tệp Windows phù hợp, kể cả tệp trong ZIP. Web cũng đối chiếu SHA-256 của từng tệp đọc được.\n"
+        f"- **Ghidra qua MCP** đọc tối đa {MAX_ZIP_PE_FILES} tệp Windows trong cùng một lượt ZIP. Web đối chiếu SHA-256 của từng tệp đọc được.\n"
         "- **AI** giải thích kết quả dựa trên dữ liệu đã đọc."
     )
 

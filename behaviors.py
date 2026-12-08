@@ -96,7 +96,16 @@ def warning_reasons(result):
         return []
     indicators = result["indicators"] + result.get("ghidra_indicators", [])
     indicators.extend(item["detail"] for item in (result.get("yara") or {}).get("findings", []))
+    indicators.extend(detail for _, detail in zip_ghidra_warnings(result))
     return [PLAIN_INDICATORS.get(indicator, indicator) for indicator in indicators]
+
+
+def zip_ghidra_warnings(result):
+    return [
+        (entry["member_index"], f"Tệp thứ {entry['member_index']} trong ZIP — {indicator}")
+        for entry in result.get("zip_ghidra", [])
+        for indicator in entry.get("indicators", [])
+    ]
 
 
 def zip_known_signature(result):
@@ -130,6 +139,13 @@ def observations(pe, ghidra, signature):
     elif pe.get("bits"):
         detail = "Đã đọc điểm vào và quyền vùng PE. Chưa đọc bảng hàm." if pe.get("pe_state") == "headers" else "Đã đọc PE. Chưa có dữ liệu lời gọi từ Ghidra."
         items.append({"id": "PE", "label": "Phân tích cấu trúc PE", "detail": detail})
+    elif reports := pe.get("zip_ghidra"):
+        checked = sum(item["status"] == "completed" for item in reports)
+        if checked:
+            items.append({
+                "id": "GHIDRA", "label": "Dữ liệu từ Ghidra qua MCP",
+                "detail": f"Đã đọc mã của {checked}/{pe['zip_pe_count']} tệp Windows bên trong ZIP. Mỗi nhận xét gắn với số thứ tự của tệp đã đọc.",
+            })
 
     calls = {name.casefold() for name in (ghidra or {}).get("calls", []) if isinstance(name, str)}
     external_calls = {name.casefold() for name in (ghidra or {}).get("external_calls", []) if isinstance(name, str)}
@@ -159,4 +175,9 @@ def observations(pe, ghidra, signature):
     flags.extend((item["detail"], YARA_SOURCE) for item in (pe.get("yara") or {}).get("findings", []))
     for index, (indicator, source) in enumerate(flags, 1):
         items.append({"id": f"FLAG{index}", "label": source, "detail": indicator})
+    for index, (member_index, detail) in enumerate(zip_ghidra_warnings(pe), len(flags) + 1):
+        items.append({
+            "id": f"FLAG{index}", "label": "Ghidra qua MCP", "detail": detail,
+            "zip_member_index": member_index,
+        })
     return items

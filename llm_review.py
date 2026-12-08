@@ -4,7 +4,7 @@ import re
 
 from behaviors import API_BEHAVIORS, PLAIN_INDICATORS, YARA_SOURCE, zip_known_signature
 from release_provenance import occt_purpose, verified_release
-from scan_outcomes import coverage_notes
+from scan_outcomes import coverage_notes, zip_ghidra_incomplete
 from signatures import TROJAN_DEMO_LABEL, ZIP_BOMB_TYPE
 
 
@@ -203,7 +203,7 @@ def evidence_context(result):
         verdicts = ["inconclusive"]
         finding_sources = {"AV"}
         limit = "YARA chưa đọc hết nội dung ZIP."
-    elif result.get("zip_hash_failed") or (result.get("ghidra_member") and not result.get("ghidra")):
+    elif zip_ghidra_incomplete(result) or result.get("zip_hash_failed") or (result.get("ghidra_member") and not result.get("ghidra")):
         verdicts = ["inconclusive"]
         finding_sources = {"AV"}
         limit = "Chưa có đủ kết quả đối chiếu hoặc đọc mã của tệp bên trong ZIP."

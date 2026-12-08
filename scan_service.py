@@ -26,7 +26,7 @@ from release_provenance import lookup_winget_release, verified_release, verify_a
 from sandbox_demo import DEMO_SHA256, run_sandbox_demo
 from scan_limits import (
     CLAMAV_EXTENDED_MIN_BYTES, CLAMAV_EXTENDED_SCAN_SECONDS, MAX_PE_ANALYSIS_BYTES, MAX_PE_ANALYSIS_MB,
-    MAX_UPLOAD_BYTES, MAX_UPLOAD_MB, MIB,
+    MAX_UPLOAD_BYTES, MAX_UPLOAD_MB, MAX_ZIP_PE_FILES, MIB,
 )
 from scan_outcomes import antivirus_detail, provenance_rows
 from signatures import ZIP_BOMB_TYPE
@@ -50,14 +50,15 @@ def inspect_file(sample, *, headers_only=False):
     return json.loads(process.stdout)
 
 
-async def call_ghidra_mcp(sample):
+async def call_ghidra_mcp(sample, *, batch=False):
     env = {key: os.environ[key] for key in ("PE_GHIDRA_HOME", "PE_RUNTIME_ROOT", "JAVA_HOME") if os.environ.get(key)}
     env.update(PE_MCP_INPUT=str(sample), PYTHONUTF8="1")
     parameters = StdioServerParameters(command=sys.executable, args=[str(HERE / "ghidra_mcp.py")], env=env)
     async with stdio_client(parameters) as (reader, writer):
         async with ClientSession(reader, writer, read_timeout_seconds=timedelta(seconds=230)) as session:
             await session.initialize()
-            response = await session.call_tool("analyze_uploaded_pe", arguments={})
+            tool = "analyze_uploaded_zip_pe" if batch else "analyze_uploaded_pe"
+            response = await session.call_tool(tool, arguments={})
             if response.isError:
                 raise RuntimeError("MCP did not return Ghidra evidence.")
             if response.structuredContent:
@@ -66,16 +67,17 @@ async def call_ghidra_mcp(sample):
                 result = json.loads(response.content[0].text)
             else:
                 raise RuntimeError("MCP returned an unexpected evidence format.")
-            if not isinstance(result, dict) or not {"focus_basis", "calls", "imports"} <= result.keys():
+            required = {"files"} if batch else {"focus_basis", "calls", "imports"}
+            if not isinstance(result, dict) or not required <= result.keys():
                 raise RuntimeError("Ghidra evidence was incomplete.")
             return result
 
 
-def read_ghidra(sample):
+def read_ghidra(sample, *, batch=False):
     if not runtime_slot.acquire(timeout=3):
         return None, "Ghidra đang xử lý một lượt khác. Có thể thử lại sau."
     try:
-        return asyncio.run(call_ghidra_mcp(sample)), None
+        return asyncio.run(call_ghidra_mcp(sample, batch=batch)), None
     except TimeoutError:
         return None, "Ghidra qua MCP hết thời gian phân tích."
     except Exception:
@@ -127,6 +129,10 @@ def generate_report(result, api_key, ollama_url=""):
         else:
             return None, "Chưa cấu hình LLM. Kết quả quét vẫn hiển thị ở trên."
         review = validate_review(report, context)
+        for item in result.get("evidence", []):
+            if item["id"] == review.get("supporting_evidence") and "zip_member_index" in item:
+                review["zip_member_index"] = item["zip_member_index"]
+                break
         review.update(model=model, next_step=recommended_action(result, review))
         return review, None
     except (OSError, RuntimeError, subprocess.SubprocessError, KeyError, IndexError, AttributeError, TypeError, ValueError) as error:
@@ -205,11 +211,11 @@ def scan_result(size, digest):
 
 def scan_yara_and_zip_members(sample, size, result, db_path):
     members = []
-    candidate = None
+    candidates = []
     executable_count = 0
 
     def collect_member(name, data):
-        nonlocal candidate, executable_count
+        nonlocal executable_count
         leaf_name = name.replace("\\", "/").rsplit("/", 1)[-1]
         safe_name = "".join(ch for ch in leaf_name if ch.isprintable())[:120]
         member = {"name": safe_name or "Tệp trong ZIP", "sha256": hashlib.sha256(data).hexdigest()}
@@ -218,9 +224,10 @@ def scan_yara_and_zip_members(sample, size, result, db_path):
         if data.startswith(b"MZ") and len(data) >= 64:
             pe_offset = int.from_bytes(data[60:64], "little")
             if pe_offset >= 64 and data[pe_offset:pe_offset + 4] == b"PE\x00\x00":
+                member["windows_pe"] = True
                 executable_count += 1
-                if candidate is None:
-                    candidate = (member, data)
+                if len(candidates) < MAX_ZIP_PE_FILES:
+                    candidates.append((len(members), data))
 
     yara = scan_with_yara(sample, size, on_member=collect_member)
     result["yara"] = yara
@@ -236,18 +243,40 @@ def scan_yara_and_zip_members(sample, size, result, db_path):
         for member in members:
             digest = member["sha256"]
             member["signature"] = published_zip_bomb(digest) or matches.get(digest)
-    return candidate
+    return candidates
 
 
-def analyze_zip_executable(candidate):
+def analyze_zip_executables(candidates):
+    response = None
+    notice = None
     try:
         with tempfile.TemporaryDirectory(prefix="zip-pe-") as directory:
-            sample = Path(directory) / "member.exe"
-            sample.write_bytes(candidate)
-            return read_ghidra(sample)
+            folder = Path(directory)
+            for index, data in candidates:
+                (folder / f"member-{index:04d}.exe").write_bytes(data)
+            response, notice = read_ghidra(folder, batch=True)
     except OSError:
-        logger.exception("Could not stage the ZIP member for Ghidra")
-        return None, "Chưa chuẩn bị được tệp Windows bên trong ZIP cho Ghidra."
+        logger.exception("Could not stage the ZIP members for Ghidra")
+        notice = "Chưa chuẩn bị được các tệp Windows bên trong ZIP cho Ghidra."
+
+    files = (response or {}).get("files")
+    if not isinstance(files, dict):
+        files = {}
+    findings = []
+    for index, _ in candidates:
+        item = files.get(f"member-{index:04d}.exe")
+        if not isinstance(item, dict):
+            item = {}
+        evidence = item.get("evidence")
+        if item.get("status") == "completed" and isinstance(evidence, dict) and {"focus_basis", "calls", "imports"} <= evidence.keys():
+            findings.append({
+                "member_index": index, "status": "completed", "evidence": evidence,
+                "indicators": ghidra_indicators(evidence),
+            })
+        else:
+            status = "timeout" if item.get("status") == "timeout" else "failure"
+            findings.append({"member_index": index, "status": status})
+    return findings, notice
 
 
 def known_zip_bomb_result(signature, size=None):
@@ -342,12 +371,12 @@ def scan_staged_file(
         except OSError:
             logger.warning("ZIP metadata inspection failed")
 
-    zip_candidate = None
+    zip_candidates = []
     if not av_flagged:
         if (result.get("zip_profile") or {}).get("status") == "suspicious":
             result["yara"] = {"status": "skipped", "detail": "YARA dừng ở bảng thông tin vì ZIP đã có dấu hiệu nguy hiểm."}
         else:
-            zip_candidate = scan_yara_and_zip_members(sample, size, result, db_path)
+            zip_candidates = scan_yara_and_zip_members(sample, size, result, db_path)
 
     if verify_publisher and result["bits"] and "authenticode" not in result:
         if progress:
@@ -365,27 +394,21 @@ def scan_staged_file(
     if looks_like_pe and size > MAX_PE_ANALYSIS_BYTES and not av_flagged:
         ghidra_state = "limited"
         ghidra_notice = f"Ghidra và bước đọc các hàm Windows áp dụng cho tệp tối đa {MAX_PE_ANALYSIS_MB} MB."
-    elif result["bits"] or zip_candidate:
+    elif result["bits"]:
         if progress:
             progress("Đang đọc thêm cấu trúc chương trình Windows…")
-        if zip_candidate:
-            member, data = zip_candidate
-            result["ghidra_member"] = member
-            ghidra, ghidra_notice = analyze_zip_executable(data)
-        else:
-            ghidra, ghidra_notice = read_ghidra(sample)
+        ghidra, ghidra_notice = read_ghidra(sample)
         ghidra_state = "completed" if ghidra else "failure"
         if ghidra_notice == "Ghidra qua MCP hết thời gian phân tích.":
             ghidra_state = "timeout"
+    elif zip_candidates:
+        if progress:
+            progress("Ghidra đang đọc các tệp Windows bên trong ZIP…")
+        result["zip_ghidra"], ghidra_notice = analyze_zip_executables(zip_candidates)
     status = av_status if av_flagged else "match" if signature or zip_known_signature(result) else "no_match"
     result.update(status=status, signature=signature, ghidra=ghidra, ghidra_notice=ghidra_notice, antivirus=antivirus)
     result.update(pe_state=pe_state, ghidra_state=ghidra_state, lookup_failed=bool(lookup_notice))
     result["ghidra_indicators"] = ghidra_indicators(ghidra)
-    if zip_candidate:
-        result["ghidra_indicators"] = [
-            "Tệp Windows bên trong ZIP có dấu hiệu sau. " + indicator
-            for indicator in result["ghidra_indicators"]
-        ]
     result["warning_reasons"] = warning_reasons(result)
     result["evidence"] = observations(result, ghidra, signature)
     if lookup_notice:

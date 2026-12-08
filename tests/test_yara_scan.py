@@ -1,5 +1,6 @@
-from io import BytesIO
 from hashlib import sha256
+from io import BytesIO
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
@@ -7,7 +8,7 @@ from unittest.mock import patch
 from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile
 
 from llm_review import evidence_context
-from scan_limits import MIB
+from scan_limits import MAX_ZIP_PE_FILES, MIB
 from scan_outcomes import coverage_notes, review_evidence, scan_rows, scan_summary
 from scan_service import check_upload
 from yara_scan import MAX_YARA_MB, scan_with_yara
@@ -124,22 +125,80 @@ class YaraScanTests(TestCase):
                 yara.assert_not_called()
         self.assertEqual(result["yara"]["status"], "skipped")
 
-    def test_zip_members_get_hashes_and_first_valid_pe_goes_to_mcp(self):
+    def test_zip_members_get_hashes_and_ai_warning_names_the_second_pe(self):
         samples = Path(__file__).resolve().parents[1] / "samples"
         exe = (samples / "hello.exe").read_bytes()
         simulated = (samples / "demo_trojan.exe").read_bytes()
-        data = zip_contents({"../inside.exe": exe, "sample.exe": simulated}, compression=ZIP_DEFLATED)
+        data = zip_contents(
+            {"../first.exe": exe, "second.exe": exe, "sample.exe": simulated}, compression=ZIP_DEFLATED,
+        )
         av = {"engine": "ClamAV", "status": "clear", "signature": None, "database_checked_at": None}
         staged = []
 
-        def analyze(path):
-            staged.append(path)
-            self.assertEqual(path.name, "member.exe")
-            self.assertEqual(path.read_bytes(), exe)
+        def analyze(folder, *, batch):
+            staged.append(folder)
+            self.assertTrue(batch)
+            self.assertEqual(sorted(path.name for path in folder.iterdir()), [
+                "member-0001.exe", "member-0002.exe", "member-0003.exe",
+            ])
+            self.assertEqual((folder / "member-0002.exe").read_bytes(), exe)
+            evidence = {"focus_basis": "main", "calls": [], "imports": []}
+            return {"files": {
+                "member-0001.exe": {"status": "completed", "evidence": evidence},
+                "member-0002.exe": {"status": "completed", "evidence": {
+                    **evidence, "external_calls": ["IsDebuggerPresent", "WinHttpSendRequest", "CreateProcessW"],
+                }},
+                "member-0003.exe": {"status": "timeout"},
+            }}, None
+
+        def model(messages, schema, api_key, ollama_url):
+            context = json.loads(messages[1]["content"])
+            self.assertIn("tệp thứ 2 trong ZIP", context["facts"]["FLAG1"])
+            self.assertNotIn("second.exe", str(messages))
             return {
-                "focus_basis": "main", "calls": [], "imports": [],
-                "external_calls": ["IsDebuggerPresent", "WinHttpSendRequest", "CreateProcessW"],
-            }, None
+                "verdict": "suspicious", "malware_type": "unknown", "supporting_evidence": "FLAG1",
+                "secondary_evidence": "GHIDRA", "missing_information": "Chưa quan sát hành vi khi chạy tệp.",
+            }, "test-model"
+
+        with (
+            TemporaryDirectory() as directory,
+            patch("scan_service.scan_antivirus", return_value=av),
+            patch("scan_service.read_ghidra", side_effect=analyze),
+            patch("scan_service.request_provider", side_effect=model),
+        ):
+            result = check_upload(data, api_key="fixture-key", db_path=Path(directory) / "scan.sqlite", verify_publisher=False)
+        self.assertEqual([row["sha256"] for row in result["zip_members"]], [sha256(exe).hexdigest()] * 2 + [sha256(simulated).hexdigest()])
+        self.assertEqual(result["zip_members"][2]["signature"]["label"], "DEMO-02")
+        self.assertIsNone(result["signature"])
+        self.assertEqual(len(staged), 1)
+        self.assertFalse(staged[0].exists())
+        self.assertEqual(scan_summary(result)[:2], ("warning", "Cần kiểm tra thêm"))
+        self.assertIn("second.exe", scan_summary(result)[2])
+        self.assertEqual(review_evidence(result)[0][0], "Ghidra qua MCP")
+        context = evidence_context(result)
+        self.assertIn("bên trong ZIP", context.facts["GHIDRA"])
+        self.assertEqual(context.finding_sources, {"FLAG1"})
+        self.assertEqual(context.type_sources, {})
+        self.assertEqual(result["report"]["zip_member_index"], 2)
+        self.assertEqual([entry["status"] for entry in result["zip_ghidra"]], ["completed", "completed", "timeout"])
+        self.assertTrue(any(note.startswith("Ghidra qua MCP ·") for note in coverage_notes(result)))
+
+    def test_zip_batch_limit_and_separate_call_sets(self):
+        exe = (Path(__file__).resolve().parents[1] / "samples" / "hello.exe").read_bytes()
+        data = zip_contents({f"sample-{index}.exe": exe for index in range(MAX_ZIP_PE_FILES + 1)})
+        av = {"engine": "ClamAV", "status": "clear", "signature": None, "database_checked_at": None}
+
+        def analyze(folder, *, batch):
+            paths = sorted(folder.iterdir())
+            self.assertTrue(batch)
+            self.assertEqual(len(paths), MAX_ZIP_PE_FILES)
+            return {"files": {
+                path.name: {"status": "completed", "evidence": {
+                    "focus_basis": "main", "calls": [], "imports": [],
+                    "external_calls": ["CreateProcessW"] if index == 0 else ["URLDownloadToFileW"],
+                }}
+                for index, path in enumerate(paths)
+            }}, None
 
         with (
             TemporaryDirectory() as directory,
@@ -148,18 +207,9 @@ class YaraScanTests(TestCase):
             patch("scan_service.generate_report", return_value=(None, None)),
         ):
             result = check_upload(data, db_path=Path(directory) / "scan.sqlite", verify_publisher=False)
-        self.assertEqual([row["sha256"] for row in result["zip_members"]], [sha256(exe).hexdigest(), sha256(simulated).hexdigest()])
-        self.assertEqual(result["zip_members"][1]["signature"]["label"], "DEMO-02")
-        self.assertIsNone(result["signature"])
-        self.assertEqual(len(staged), 1)
-        self.assertFalse(staged[0].exists())
-        self.assertEqual(result["ghidra_member"]["name"], "inside.exe")
-        self.assertEqual(scan_summary(result)[:2], ("warning", "Cần kiểm tra thêm"))
-        self.assertEqual(review_evidence(result)[0][0], "Ghidra qua MCP")
-        context = evidence_context(result)
-        self.assertIn("bên trong ZIP", context.facts["GHIDRA"])
-        self.assertEqual(context.finding_sources, {"FLAG1"})
-        self.assertEqual(context.type_sources, {})
+        self.assertEqual(result["zip_pe_count"], MAX_ZIP_PE_FILES + 1)
+        self.assertEqual(scan_summary(result)[:2], ("warning", "Chưa kiểm tra hết tệp ZIP"))
+        self.assertFalse(any(item["id"].startswith("FLAG") for item in result["evidence"]))
 
     def test_a_published_member_hash_is_distinct_from_an_outer_hash_match(self):
         payload = b"benign fixture for a mocked published hash"

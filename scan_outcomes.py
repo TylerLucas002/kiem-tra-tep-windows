@@ -1,7 +1,7 @@
 from antivirus import CLAMAV_LIMIT_REASONS, ENGINE_MESSAGES
 from behaviors import (
     DEBUG_NETWORK_LAUNCH_INDICATOR, DOWNLOAD_LAUNCH_INDICATOR, PROCESS_INDICATOR,
-    SECTION_INDICATOR, YARA_SOURCE, zip_known_signature,
+    SECTION_INDICATOR, YARA_SOURCE, zip_ghidra_warnings, zip_known_signature,
 )
 from release_provenance import occt_purpose
 from scan_limits import MAX_CLAMAV_FILES, MAX_CLAMAV_SCAN_MB, MAX_PE_ANALYSIS_MB, MAX_UPLOAD_MB
@@ -53,6 +53,18 @@ AV_FINDINGS = {
 }
 
 
+def zip_ghidra_counts(result):
+    completed = sum(entry["status"] == "completed" for entry in result.get("zip_ghidra", []))
+    return completed, result.get("zip_pe_count", 0)
+
+
+def zip_ghidra_incomplete(result):
+    if "zip_ghidra" not in result:
+        return False
+    completed, total = zip_ghidra_counts(result)
+    return completed < total
+
+
 def scan_summary(result):
     if result["status"] == "unavailable":
         return "error", "Chưa quét được tệp", result["error"], ""
@@ -85,6 +97,10 @@ def scan_summary(result):
     if indicators := result.get("indicators") or result.get("ghidra_indicators"):
         short_reason = SHORT_FINDINGS.get(indicators[0], indicators[0])
         return "warning", "Cần kiểm tra thêm", short_reason, "Khoan mở. Hãy kiểm tra nguồn gửi."
+    if zip_indicators := zip_ghidra_warnings(result):
+        index, detail = zip_indicators[0]
+        member = result["zip_members"][index - 1]
+        return "warning", "Cần kiểm tra thêm", f"{member['name']} · {detail}", "Khoan mở. Hãy kiểm tra nguồn gửi."
     if (yara_result := result.get("yara") or {}).get("status") == "suspicious":
         return "warning", "Cần kiểm tra thêm", yara_result["detail"], "Khoan mở. Hãy kiểm tra nguồn gửi."
     if status != "clear":
@@ -92,6 +108,9 @@ def scan_summary(result):
         return "warning", "Chưa đủ dữ liệu", reason, "Thử quét lại trước khi mở."
     if yara_result.get("archive_incomplete"):
         return "warning", "Chưa kiểm tra hết tệp ZIP", yara_result["archive_detail"], "Khoan mở. Hãy kiểm tra nguồn gửi."
+    if zip_ghidra_incomplete(result):
+        checked, total = zip_ghidra_counts(result)
+        return "warning", "Chưa kiểm tra hết tệp ZIP", f"Ghidra mới đọc mã của {checked}/{total} tệp Windows.", "Khoan mở. Hãy kiểm tra nguồn gửi."
     if result.get("zip_hash_failed") or (result.get("ghidra_member") and not result.get("ghidra")):
         return "warning", "Chưa có đủ kết quả cho tệp ZIP", "Một bước kiểm tra tệp bên trong chưa hoàn tất.", "Thử quét lại trước khi mở."
     if verdict == "inconclusive":
@@ -126,6 +145,7 @@ def review_evidence(result):
                 code.startswith("FLAG") and (
                     item.get("label") == YARA_SOURCE
                     or (result.get("ghidra_member") and item.get("label") == "Ghidra qua MCP")
+                    or "zip_member_index" in item
                 )
             )
         ]
@@ -172,6 +192,11 @@ def review_gap(result):
     yara_result = result.get("yara") or {}
     if yara_result.get("archive_incomplete"):
         return yara_result["archive_detail"]
+    if zip_ghidra_incomplete(result):
+        checked, total = zip_ghidra_counts(result)
+        return f"Ghidra mới đọc mã của {checked}/{total} tệp Windows đã nhận diện trong ZIP."
+    if result.get("zip_ghidra"):
+        return "Ghidra đã đọc mã của các tệp Windows đã nhận diện. Chưa quan sát hành vi khi chạy."
     if result.get("ghidra_member") and result.get("ghidra"):
         return "Ghidra đã đọc mã của một tệp Windows trong ZIP. Chưa quan sát hành vi khi chạy."
     if yara_result.get("status") == "suspicious":
@@ -296,6 +321,20 @@ def scan_rows(result):
         scope = f"Ghidra được gọi cho 1/{candidate_count} tệp Windows đủ điều kiện trong ZIP."
         rows[-1]["detail"] = scope + " " + rows[-1]["detail"]
         rows[-1]["incomplete"] = candidate_count > 1
+    if batch := result.get("zip_ghidra"):
+        checked, total = zip_ghidra_counts(result)
+        detail = f"Ghidra đã đọc mã của {checked}/{total} tệp Windows trong ZIP trong cùng một lượt."
+        if total > len(batch):
+            detail += f" Còn {total - len(batch)} tệp vượt giới hạn của lượt này."
+        state = "completed" if checked == total else "partial"
+        if zip_indicators := zip_ghidra_warnings(result):
+            state = "suspicious"
+            detail += " " + zip_indicators[0][1]
+        elif checked == 0:
+            state = "timeout" if any(entry["status"] == "timeout" for entry in batch) else "failure"
+            if notice := result.get("ghidra_notice"):
+                detail += " " + notice
+        rows[-1].update(status=state, detail=detail, incomplete=checked < total)
     if profile := result.get("zip_profile"):
         rows.insert(2, {"source": "Thông tin ZIP", **profile})
     rows[2:2] = provenance_rows(result)

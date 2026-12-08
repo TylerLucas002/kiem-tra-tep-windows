@@ -81,42 +81,78 @@ def find_runtime():
     return ghidra, str(java)
 
 
-def analyze_pe(sample):
+def run_headless(samples, job, report, *, batch=False):
     ghidra, java = find_runtime()
     launcher = ghidra / "support" / ("analyzeHeadless.bat" if os.name == "nt" else "analyzeHeadless")
     if not launcher.is_file():
         raise RuntimeError("Ghidra Headless was not found.")
+    env = dict(os.environ, GHIDRA_HEADLESS_MAXMEM="512M", GHIDRA_JAVA_OPTIONS="-Djava.awt.headless=true -XX:ActiveProcessorCount=2")
+    if java:
+        env["JAVA_HOME"] = java
+        env["PATH"] = str(Path(java) / "bin") + os.pathsep + env.get("PATH", "")
+    # The Windows batch launcher treats commas as argument separators.
+    monitored_imports = ":".join(sorted(CALL_SITE_APIS))
+    script = "ExportZipEvidence.java" if batch else "ExportHelloEvidence.java"
+    command = [
+        str(launcher), str(job), "inspection", "-import", *map(str, samples), "-readOnly",
+        "-analysisTimeoutPerFile", "10" if batch else "28", "-max-cpu", "2", "-log", str(job / "ghidra.log"),
+        "-scriptPath", str(HERE / "ghidra_scripts"), "-postScript", script, str(report), monitored_imports,
+    ]
+    with (job / "console.log").open("wb") as log:
+        process = subprocess.Popen(
+            command, cwd=job, env=env, stdin=subprocess.DEVNULL, stdout=log,
+            stderr=subprocess.STDOUT, start_new_session=os.name != "nt",
+        )
+        try:
+            return process.wait(timeout=50)
+        except subprocess.TimeoutExpired:
+            if os.name == "nt":
+                subprocess.run(["taskkill", "/PID", str(process.pid), "/T", "/F"], capture_output=True, check=False)
+            else:
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            process.wait()
+            return None
+
+
+def read_report(report):
+    if not report.is_file() or report.stat().st_size > 512_000:
+        raise RuntimeError("Ghidra did not produce evidence within the export limit.")
+    evidence = json.loads(report.read_text(encoding="utf-8"))
+    if not isinstance(evidence, dict):
+        raise ValueError("Ghidra did not export a report object.")
+    return evidence
+
+
+def analyze_pe(sample):
     with tempfile.TemporaryDirectory(prefix="ghidra-job-") as temporary:
         job = Path(temporary)
         report = job / "evidence.json"
-        env = dict(os.environ, GHIDRA_HEADLESS_MAXMEM="512M", GHIDRA_JAVA_OPTIONS="-Djava.awt.headless=true -XX:ActiveProcessorCount=2")
-        if java:
-            env["JAVA_HOME"] = java
-            env["PATH"] = str(Path(java) / "bin") + os.pathsep + env.get("PATH", "")
-        # The Windows batch launcher treats commas as argument separators.
-        monitored_imports = ":".join(sorted(CALL_SITE_APIS))
-        command = [
-            str(launcher), str(job), "inspection", "-import", str(sample), "-readOnly",
-            "-analysisTimeoutPerFile", "28", "-max-cpu", "2", "-log", str(job / "ghidra.log"),
-            "-scriptPath", str(HERE / "ghidra_scripts"), "-postScript", "ExportHelloEvidence.java", str(report),
-            monitored_imports,
-        ]
-        with (job / "console.log").open("wb") as log:
-            process = subprocess.Popen(
-                command, cwd=job, env=env, stdin=subprocess.DEVNULL, stdout=log,
-                stderr=subprocess.STDOUT, start_new_session=os.name != "nt",
-            )
-            try:
-                process.wait(timeout=50)
-            except subprocess.TimeoutExpired:
-                if os.name == "nt":
-                    subprocess.run(["taskkill", "/PID", str(process.pid), "/T", "/F"], capture_output=True, check=False)
-                else:
-                    os.killpg(process.pid, signal.SIGKILL)
-                process.wait()
-                raise RuntimeError("Ghidra exceeded its analysis timeout.") from None
-        if process.returncode or not report.is_file():
+        exit_code = run_headless([sample], job, report)
+        if exit_code is None:
+            raise RuntimeError("Ghidra exceeded its analysis timeout.")
+        if exit_code:
             raise RuntimeError("Ghidra did not produce evidence for this PE file.")
-        if report.stat().st_size > 512_000:
-            raise RuntimeError("Ghidra evidence exceeded the export limit.")
-        return json.loads(report.read_text(encoding="utf-8"))
+        return read_report(report)
+
+
+def analyze_pe_batch(samples):
+    with tempfile.TemporaryDirectory(prefix="ghidra-zip-") as temporary:
+        job = Path(temporary)
+        reports = job / "reports"
+        reports.mkdir()
+        exit_code = run_headless(samples, job, reports, batch=True)
+        files = {}
+        for sample in samples:
+            try:
+                evidence = read_report(reports / (sample.name + ".json"))
+            except (OSError, RuntimeError, ValueError):
+                files[sample.name] = {"status": "timeout" if exit_code is None else "failure"}
+                continue
+            if evidence.get("analysis_timed_out"):
+                files[sample.name] = {"status": "timeout"}
+            else:
+                files[sample.name] = {"status": "completed", "evidence": evidence}
+        return {"files": files}
