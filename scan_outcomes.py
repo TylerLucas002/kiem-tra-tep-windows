@@ -82,6 +82,8 @@ def scan_summary(result):
     if status != "clear":
         reason = "Bộ quét đã hết thời gian." if antivirus.get("reason") == "timeout" else antivirus_detail(antivirus)
         return "warning", "Chưa đủ dữ liệu", reason, "Thử quét lại trước khi mở."
+    if yara_result.get("archive_incomplete"):
+        return "warning", "Chưa kiểm tra hết tệp ZIP", yara_result["archive_detail"], "Khoan mở. Hãy kiểm tra nguồn gửi."
     if verdict == "inconclusive":
         return (
             "warning", "Cần xác minh tệp",
@@ -149,8 +151,11 @@ def review_gap(result):
         if antivirus.get("coverage_reason"):
             return "ClamAV chưa đọc được toàn bộ nội dung. Cần kiểm tra lại nguồn tải và mục đích của ứng dụng."
         return "Cần kiểm tra nguồn tải và mục đích của ứng dụng để biết cảnh báo có đáng lo hay không."
-    if (result.get("yara") or {}).get("status") == "suspicious":
-        return "YARA mới đọc dấu hiệu trong tệp. Chưa xác minh hành vi khi mở tệp."
+    yara_result = result.get("yara") or {}
+    if yara_result.get("archive_incomplete"):
+        return yara_result["archive_detail"]
+    if yara_result.get("status") == "suspicious":
+        return "Kết quả dựa trên phần đã đọc. Chưa quan sát hành vi khi mở tệp."
     if result.get("bits"):
         if result.get("pe_state") == "headers":
             return "Bước đọc cấu trúc chỉ xem phần đầu. Chưa quan sát tệp khi chạy."
@@ -270,7 +275,11 @@ def scan_rows(result):
         rows.insert(2, {"source": "Thông tin ZIP", **profile})
     rows[2:2] = provenance_rows(result)
     if yara_result := result.get("yara"):
-        rows.insert(1, {"source": YARA_SOURCE, "status": yara_result["status"], "detail": yara_result["detail"]})
+        detail = " ".join(filter(None, (yara_result["detail"], yara_result.get("archive_detail"))))
+        rows.insert(1, {
+            "source": YARA_SOURCE, "status": yara_result["status"], "detail": detail,
+            "incomplete": yara_result.get("archive_incomplete", False),
+        })
     sandbox = result.get("sandbox") or {}
     if sandbox.get("kind") in {"demo", "windows_vm_demo"}:
         rows.append({"source": "Hành vi sandbox", "status": sandbox["status"], "detail": sandbox["detail"]})
@@ -278,4 +287,7 @@ def scan_rows(result):
 
 
 def coverage_notes(result):
-    return [f"{row['source']} · {row['detail']}" for row in scan_rows(result) if row["status"] in LIMITED_CHECKS]
+    return [
+        f"{row['source']} · {row['detail']}" for row in scan_rows(result)
+        if row["status"] in LIMITED_CHECKS or row.get("incomplete")
+    ]

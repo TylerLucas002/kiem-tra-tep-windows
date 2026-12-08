@@ -186,10 +186,14 @@ def evidence_context(result):
     elif flags:
         verdicts = ["suspicious", "inconclusive"]
         finding_sources = set(flags)
-        if result.get("zip_profile"):
+        if (result.get("zip_profile") or {}).get("status") == "suspicious":
             limit = "Chưa xác minh nội dung và tổng dung lượng sau khi giải nén các lớp ZIP."
         else:
             limit = "Chưa biết tệp có thực sự dùng dấu hiệu này khi chạy, nên chưa đủ căn cứ để xác định loại mã độc."
+    elif (result.get("yara") or {}).get("archive_incomplete"):
+        verdicts = ["inconclusive"]
+        finding_sources = {"AV"}
+        limit = "YARA chưa đọc hết nội dung ZIP."
     elif av_status == "clear" and not result.get("lookup_failed") and (result.get("zip_profile") or {}).get("status") not in {"partial", "failure"}:
         if verified_origin:
             verdicts = ["no_signs"]

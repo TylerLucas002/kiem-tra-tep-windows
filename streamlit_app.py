@@ -309,7 +309,7 @@ def render_check_table(result):
     if result.get("antivirus", {}).get("status") == "skipped":
         rows.sort(key=lambda row: row["source"] != "Chữ ký SHA-256")
     flagged = sum(row["status"] in {"detected", "suspicious"} for row in rows)
-    limited = sum(row["status"] in LIMITED_CHECKS for row in rows)
+    limited = sum(row["status"] in LIMITED_CHECKS or row.get("incomplete", False) for row in rows)
     body = "".join(
         f'<tr><th scope="row">{escape(row["source"])}</th>'
         f'<td><span class="scan-tag scan-{row["status"]}">{escape(CHECK_LABELS[row["status"]])}</span></td>'
@@ -561,7 +561,7 @@ def scan_time_label(row):
 def render_scan_guide():
     st.markdown(
         "- **ClamAV** quét tìm dấu hiệu mã độc.\n"
-        "- **YARA** tìm thêm dấu hiệu trong PDF, tài liệu Office và lệnh PowerShell.\n"
+        "- **YARA** tìm thêm dấu hiệu trong PDF, tài liệu Office và lệnh PowerShell, kể cả tệp nằm ngay trong một lớp ZIP.\n"
         "- **Ghidra qua MCP** đọc cấu trúc tệp Windows phù hợp.\n"
         "- **AI** giải thích kết quả dựa trên dữ liệu đã đọc."
     )

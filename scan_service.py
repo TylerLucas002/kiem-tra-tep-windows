@@ -269,8 +269,6 @@ def scan_staged_file(
     if progress:
         progress(engine_detail)
     av_flagged = av_status in {"test", "detected"}
-    if not av_flagged:
-        result["yara"] = scan_with_yara(sample, size)
     pe_state = "unsupported"
     if looks_like_pe and av_flagged:
         pe_state = "skipped"
@@ -294,6 +292,12 @@ def scan_staged_file(
                     result["indicators"].append(profile["detail"])
         except OSError:
             logger.warning("ZIP metadata inspection failed")
+
+    if not av_flagged:
+        if (result.get("zip_profile") or {}).get("status") == "suspicious":
+            result["yara"] = {"status": "skipped", "detail": "YARA dừng ở bảng thông tin vì ZIP đã có dấu hiệu nguy hiểm."}
+        else:
+            result["yara"] = scan_with_yara(sample, size)
 
     if verify_publisher and result["bits"] and "authenticode" not in result:
         if progress:
