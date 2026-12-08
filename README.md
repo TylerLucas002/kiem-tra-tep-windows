@@ -14,6 +14,8 @@ Với APK Android, web đọc `AndroidManifest.xml` và bảng tham chiếu hàm
 
 Khi DEX tham chiếu `Runtime.exec`, web tra lời gọi trực tiếp và thử khôi phục đối số trong cùng khối lệnh. Bước này nhận diện chuỗi cố định và một số cách ghép chuỗi, bao gồm biến thể StringFog XOR có thân hàm đã xác minh. Kết quả liệt kê tệp DEX, hàm gọi và độ lệch tính bằng byte trong hàm. Đối số lấy khi chạy hoặc chưa phân loại được có trạng thái riêng. Bước này chỉ đọc dữ liệu. AI nhận mô tả hành vi và phạm vi phân tích. [Định dạng mã lệnh Dalvik](https://source.android.com/docs/core/runtime/dalvik-bytecode)
 
+Với lời gọi Android đã nhận diện, web lần ngược các bước hẹn giờ, chuyển luồng và đăng ký nút trong cùng DEX. Khi đọc được nút và xác định hộp thoại báo trước việc đặt lại dữ liệu, web giải thích ngữ cảnh đó cho AI. Kết quả chính trả lời **Có / Không** cho việc phát hiện mã độc trong lượt quét. Dấu hiệu cần xác minh, phần quét còn thiếu và mẫu thử vẫn có lời giải thích kèm theo.
+
 MCP server sử dụng SDK MCP và Ghidra Headless. MCP chạy bằng stdio trên cùng máy chủ với Streamlit. Tool `analyze_uploaded_pe` đọc tệp Windows tải trực tiếp, còn `analyze_uploaded_zip_pe` đọc một lô tệp Windows tạm có tên do máy chủ đặt. Khi AI viện dẫn dấu hiệu từ một tệp trong ZIP, web nối mã bằng chứng với đúng tên tệp trong kết quả. [Tài liệu MCP](https://modelcontextprotocol.io/docs/develop/build-server) · [Tài liệu Ghidra Headless](https://github.com/NationalSecurityAgency/ghidra/blob/master/Ghidra/RuntimeScripts/support/analyzeHeadlessREADME.md)
 
 ## Demo và giới hạn

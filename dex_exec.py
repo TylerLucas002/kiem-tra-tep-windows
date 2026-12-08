@@ -335,7 +335,7 @@ def scan_exec_sites(index, exec_ids, fog_type, deadline):
                 incomplete = True
                 break
             owner_name, name, _, _ = index.method(method)
-            sites.append((owner_name, name, pos * 2, argument))
+            sites.append((owner_name, name, pos * 2, argument, method, owner))
     return sites, fingerprint_fog(index, helper) if helper else None, incomplete
 
 

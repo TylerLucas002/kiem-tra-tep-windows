@@ -1,11 +1,21 @@
 from unittest import TestCase
 
 from behaviors import DEBUG_NETWORK_LAUNCH_INDICATOR, SECTION_INDICATOR, ghidra_indicators, observations
-from scan_outcomes import review_evidence, scan_rows, scan_summary
+from scan_outcomes import detection_answer, review_evidence, scan_rows, scan_summary
 from signatures import ZIP_BOMB_TYPE
 
 
 class ScanSummaryTests(TestCase):
+    def test_binary_answer_qualifies_an_incomplete_scan_and_retains_detections(self):
+        base = {"status": "no_match", "pe_state": "unsupported"}
+        clean = {**base, "antivirus": {"status": "clear"}}
+        partial = {**base, "antivirus": {"status": "partial", "reason": "timeout"}}
+        detected = {**base, "antivirus": {"status": "detected", "signature": "fixture"}}
+        self.assertEqual(detection_answer(clean)[:2], ("success", "Không"))
+        self.assertEqual(detection_answer(partial)[:2], ("warning", "Không"))
+        self.assertIn("phần đã quét", detection_answer(partial)[2])
+        self.assertEqual(detection_answer(detected)[:2], ("error", "Có"))
+
     def test_unreadable_and_incomplete_scans_have_their_own_result(self):
         unavailable = {"status": "unavailable", "error": "Tệp trống."}
         partial = {"status": "no_match", "antivirus": {"status": "partial", "reason": "timeout"}}

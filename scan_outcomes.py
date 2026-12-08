@@ -140,6 +140,25 @@ def scan_summary(result):
     return "success", "Chưa thấy dấu hiệu mã độc", "", "Chỉ mở tệp từ nguồn bạn tin cậy."
 
 
+def detection_answer(result):
+    level, title, reason, _ = scan_summary(result)
+    if result["status"] == "unavailable":
+        return level, title, reason
+    rows = scan_rows(result)
+    if any(row["status"] == "detected" for row in rows):
+        return "error", "Có", reason or title + "."
+    apk = result.get("apk") or {}
+    if apk.get("reset_from_button") and level == "success":
+        return "success", "Không", "Lệnh xóa dữ liệu nằm trong chức năng đặt lại có nút bấm và thông báo trước."
+    if level == "info":
+        return "info", "Không", reason
+    if any(row["status"] in LIMITED_CHECKS or row.get("incomplete") for row in rows):
+        return "warning", "Không", "Chưa phát hiện mã độc trong phần đã quét. Một số bước kiểm tra chưa hoàn tất."
+    if level == "warning":
+        return "warning", "Không", reason or "Có dấu hiệu cần kiểm tra thêm."
+    return "success", "Không", "Chưa phát hiện mã độc trong lượt quét này."
+
+
 def review_evidence(result):
     report = result.get("report") or {}
     cited = report.get("evidence_ids") or []
@@ -178,7 +197,7 @@ def review_evidence(result):
         elif code == "SANDBOX" and (sandbox := result.get("sandbox")):
             rows.append(("Lần chạy mẫu", sandbox["detail"]))
         elif code == "ANDROID" and (apk := result.get("apk")):
-            rows.append((APK_SOURCE, apk["detail"]))
+            rows.append((APK_SOURCE, apk["exec_summary"] if apk.get("reset_from_button") else apk["detail"]))
         elif item := facts.get(code):
             detail = item["detail"]
             label = EVIDENCE_LABELS.get(code, "Dữ liệu từ tệp")

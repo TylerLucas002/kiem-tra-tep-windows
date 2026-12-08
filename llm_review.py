@@ -226,9 +226,12 @@ def evidence_context(result):
             finding_sources = {"WINGET"}
             limit = "Kết quả áp dụng cho các bước đã hoàn tất trong lần quét này. Hành vi của tệp khi chạy chưa được quan sát."
         elif apk.get("status") == "completed":
-            verdicts = ["no_signs", "inconclusive"]
+            verdicts = ["no_signs"] if apk.get("reset_from_button") else ["no_signs", "inconclusive"]
             finding_sources = {"ANDROID"}
-            limit = "Chưa quan sát ứng dụng khi chạy trên Android. Quyền và tham chiếu chỉ cho biết chức năng có thể có."
+            if apk.get("reset_from_button"):
+                limit = "Đã đọc đường gọi từ nút được bấm. Chưa quan sát ứng dụng khi chạy, nên chưa biết lệnh có thực thi thành công."
+            else:
+                limit = "Chưa quan sát ứng dụng khi chạy trên Android. Quyền và tham chiếu chỉ cho biết chức năng có thể có."
         else:
             verdicts = ["no_signs", "inconclusive"]
             finding_sources = {"AV"}
@@ -338,6 +341,8 @@ def make_review_request(context):
             "Phân biệt tham chiếu hàm với vị trí có lệnh gọi. Nếu mã có lệnh xóa dữ liệu, nêu khả năng đặt lại ứng dụng và "
             "việc chưa quan sát lệnh chạy. Nếu dẫn ANDROID, giải thích một căn cứ cụ thể thay vì chỉ nêu số lượng tệp đã đọc. "
         )
+        if "sau sự kiện bấm nút" in context.facts["ANDROID"]:
+            android_instruction += "Khi giao diện có nút bấm và báo trước việc xóa dữ liệu, giải thích đó là ngữ cảnh của chức năng đặt lại. "
     messages = [
         {"role": "system", "content": (
             "Bạn nhận định tệp dựa trên bằng chứng bên dưới. Viết tiếng Việt đơn giản và trả JSON. "

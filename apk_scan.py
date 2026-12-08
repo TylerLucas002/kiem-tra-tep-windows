@@ -2,7 +2,7 @@ from io import BytesIO
 import json
 from pathlib import Path
 import re
-from struct import error as StructError
+from struct import error as StructError, pack
 import sys
 from time import monotonic
 from xml.etree.ElementTree import ParseError, fromstring
@@ -11,6 +11,7 @@ from zlib import error as InflateError
 
 from apkInspector.axml import get_manifest
 
+from dex_click import clicked_label, reset_message, reverse_click
 from dex_exec import DexIndex, FOG_BODY_HASH, FOG_OWNER, MAX_CALL_SITES, METHOD_ID, describe_exec_site, scan_exec_sites
 from scan_limits import MIB
 from zip_profile import BoundedZipReader
@@ -120,7 +121,16 @@ def dex_references(data, *, deadline=None):
             sites, helper, limited = scan_exec_sites(dex, exec_ids, fog_owner, deadline)
         except (TimeoutError, ValueError, StructError):
             limited = True
-    return found, sites, helper, limited
+    tagged = []
+    for index, site in enumerate(sites):
+        trail = None
+        if index < 3:
+            try:
+                trail = reverse_click(dex, site[4], site[5], deadline)
+            except (TimeoutError, ValueError, StructError):
+                pass
+        tagged.append((site[:4], trail))
+    return found, tagged, helper, limited
 
 
 def android_findings(permissions, accessibility, references):
@@ -138,6 +148,42 @@ def inspect_apk(path):
         with ZipFile(bounded) as archive:
             bounded.remaining = None
             return inspect_apk_entries(archive)
+
+
+def view_children(archive, parent_id):
+    layouts = [entry for entry in archive.infolist() if re.fullmatch(r"res/layout(?:-[^/]+)?/[^/]+\.xml", entry.filename)]
+    if len(layouts) > 512 or sum(entry.file_size for entry in layouts) > 2 * MIB:
+        return {}
+    matches = []
+    identifier = pack("<I", parent_id)
+    for entry in layouts:
+        data = read_member(archive, entry, 256 * 1024)
+        if identifier not in data:
+            continue
+        xml = get_manifest(BytesIO(data))
+        if len(xml) > 256 * 1024 or "<!" in xml:
+            return {}
+        for node in fromstring(xml).iter():
+            if node.get(ANDROID + "id") != f"@{parent_id}":
+                continue
+            matches.append({int(value[1:]) for child in node.iter() if (value := child.get(ANDROID + "id", "")) and re.fullmatch(r"@[0-9]+", value)})
+    return {parent_id: set.intersection(*matches)} if matches else {}
+
+
+def declare_activation(archive, trail, decoder_verified):
+    if not trail:
+        return None
+    parent = trail[-1].get("view_id")
+    label = None
+    if parent is not None:
+        try:
+            label = clicked_label(trail, view_children(archive, parent), decoder_verified)
+        except (*READ_ERRORS, ParseError, StructError, IndexError, KeyError, AttributeError):
+            pass
+    ordered = [{k: v for k, v in event.items() if k != "labels"} for event in reversed(trail)]
+    delay = next((event["delay_ms"] for event in ordered if event.get("delay_ms") is not None), None)
+    return {"event": "click", "button": label, "reset_message": reset_message(trail, label, decoder_verified),
+            "delay_ms": delay, "chain": ordered}
 
 
 def inspect_apk_entries(archive):
@@ -173,7 +219,7 @@ def inspect_apk_entries(archive):
                 continue
             checked.append(entry.filename)
             references.update(found)
-            exec_sites.extend((entry.filename, site) for site in sites)
+            exec_sites.extend((entry.filename, site, trail) for site, trail in sites)
             if helper:
                 helpers.append(helper)
             exec_limited |= limited
@@ -183,21 +229,34 @@ def inspect_apk_entries(archive):
     groups_text = ", ".join(groups[:5])
     warnings = list(android_findings(permissions, accessibility, references))
     exec_limited |= len(exec_sites) > MAX_CALL_SITES or len(checked) < len(dex_entries)
-    exec_details = [describe_exec_site(name, site, package, helpers == [FOG_BODY_HASH]) for name, site in exec_sites[:MAX_CALL_SITES]]
-    exec_reset = any(site["kind"] == "app_data_reset" for site in exec_details)
+    decoder_verified = helpers == [FOG_BODY_HASH]
+    exec_details = []
+    for name, site, trail in exec_sites[:MAX_CALL_SITES]:
+        detail = describe_exec_site(name, site, package, decoder_verified)
+        if activation := declare_activation(archive, trail, decoder_verified):
+            detail["activation"] = activation
+        exec_details.append(detail)
+    resets = [site for site in exec_details if site["kind"] == "app_data_reset"]
+    reset_from_button = bool(resets) and not exec_limited and all(
+        (activation := site.get("activation") or {}).get("button") and activation.get("reset_message")
+        for site in resets
+    )
+    reset_from_button = reset_from_button and len(resets) == len(exec_details)
     exec_summary = ""
     if "Runtime.exec" in references:
         if exec_details:
             exec_summary = f"Tìm thấy {len(exec_details)} vị trí gọi Runtime.exec trong mã DEX."
-            if exec_reset:
+            if resets:
                 exec_summary += " Nhận diện lệnh yêu cầu Android xóa dữ liệu ứng dụng theo tên gói."
+                if reset_from_button:
+                    exec_summary += " Lời gọi nằm sau sự kiện bấm nút. Giao diện báo trước việc xóa dữ liệu."
             if any(site["kind"] in {"unclassified", "unresolved"} for site in exec_details):
                 exec_summary += " Một số đối số chưa xác định được tác dụng."
         else:
             exec_summary = "Có tham chiếu Runtime.exec. Chưa tìm thấy lời gọi trực tiếp trong phần mã đã đọc."
         if exec_limited:
             exec_summary += " Phần tìm lời gọi chưa hoàn tất."
-    if exec_reset:
+    if resets and not reset_from_button:
         warnings.insert(0, "Mã gọi Runtime.exec để yêu cầu xóa dữ liệu ứng dụng. Cần xác minh khi nào lệnh được kích hoạt.")
     complete = bool(package and checked and len(checked) == len(dex_entries))
     detail = f"Đã đọc {len(permissions)} quyền khai báo" if package else "Chưa đọc được bảng quyền"
@@ -213,6 +272,8 @@ def inspect_apk_entries(archive):
         fact += f" Nhóm quyền khai báo gồm {groups_text}."
     capabilities = [description for names, description in REFERENCE_SUMMARIES if names & references]
     capability = next(iter(warnings or capabilities), None)
+    if reset_from_button:
+        capability = "Ứng dụng có chức năng đặt lại dữ liệu sau khi người dùng bấm nút."
     if capabilities:
         fact += " " + " ".join(capabilities)
     if references:
@@ -226,7 +287,7 @@ def inspect_apk_entries(archive):
         "package": package, "permissions": permissions, "permission_groups": groups, "accessibility": accessibility,
         "dex_files": checked, "dex_total": len(dex_entries), "references": sorted(references),
         "native_count": native_count, "warnings": warnings, "capability": capability,
-        "exec_calls": exec_details, "exec_summary": exec_summary,
+        "exec_calls": exec_details, "exec_summary": exec_summary, "reset_from_button": reset_from_button,
     }
 
 

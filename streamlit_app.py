@@ -18,7 +18,7 @@ from release_provenance import OCCT_DOCS, occt_purpose
 from sample_review import SAMPLE_NAME, WAIT_SECONDS, prepare_demo_runtime, start_sample_review
 from sandbox_demo import DEMO_FILE
 from scan_limits import MAX_DIRECT_UPLOAD_MB, MAX_UPLOAD_BYTES, MAX_UPLOAD_MB, MAX_ZIP_PE_FILES, UPLOAD_PART_BYTES
-from scan_outcomes import CHECK_LABELS, LIMITED_CHECKS, review_evidence, review_gap, scan_rows, scan_summary
+from scan_outcomes import CHECK_LABELS, LIMITED_CHECKS, detection_answer, review_evidence, review_gap, scan_rows, scan_summary
 from scan_service import check_upload, generate_report, known_zip_bomb_result, scan_staged_file
 from signatures import FAMILY_DEMOS, MALWARE_FAMILIES, TROJAN_DEMO_FILE, ZIP_BOMB_TYPE
 from storage import list_scans, load_scan, local_scan_record, lookup_signature, prepare_store, published_zip_bomb, save_scan
@@ -254,6 +254,17 @@ def render_details(filename, result):
                     st.text(f"Theo tên gói khai báo — {example}")
                 if site.get("obfuscated"):
                     st.caption("Đoạn đầu của lệnh được khôi phục từ chuỗi che giấu trong APK.")
+                if activation := site.get("activation"):
+                    button = activation.get("button")
+                    st.text(f"Kích hoạt — Bấm nút {button}" if button else "Kích hoạt — Mã nối với một sự kiện bấm nút.")
+                    if activation.get("reset_message"):
+                        st.text("Hộp thoại báo trước rằng thao tác này sẽ xóa dữ liệu ứng dụng.")
+                    if (delay := activation.get("delay_ms")) is not None:
+                        st.text(f"Thời gian hẹn chạy — {delay / 1000:g} giây sau khi bấm.")
+                    event_names = {"click": "Đăng ký nút", "timer": "Hẹn giờ", "ui_thread": "Chuyển sang luồng giao diện",
+                                   "handler": "Đưa vào hàng đợi", "direct": "Gọi trực tiếp"}
+                    for step in activation["chain"]:
+                        st.text(f"{event_names[step['event']]} — {step['class']}.{step['method']}()")
     release = result.get("winget") or {}
     if release.get("status") == "matched":
         st.link_button("Xem nguồn đối chiếu WinGet", release["source"])
@@ -403,16 +414,16 @@ def render_sandbox(result):
 
 def render_result(filename, result):
     result = local_scan_record(result)
-    level, title, reason, advice = scan_summary(result)
+    level, title, reason = detection_answer(result)
     with st.container(border=True, key="result_card", gap="small"):
         st.text(filename)
         with st.container(key="result_summary", gap="small"):
             alerts = {"success": st.success, "info": st.info, "warning": st.warning, "error": st.error}
+            if result["status"] != "unavailable":
+                st.caption("Phát hiện mã độc trong lượt quét này?")
             alerts[level](title)
             if reason:
                 st.text(plain_text(reason))
-            if advice:
-                st.markdown(f"**{advice}**")
         if result["status"] != "unavailable":
             with st.expander("Xem AI và bằng chứng"), st.container(key="explanation_card", gap="small"):
                 render_explanation(result)
