@@ -1,5 +1,7 @@
 import re
 
+from apk_scan import APK_SOURCE
+
 YARA_SOURCE = "YARA"
 
 
@@ -97,6 +99,7 @@ def warning_reasons(result):
     indicators = result["indicators"] + result.get("ghidra_indicators", [])
     indicators.extend(item["detail"] for item in (result.get("yara") or {}).get("findings", []))
     indicators.extend(detail for _, detail in zip_ghidra_warnings(result))
+    indicators.extend((result.get("apk") or {}).get("warnings", []))
     return [PLAIN_INDICATORS.get(indicator, indicator) for indicator in indicators]
 
 
@@ -118,8 +121,11 @@ def zip_known_signature(result):
 
 def observations(pe, ghidra, signature):
     items = [{"id": "SHA", "label": "Đối chiếu SHA-256", "detail": "Tệp không khớp danh sách chữ ký hiện tại."}]
+    apk = pe.get("apk") or {}
     if signature:
         items[0]["detail"] = signature["description"]
+    if apk and apk["status"] != "skipped":
+        items.append({"id": "ANDROID", "label": APK_SOURCE, "detail": apk.get("fact", apk["detail"])})
     if inner_signature := zip_known_signature(pe):
         items.append({
             "id": "ZIP_SHA", "label": "Chữ ký SHA-256 trong ZIP",
@@ -173,6 +179,7 @@ def observations(pe, ghidra, signature):
     flags = [(indicator, "Cấu trúc tệp") for indicator in pe["indicators"]]
     flags.extend((indicator, "Ghidra qua MCP") for indicator in pe.get("ghidra_indicators", []))
     flags.extend((item["detail"], YARA_SOURCE) for item in (pe.get("yara") or {}).get("findings", []))
+    flags.extend((warning, APK_SOURCE) for warning in apk.get("warnings", []))
     for index, (indicator, source) in enumerate(flags, 1):
         items.append({"id": f"FLAG{index}", "label": source, "detail": indicator})
     for index, (member_index, detail) in enumerate(zip_ghidra_warnings(pe), len(flags) + 1):

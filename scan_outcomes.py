@@ -1,4 +1,5 @@
 from antivirus import CLAMAV_LIMIT_REASONS, ENGINE_MESSAGES
+from apk_scan import APK_SOURCE
 from behaviors import (
     DEBUG_NETWORK_LAUNCH_INDICATOR, DOWNLOAD_LAUNCH_INDICATOR, PROCESS_INDICATOR,
     SECTION_INDICATOR, YARA_SOURCE, zip_ghidra_warnings, zip_known_signature,
@@ -40,7 +41,7 @@ SHORT_FINDINGS = {
 }
 EVIDENCE_LABELS = {
     "SHA": "Dấu vân tay tệp", "GHIDRA": "Ghidra qua MCP", "PE": "Cấu trúc tệp",
-    "CERT": "Chữ ký số", "WINGET": "Nguồn WinGet", "ZIP_SHA": "Chữ ký SHA-256 trong ZIP",
+    "CERT": "Chữ ký số", "WINGET": "Nguồn WinGet", "ZIP_SHA": "Chữ ký SHA-256 trong ZIP", "ANDROID": APK_SOURCE,
 }
 AV_FINDINGS = {
     "clear": "Đã quét và chưa phát hiện mã độc.",
@@ -103,6 +104,9 @@ def scan_summary(result):
         return "warning", "Cần kiểm tra thêm", f"{member['name']} · {detail}", "Khoan mở. Hãy kiểm tra nguồn gửi."
     if (yara_result := result.get("yara") or {}).get("status") == "suspicious":
         return "warning", "Cần kiểm tra thêm", yara_result["detail"], "Khoan mở. Hãy kiểm tra nguồn gửi."
+    apk = result.get("apk") or {}
+    if apk.get("warnings"):
+        return "warning", "Cần kiểm tra thêm", apk["warnings"][0], "Khoan cài. Hãy kiểm tra nguồn tải."
     if status != "clear":
         reason = "Bộ quét đã hết thời gian." if antivirus.get("reason") == "timeout" else antivirus_detail(antivirus)
         return "warning", "Chưa đủ dữ liệu", reason, "Thử quét lại trước khi mở."
@@ -113,6 +117,8 @@ def scan_summary(result):
         return "warning", "Chưa kiểm tra hết tệp ZIP", f"Ghidra mới đọc mã của {checked}/{total} tệp Windows.", "Khoan mở. Hãy kiểm tra nguồn gửi."
     if result.get("zip_hash_failed") or (result.get("ghidra_member") and not result.get("ghidra")):
         return "warning", "Chưa có đủ kết quả cho tệp ZIP", "Một bước kiểm tra tệp bên trong chưa hoàn tất.", "Thử quét lại trước khi mở."
+    if apk.get("incomplete"):
+        return "warning", "Chưa kiểm tra hết APK", apk["detail"], "Khoan cài nếu chưa rõ nguồn tải."
     if verdict == "inconclusive":
         return (
             "warning", "Cần xác minh tệp",
@@ -123,6 +129,8 @@ def scan_summary(result):
         return "warning", "Cần kiểm tra thêm", "AI thấy có dấu hiệu cần xác minh.", "Khoan mở. Hãy kiểm tra nguồn gửi."
     if verdict == "test_sample":
         return "info", "Đã kiểm tra tệp thử", "Đây là mẫu lành dùng để minh họa.", ""
+    if apk.get("status") == "completed":
+        return "success", "Chưa thấy dấu hiệu mã độc", "Đã quét tệp và đọc thêm quyền, mã Android.", "Chỉ cài ứng dụng từ nguồn bạn tin cậy."
     return "success", "Chưa thấy dấu hiệu mã độc", "", "Chỉ mở tệp từ nguồn bạn tin cậy."
 
 
@@ -141,9 +149,9 @@ def review_evidence(result):
     if not cited:
         cited = [
             code for code, item in facts.items()
-            if code == "ZIP_SHA" or (
+            if code in {"ZIP_SHA", "ANDROID"} or (
                 code.startswith("FLAG") and (
-                    item.get("label") == YARA_SOURCE
+                    item.get("label") in {YARA_SOURCE, APK_SOURCE}
                     or (result.get("ghidra_member") and item.get("label") == "Ghidra qua MCP")
                     or "zip_member_index" in item
                 )
@@ -151,6 +159,8 @@ def review_evidence(result):
         ]
         cited.append("AV")
     primary = report.get("supporting_evidence") or next((code for code in cited if code == "ZIP_SHA" or code.startswith("FLAG")), None)
+    if primary is None and "ANDROID" in cited:
+        primary = "ANDROID"
     codes = dict.fromkeys((primary, "AV", *cited))
     rows = []
     for code in codes:
@@ -161,6 +171,8 @@ def review_evidence(result):
                 rows.append(("ClamAV", av_detail))
         elif code == "SANDBOX" and (sandbox := result.get("sandbox")):
             rows.append(("Lần chạy mẫu", sandbox["detail"]))
+        elif code == "ANDROID" and (apk := result.get("apk")):
+            rows.append((APK_SOURCE, apk["detail"]))
         elif item := facts.get(code):
             detail = item["detail"]
             label = EVIDENCE_LABELS.get(code, "Dữ liệu từ tệp")
@@ -192,6 +204,10 @@ def review_gap(result):
     yara_result = result.get("yara") or {}
     if yara_result.get("archive_incomplete"):
         return yara_result["archive_detail"]
+    if apk := result.get("apk"):
+        if apk.get("incomplete"):
+            return f"{apk['detail']} Chưa quan sát ứng dụng khi chạy trên Android."
+        return "Chưa biết các chức năng này có thực sự được dùng khi chạy trên Android."
     if zip_ghidra_incomplete(result):
         checked, total = zip_ghidra_counts(result)
         return f"Ghidra mới đọc mã của {checked}/{total} tệp Windows đã nhận diện trong ZIP."
@@ -337,6 +353,8 @@ def scan_rows(result):
         rows[-1].update(status=state, detail=detail, incomplete=checked < total)
     if profile := result.get("zip_profile"):
         rows.insert(2, {"source": "Thông tin ZIP", **profile})
+    if apk := result.get("apk"):
+        rows.append({"source": APK_SOURCE, "status": apk["status"], "detail": apk["detail"], "incomplete": apk.get("incomplete", False)})
     rows[2:2] = provenance_rows(result)
     if yara_result := result.get("yara"):
         detail = " ".join(filter(None, (yara_result["detail"], yara_result.get("archive_detail"))))

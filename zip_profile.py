@@ -41,6 +41,7 @@ def inspect_zip_profile(sample, size):
         try:
             with ZipFile(BoundedZipReader(source)) as archive:
                 files = [entry for entry in archive.infolist() if not entry.is_dir()]
+                apk_metadata = {"android_manifest": True} if any(entry.filename == "AndroidManifest.xml" for entry in files) else {}
                 encrypted = sum(bool(entry.flag_bits & 1) for entry in files)
                 sealed_archives = sum(
                     bool(entry.flag_bits & 1) and entry.filename.lower().endswith(".zip") for entry in files
@@ -55,5 +56,5 @@ def inspect_zip_profile(sample, size):
     if sealed_archives >= 2:
         return {"status": "suspicious", "detail": ZIP_NESTED_WARNING}
     if encrypted:
-        return {"status": "partial", "detail": "Bảng thông tin ZIP ghi nhận có mục bị khóa bằng mật khẩu."}
-    return {"status": "completed", "detail": "Đã đọc bảng thông tin ZIP mà không giải nén nội dung."}
+        return {"status": "partial", "detail": "Bảng thông tin ZIP ghi nhận có mục bị khóa bằng mật khẩu.", **apk_metadata}
+    return {"status": "completed", "detail": "Đã đọc bảng thông tin ZIP mà không giải nén nội dung.", **apk_metadata}

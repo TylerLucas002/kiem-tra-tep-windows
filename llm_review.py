@@ -2,6 +2,7 @@ from dataclasses import dataclass
 import json
 import re
 
+from apk_scan import APK_SOURCE
 from behaviors import API_BEHAVIORS, PLAIN_INDICATORS, YARA_SOURCE, zip_known_signature
 from release_provenance import occt_purpose, verified_release
 from scan_outcomes import coverage_notes, zip_ghidra_incomplete
@@ -70,6 +71,7 @@ class ReviewContext:
     def fixed_limit(self):
         return (
             self.trojan_demo or self.known_zip_bomb or self.confirmed_release or self.scan_timed_out
+            or "ANDROID" in self.facts
             or "SANDBOX" in self.finding_sources
             or (self.verdicts == ["suspicious"] and self.finding_sources == {"AV"})
         )
@@ -86,6 +88,7 @@ def is_trojan_demo(result):
 
 def evidence_context(result):
     antivirus = result["antivirus"]
+    apk = result.get("apk") or {}
     av_status = antivirus["status"]
     scan_timed_out = antivirus.get("reason") == "timeout"
     signature = result["signature"]
@@ -95,6 +98,8 @@ def evidence_context(result):
         capabilities = {"OCCT_PURPOSE": purpose}
     else:
         capabilities = {code: f"Tệp có thể {API_BEHAVIORS[code]}." for code in facts if code in API_BEHAVIORS}
+        if android_capability := apk.get("capability"):
+            capabilities["ANDROID_CODE"] = android_capability
     coverage = coverage_notes(result) if "pe_state" in result else []
     sandbox = result.get("sandbox") or {}
     demo_kind = sandbox.get("kind")
@@ -106,6 +111,8 @@ def evidence_context(result):
         detail = PLAIN_INDICATORS.get(facts[code], facts[code])
         if source == YARA_SOURCE:
             facts[code] = f"Quy tắc YARA khớp dấu hiệu sau. {detail}"
+            continue
+        if source == APK_SOURCE:
             continue
         intro = "Ghidra qua MCP cho thấy" if source == "Ghidra qua MCP" else "Khi đọc cấu trúc tệp, web thấy"
         facts[code] = f"{intro} {detail[0].lower()}{detail[1:]}"
@@ -197,6 +204,8 @@ def evidence_context(result):
         finding_sources = set(flags)
         if (result.get("zip_profile") or {}).get("status") == "suspicious":
             limit = "Chưa xác minh nội dung và tổng dung lượng sau khi giải nén các lớp ZIP."
+        elif APK_SOURCE in flags.values():
+            limit = "Quyền khai báo và tham chiếu trong mã là dấu hiệu cần xác minh. Chưa quan sát ứng dụng khi chạy trên Android."
         else:
             limit = "Chưa biết tệp có thực sự dùng dấu hiệu này khi chạy, nên chưa đủ căn cứ để xác định loại mã độc."
     elif (result.get("yara") or {}).get("archive_incomplete"):
@@ -207,11 +216,19 @@ def evidence_context(result):
         verdicts = ["inconclusive"]
         finding_sources = {"AV"}
         limit = "Chưa có đủ kết quả đối chiếu hoặc đọc mã của tệp bên trong ZIP."
+    elif apk.get("incomplete"):
+        verdicts = ["inconclusive"]
+        finding_sources = {"ANDROID"}
+        limit = f"{apk['detail']} Chưa quan sát ứng dụng khi chạy trên Android."
     elif av_status == "clear" and not result.get("lookup_failed") and (result.get("zip_profile") or {}).get("status") not in {"partial", "failure"}:
         if verified_origin:
             verdicts = ["no_signs"]
             finding_sources = {"WINGET"}
             limit = "Kết quả áp dụng cho các bước đã hoàn tất trong lần quét này. Hành vi của tệp khi chạy chưa được quan sát."
+        elif apk.get("status") == "completed":
+            verdicts = ["no_signs", "inconclusive"]
+            finding_sources = {"ANDROID"}
+            limit = "Chưa quan sát ứng dụng khi chạy trên Android. Quyền và tham chiếu chỉ cho biết chức năng có thể có."
         else:
             verdicts = ["no_signs", "inconclusive"]
             finding_sources = {"AV"}
@@ -226,7 +243,7 @@ def evidence_context(result):
 
     # Keep the context compact and describe what Ghidra observed without arbitrary strings from the file.
     for item in result["evidence"]:
-        if item["id"] in facts.keys() - {"AV", "GHIDRA", "PE", "SHA", "ZIP_SHA", "CERT", "WINGET", "SANDBOX"} - flags.keys():
+        if item["id"] in facts.keys() - {"AV", "GHIDRA", "PE", "SHA", "ZIP_SHA", "CERT", "WINGET", "SANDBOX", "ANDROID"} - flags.keys():
             facts[item["id"]] += " Nguồn quan sát — " + item["label"].split(" · ", 1)[-1] + "."
     return ReviewContext(
         facts, capabilities, verdicts, finding_sources, type_sources, limit, trojan_demo, verified_origin,
@@ -314,6 +331,13 @@ def make_review_request(context):
     if context.known_zip_bomb:
         decision_instruction = "SHA-256 khớp chính xác một mẫu ZIP bomb đã biết. Chọn known_zip_bomb và dẫn bằng chứng SHA. "
         type_instruction = "Chọn zipbomb theo bằng chứng SHA. "
+    android_instruction = ""
+    if "ANDROID" in context.facts:
+        android_instruction = (
+            "Với APK, quyền khai báo và tham chiếu hàm trong DEX chỉ là căn cứ tĩnh. "
+            "Quyền Internet, bộ nhớ, nhận thông báo khởi động hoặc tham chiếu chạy lệnh riêng lẻ chưa chỉ ra mã độc. "
+            "Nêu kết quả đã biết; chưa quan sát ứng dụng khi chạy. "
+        )
     messages = [
         {"role": "system", "content": (
             "Bạn nhận định tệp dựa trên bằng chứng bên dưới. Viết tiếng Việt đơn giản và trả JSON. "
@@ -324,6 +348,7 @@ def make_review_request(context):
             "Không đoán họ mã độc, cam đoan tệp an toàn hay xem lời gọi là hành vi đã xảy ra. "
             f"{explanation_instruction}"
             f"{capability_instruction}"
+            f"{android_instruction}"
             f"{limit_instruction}Không yêu cầu chạy tệp."
         )},
         {"role": "user", "content": json.dumps(data, ensure_ascii=False)},

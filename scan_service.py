@@ -19,6 +19,7 @@ from mcp.client.stdio import stdio_client
 from mcp.types import TextContent
 
 from antivirus import scan_antivirus
+from apk_scan import APK_SCAN_SECONDS
 from behaviors import ghidra_indicators, observations, warning_reasons, zip_known_signature
 from cloud_model import REVIEW_TOKENS, run_model
 from llm_review import evidence_context, make_review_request, validate_review
@@ -48,6 +49,24 @@ def inspect_file(sample, *, headers_only=False):
     with sample.open("rb") as source:
         process = subprocess.run(command, stdin=source, capture_output=True, timeout=10, check=True)
     return json.loads(process.stdout)
+
+
+def read_apk(sample):
+    if not runtime_slot.acquire(timeout=3):
+        return {"status": "failure", "incomplete": True, "detail": "Máy chủ đang bận. Chưa đọc được quyền và mã Android."}
+    try:
+        process = subprocess.run(
+            [sys.executable, str(HERE / "apk_scan.py"), str(sample)],
+            capture_output=True, timeout=APK_SCAN_SECONDS, check=True,
+        )
+        return json.loads(process.stdout)
+    except subprocess.TimeoutExpired:
+        return {"status": "timeout", "incomplete": True, "detail": "Hết thời gian đọc quyền và mã Android."}
+    except (OSError, subprocess.SubprocessError, ValueError):
+        logger.warning("Android APK inspection failed")
+        return {"status": "failure", "incomplete": True, "detail": "Chưa đọc được quyền và mã Android trong lần này."}
+    finally:
+        runtime_slot.release()
 
 
 async def call_ghidra_mcp(sample, *, batch=False):
@@ -387,6 +406,15 @@ def scan_staged_file(
             result["yara"] = {"status": "skipped", "detail": "YARA dừng ở bảng thông tin vì ZIP đã có dấu hiệu nguy hiểm."}
         else:
             zip_candidates = scan_yara_and_zip_members(sample, size, result, db_path)
+    if (result.get("zip_profile") or {}).get("android_manifest"):
+        if av_flagged:
+            result["apk"] = {"status": "skipped", "detail": "Dừng đọc APK sau khi ClamAV đã nhận diện tệp."}
+        else:
+            if progress:
+                progress("Đang đọc quyền và tham chiếu trong mã Android…")
+            result["apk"] = read_apk(sample)
+        if result["apk"].get("package"):
+            result["type"] = "Gói ứng dụng Android (APK)"
 
     if verify_publisher and result["bits"] and "authenticode" not in result:
         if progress:

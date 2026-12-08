@@ -203,13 +203,18 @@ def plain_text(text):
 
 def render_explanation(result):
     report = result.get("report") or {}
+    apk = result.get("apk") or {}
     if not report:
         st.caption(result.get("report_notice") or "Chưa có nhận định từ AI cho lần kiểm tra này.")
+    elif apk and report.get("verdict") in VERDICT_LABELS:
+        st.text(f"AI nhận định — {VERDICT_LABELS[report['verdict']]}")
     if index := report.get("zip_member_index"):
         member = result["zip_members"][index - 1]
         st.text(f"Tệp AI đề nghị kiểm tra — {member['name']} (tệp thứ {index} trong ZIP)")
     st.markdown("**Tệp có thể làm gì?**")
-    capability = report.get("capability") or occt_purpose(result) or "Chưa xác định được chức năng từ phần tệp đã đọc."
+    capability = report.get("capability") or apk.get("capability") or occt_purpose(result)
+    if capability is None:
+        capability = "Chưa xác định được chức năng từ phần tệp đã đọc."
     st.text(plain_text(capability))
     st.markdown("**Web đã ghi nhận gì?**")
     rows = review_evidence(result) or [("Lượt kiểm tra", "Chưa có bằng chứng đủ rõ để tóm tắt.")]
@@ -221,6 +226,16 @@ def render_explanation(result):
 
 def render_details(filename, result):
     render_check_table(result)
+    if (apk := result.get("apk")) and apk.get("package"):
+        st.markdown("**Quyền và mã Android**")
+        st.text(f"Tên gói — {apk['package']}")
+        if groups := apk.get("permission_groups"):
+            st.text(f"Nhóm quyền — {', '.join(groups)}")
+        if permissions := apk.get("permissions"):
+            st.text("Quyền khai báo\n" + "\n".join(permissions))
+        if references := apk.get("references"):
+            st.text("Tham chiếu hàm tìm thấy trong DEX\n" + "\n".join(references))
+        st.caption("Quyền khai báo và tham chiếu hàm chỉ mô tả chức năng có thể có khi chạy.")
     release = result.get("winget") or {}
     if release.get("status") == "matched":
         st.link_button("Xem nguồn đối chiếu WinGet", release["source"])
@@ -594,6 +609,7 @@ def render_scan_guide():
     st.markdown(
         "- **ClamAV** quét tìm dấu hiệu mã độc.\n"
         "- **YARA** tìm dấu hiệu trong PDF, tài liệu Office và lệnh PowerShell. Với ZIP, web quét và đối chiếu SHA-256 theo lô 64 tệp.\n"
+        "- **APK Android** được đọc riêng để xem quyền khai báo và các chức năng được tham chiếu trong mã.\n"
         f"- **Ghidra qua MCP** đọc tối đa {MAX_ZIP_PE_FILES} tệp Windows trong cùng một lượt ZIP.\n"
         "- **AI** giải thích kết quả dựa trên dữ liệu đã đọc."
     )
