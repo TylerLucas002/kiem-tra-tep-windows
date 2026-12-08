@@ -88,6 +88,16 @@ def lookup_signature(digest, path=DB_PATH):
         return dict(row) if row else None
 
 
+def lookup_signatures(digests, path=DB_PATH):
+    keys = tuple(dict.fromkeys(digests))
+    if not keys:
+        return {}
+    placeholders = ", ".join("?" for _ in keys)
+    with database(path) as db:
+        rows = db.execute(f"SELECT * FROM signature WHERE sha256 IN ({placeholders})", keys)
+        return {row["sha256"]: dict(row) for row in rows}
+
+
 def save_scan(visitor, filename, result, path=DB_PATH):
     signature_hash = result.get("signature", {}).get("sha256") if result.get("signature") else None
     timestamp = datetime.now(timezone.utc).isoformat(timespec="seconds")

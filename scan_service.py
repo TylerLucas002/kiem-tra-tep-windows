@@ -19,7 +19,7 @@ from mcp.client.stdio import stdio_client
 from mcp.types import TextContent
 
 from antivirus import scan_antivirus
-from behaviors import ghidra_indicators, observations, warning_reasons
+from behaviors import ghidra_indicators, observations, warning_reasons, zip_known_signature
 from cloud_model import REVIEW_TOKENS, run_model
 from llm_review import evidence_context, make_review_request, validate_review
 from release_provenance import lookup_winget_release, verified_release, verify_authenticode
@@ -30,7 +30,7 @@ from scan_limits import (
 )
 from scan_outcomes import antivirus_detail, provenance_rows
 from signatures import ZIP_BOMB_TYPE
-from storage import DB_PATH, lookup_signature, prepare_store, published_zip_bomb
+from storage import DB_PATH, lookup_signature, lookup_signatures, prepare_store, published_zip_bomb
 from windows_vm_report import WINDOWS_DEMO_SHA256, load_windows_demo_report
 from yara_scan import scan_with_yara
 from zip_profile import inspect_zip_profile
@@ -92,6 +92,8 @@ def recommended_action(result, review=None):
         return "Có thể chọn một tệp khác để kiểm tra. EICAR chỉ dùng để thử bộ quét."
     if antivirus == "detected":
         return "Giữ tệp ở nguyên vị trí, đừng mở và nhờ người phụ trách an toàn thông tin kiểm tra."
+    if zip_known_signature(result):
+        return "Giữ nguyên tệp ZIP và nhờ người phụ trách an toàn thông tin kiểm tra."
     if antivirus == "pua":
         return "Khoan mở tệp. Hãy kiểm tra nguồn tải và mục đích của phần mềm."
     if signature and signature["simulated"]:
@@ -201,6 +203,53 @@ def scan_result(size, digest):
     }
 
 
+def scan_yara_and_zip_members(sample, size, result, db_path):
+    members = []
+    candidate = None
+    executable_count = 0
+
+    def collect_member(name, data):
+        nonlocal candidate, executable_count
+        leaf_name = name.replace("\\", "/").rsplit("/", 1)[-1]
+        safe_name = "".join(ch for ch in leaf_name if ch.isprintable())[:120]
+        member = {"name": safe_name or "Tệp trong ZIP", "sha256": hashlib.sha256(data).hexdigest()}
+        members.append(member)
+        # Confirm the PE signature before spending a Ghidra slot on this member.
+        if data.startswith(b"MZ") and len(data) >= 64:
+            pe_offset = int.from_bytes(data[60:64], "little")
+            if pe_offset >= 64 and data[pe_offset:pe_offset + 4] == b"PE\x00\x00":
+                executable_count += 1
+                if candidate is None:
+                    candidate = (member, data)
+
+    yara = scan_with_yara(sample, size, on_member=collect_member)
+    result["yara"] = yara
+    if yara.get("archive_detail"):
+        result["zip_members"] = members
+        result["zip_pe_count"] = executable_count
+        try:
+            matches = lookup_signatures((member["sha256"] for member in members), db_path)
+        except (sqlite3.Error, OSError):
+            logger.exception("ZIP member signature lookup failed")
+            result["zip_hash_failed"] = True
+            matches = {}
+        for member in members:
+            digest = member["sha256"]
+            member["signature"] = published_zip_bomb(digest) or matches.get(digest)
+    return candidate
+
+
+def analyze_zip_executable(candidate):
+    try:
+        with tempfile.TemporaryDirectory(prefix="zip-pe-") as directory:
+            sample = Path(directory) / "member.exe"
+            sample.write_bytes(candidate)
+            return read_ghidra(sample)
+    except OSError:
+        logger.exception("Could not stage the ZIP member for Ghidra")
+        return None, "Chưa chuẩn bị được tệp Windows bên trong ZIP cho Ghidra."
+
+
 def known_zip_bomb_result(signature, size=None):
     result = scan_result(size, signature["sha256"])
     antivirus = {"engine": "ClamAV", "status": "skipped", "signature": None, "database_checked_at": None}
@@ -293,11 +342,12 @@ def scan_staged_file(
         except OSError:
             logger.warning("ZIP metadata inspection failed")
 
+    zip_candidate = None
     if not av_flagged:
         if (result.get("zip_profile") or {}).get("status") == "suspicious":
             result["yara"] = {"status": "skipped", "detail": "YARA dừng ở bảng thông tin vì ZIP đã có dấu hiệu nguy hiểm."}
         else:
-            result["yara"] = scan_with_yara(sample, size)
+            zip_candidate = scan_yara_and_zip_members(sample, size, result, db_path)
 
     if verify_publisher and result["bits"] and "authenticode" not in result:
         if progress:
@@ -315,17 +365,27 @@ def scan_staged_file(
     if looks_like_pe and size > MAX_PE_ANALYSIS_BYTES and not av_flagged:
         ghidra_state = "limited"
         ghidra_notice = f"Ghidra và bước đọc các hàm Windows áp dụng cho tệp tối đa {MAX_PE_ANALYSIS_MB} MB."
-    elif result["bits"]:
+    elif result["bits"] or zip_candidate:
         if progress:
             progress("Đang đọc thêm cấu trúc chương trình Windows…")
-        ghidra, ghidra_notice = read_ghidra(sample)
+        if zip_candidate:
+            member, data = zip_candidate
+            result["ghidra_member"] = member
+            ghidra, ghidra_notice = analyze_zip_executable(data)
+        else:
+            ghidra, ghidra_notice = read_ghidra(sample)
         ghidra_state = "completed" if ghidra else "failure"
         if ghidra_notice == "Ghidra qua MCP hết thời gian phân tích.":
             ghidra_state = "timeout"
-    status = av_status if av_flagged else "match" if signature else "no_match"
+    status = av_status if av_flagged else "match" if signature or zip_known_signature(result) else "no_match"
     result.update(status=status, signature=signature, ghidra=ghidra, ghidra_notice=ghidra_notice, antivirus=antivirus)
     result.update(pe_state=pe_state, ghidra_state=ghidra_state, lookup_failed=bool(lookup_notice))
     result["ghidra_indicators"] = ghidra_indicators(ghidra)
+    if zip_candidate:
+        result["ghidra_indicators"] = [
+            "Tệp Windows bên trong ZIP có dấu hiệu sau. " + indicator
+            for indicator in result["ghidra_indicators"]
+        ]
     result["warning_reasons"] = warning_reasons(result)
     result["evidence"] = observations(result, ghidra, signature)
     if lookup_notice:

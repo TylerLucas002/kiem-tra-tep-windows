@@ -1,4 +1,5 @@
 from io import BytesIO
+from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
@@ -122,3 +123,62 @@ class YaraScanTests(TestCase):
                 result = check_upload(archive, db_path=Path(directory) / "scan.sqlite", verify_publisher=False)
                 yara.assert_not_called()
         self.assertEqual(result["yara"]["status"], "skipped")
+
+    def test_zip_members_get_hashes_and_first_valid_pe_goes_to_mcp(self):
+        samples = Path(__file__).resolve().parents[1] / "samples"
+        exe = (samples / "hello.exe").read_bytes()
+        simulated = (samples / "demo_trojan.exe").read_bytes()
+        data = zip_contents({"../inside.exe": exe, "sample.exe": simulated}, compression=ZIP_DEFLATED)
+        av = {"engine": "ClamAV", "status": "clear", "signature": None, "database_checked_at": None}
+        staged = []
+
+        def analyze(path):
+            staged.append(path)
+            self.assertEqual(path.name, "member.exe")
+            self.assertEqual(path.read_bytes(), exe)
+            return {
+                "focus_basis": "main", "calls": [], "imports": [],
+                "external_calls": ["IsDebuggerPresent", "WinHttpSendRequest", "CreateProcessW"],
+            }, None
+
+        with (
+            TemporaryDirectory() as directory,
+            patch("scan_service.scan_antivirus", return_value=av),
+            patch("scan_service.read_ghidra", side_effect=analyze),
+            patch("scan_service.generate_report", return_value=(None, None)),
+        ):
+            result = check_upload(data, db_path=Path(directory) / "scan.sqlite", verify_publisher=False)
+        self.assertEqual([row["sha256"] for row in result["zip_members"]], [sha256(exe).hexdigest(), sha256(simulated).hexdigest()])
+        self.assertEqual(result["zip_members"][1]["signature"]["label"], "DEMO-02")
+        self.assertIsNone(result["signature"])
+        self.assertEqual(len(staged), 1)
+        self.assertFalse(staged[0].exists())
+        self.assertEqual(result["ghidra_member"]["name"], "inside.exe")
+        self.assertEqual(scan_summary(result)[:2], ("warning", "Cần kiểm tra thêm"))
+        self.assertEqual(review_evidence(result)[0][0], "Ghidra qua MCP")
+        context = evidence_context(result)
+        self.assertIn("bên trong ZIP", context.facts["GHIDRA"])
+        self.assertEqual(context.finding_sources, {"FLAG1"})
+        self.assertEqual(context.type_sources, {})
+
+    def test_a_published_member_hash_is_distinct_from_an_outer_hash_match(self):
+        payload = b"benign fixture for a mocked published hash"
+        signature = {
+            "sha256": sha256(payload).hexdigest(), "label": "TEST-HASH", "family": "Fixture",
+            "type": "Trojan", "description": "Trùng mẫu đã biết trong kiểm thử.", "simulated": False,
+        }
+        av = {"engine": "ClamAV", "status": "clear", "signature": None, "database_checked_at": None}
+        with (
+            TemporaryDirectory() as directory,
+            patch("scan_service.scan_antivirus", return_value=av),
+            patch("scan_service.lookup_signatures", return_value={signature["sha256"]: signature}),
+            patch("scan_service.generate_report", return_value=(None, None)),
+        ):
+            result = check_upload(
+                zip_contents({"sample.txt": payload}), db_path=Path(directory) / "scan.sqlite", verify_publisher=False,
+            )
+        self.assertIsNone(result["signature"])
+        self.assertEqual(scan_summary(result)[:2], ("error", "Phát hiện tệp nguy hiểm trong ZIP"))
+        context = evidence_context(result)
+        self.assertEqual(context.finding_sources, {"ZIP_SHA"})
+        self.assertEqual(context.type_sources, {"trojan": "ZIP_SHA"})

@@ -2,7 +2,7 @@ from dataclasses import dataclass
 import json
 import re
 
-from behaviors import API_BEHAVIORS, PLAIN_INDICATORS, YARA_SOURCE
+from behaviors import API_BEHAVIORS, PLAIN_INDICATORS, YARA_SOURCE, zip_known_signature
 from release_provenance import occt_purpose, verified_release
 from scan_outcomes import coverage_notes
 from signatures import TROJAN_DEMO_LABEL, ZIP_BOMB_TYPE
@@ -89,6 +89,7 @@ def evidence_context(result):
     av_status = antivirus["status"]
     scan_timed_out = antivirus.get("reason") == "timeout"
     signature = result["signature"]
+    inner_signature = zip_known_signature(result)
     facts = {item["id"]: item["detail"] for item in result["evidence"] if item["id"] not in {"VT", "SANDBOX"}}
     if purpose := occt_purpose(result):
         capabilities = {"OCCT_PURPOSE": purpose}
@@ -145,6 +146,10 @@ def evidence_context(result):
         categories = (signature_words & MALWARE_TYPE_LABELS.keys()) - {"unknown"}
         if len(categories) == 1:
             type_sources[categories.pop()] = "AV"
+    elif inner_signature:
+        category = inner_signature["type"].casefold()
+        if category in MALWARE_TYPE_LABELS and category != "unknown":
+            type_sources[category] = "ZIP_SHA"
 
     if signature and not signature["simulated"] and signature["type"] == ZIP_BOMB_TYPE and av_status == "skipped":
         verdicts = ["known_zip_bomb"]
@@ -167,6 +172,10 @@ def evidence_context(result):
         verdicts = ["malware_likely", "suspicious"]
         finding_sources = {"AV"}
         limit = "Chưa quan sát chương trình thực sự làm gì khi chạy."
+    elif inner_signature:
+        verdicts = ["malware_likely", "suspicious"]
+        finding_sources = {"ZIP_SHA"}
+        limit = "Dấu vân tay xác định đúng một mục bên trong ZIP. Chưa quan sát hành vi khi mở tệp."
     elif av_status == "pua":
         verdicts = ["suspicious"]
         finding_sources = {"AV"}
@@ -194,6 +203,10 @@ def evidence_context(result):
         verdicts = ["inconclusive"]
         finding_sources = {"AV"}
         limit = "YARA chưa đọc hết nội dung ZIP."
+    elif result.get("zip_hash_failed") or (result.get("ghidra_member") and not result.get("ghidra")):
+        verdicts = ["inconclusive"]
+        finding_sources = {"AV"}
+        limit = "Chưa có đủ kết quả đối chiếu hoặc đọc mã của tệp bên trong ZIP."
     elif av_status == "clear" and not result.get("lookup_failed") and (result.get("zip_profile") or {}).get("status") not in {"partial", "failure"}:
         if verified_origin:
             verdicts = ["no_signs"]
@@ -213,7 +226,7 @@ def evidence_context(result):
 
     # Keep the context compact and describe what Ghidra observed without arbitrary strings from the file.
     for item in result["evidence"]:
-        if item["id"] in facts.keys() - {"AV", "GHIDRA", "PE", "SHA", "CERT", "WINGET", "SANDBOX"} - flags.keys():
+        if item["id"] in facts.keys() - {"AV", "GHIDRA", "PE", "SHA", "ZIP_SHA", "CERT", "WINGET", "SANDBOX"} - flags.keys():
             facts[item["id"]] += " Nguồn quan sát — " + item["label"].split(" · ", 1)[-1] + "."
     return ReviewContext(
         facts, capabilities, verdicts, finding_sources, type_sources, limit, trojan_demo, verified_origin,

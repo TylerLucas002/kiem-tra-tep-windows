@@ -99,19 +99,33 @@ def warning_reasons(result):
     return [PLAIN_INDICATORS.get(indicator, indicator) for indicator in indicators]
 
 
+def zip_known_signature(result):
+    for member in result.get("zip_members", []):
+        signature = member.get("signature")
+        if signature and not signature["simulated"]:
+            return signature
+    return None
+
+
 def observations(pe, ghidra, signature):
     items = [{"id": "SHA", "label": "Đối chiếu SHA-256", "detail": "Tệp không khớp danh sách chữ ký hiện tại."}]
     if signature:
         items[0]["detail"] = signature["description"]
+    if inner_signature := zip_known_signature(pe):
+        items.append({
+            "id": "ZIP_SHA", "label": "Chữ ký SHA-256 trong ZIP",
+            "detail": "Một tệp bên trong ZIP khớp dấu vân tay mẫu đã biết. " + inner_signature["description"],
+        })
     if ghidra:
         scope = " Ghidra cũng dò các lời gọi thư viện qua một số hàm liên quan." if "external_calls" in ghidra else ""
         if "import_call_sites" in ghidra:
             scope += " Đã tra thêm vị trí gọi các hàm Windows đã chọn trong phần mã nhận diện được."
         if ghidra.get("import_call_search_limited"):
             scope += " Việc tra vị trí gọi chỉ hoàn tất một phần."
+        location = "Đã phân tích tệp Windows bên trong ZIP. " if pe.get("ghidra_member") else ""
         items.append({
             "id": "GHIDRA", "label": "Dữ liệu từ Ghidra qua MCP",
-            "detail": f"Đã đọc bảng import và lời gọi trực tiếp trong hàm được chọn ({ghidra['focus_basis'] or 'không xác định'}).{scope}",
+            "detail": f"{location}Đã đọc bảng import và lời gọi trực tiếp trong hàm được chọn ({ghidra['focus_basis'] or 'không xác định'}).{scope}",
         })
     elif pe.get("bits"):
         detail = "Đã đọc điểm vào và quyền vùng PE. Chưa đọc bảng hàm." if pe.get("pe_state") == "headers" else "Đã đọc PE. Chưa có dữ liệu lời gọi từ Ghidra."
@@ -137,6 +151,8 @@ def observations(pe, ghidra, signature):
             where = "Lời gọi thư viện trong phần mã Ghidra đã đọc"
         elif key in located_at:
             where = f"Lời gọi Ghidra nhận diện tại {located_at[key]}"
+        if pe.get("ghidra_member"):
+            where += " trong tệp bên trong ZIP"
         items.append({"id": api, "label": f"{api} · {where}", "detail": f"Có thể {API_BEHAVIORS[api]}."})
     flags = [(indicator, "Cấu trúc tệp") for indicator in pe["indicators"]]
     flags.extend((indicator, "Ghidra qua MCP") for indicator in pe.get("ghidra_indicators", []))

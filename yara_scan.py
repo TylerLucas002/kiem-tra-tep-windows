@@ -87,7 +87,7 @@ def yara_result(findings, *, archive_detail="", incomplete=False):
     return result
 
 
-def scan_zip_contents(source, findings):
+def scan_zip_contents(source, findings, on_member):
     if not archive_slot.acquire(blocking=False):
         return yara_result(findings, archive_detail="YARA đang đọc một ZIP khác.", incomplete=True)
     checked = 0
@@ -125,6 +125,8 @@ def scan_zip_contents(source, findings):
                         data = member.read(entry.file_size + 1)
                     if len(data) != entry.file_size:
                         raise BadZipFile
+                    if on_member is not None:
+                        on_member(entry.filename, data)
                     matches = match_content(data[:1024], data=data)
                 except (BadZipFile, EOFError, NotImplementedError, RuntimeError, ValueError, zlib.error, yara.TimeoutError):
                     reasons.add("Có mục YARA chưa đọc được hoặc đã hết thời gian kiểm tra.")
@@ -147,7 +149,7 @@ def scan_zip_contents(source, findings):
     return yara_result(list(best_by_rule.values()), archive_detail=detail, incomplete=bool(reasons))
 
 
-def scan_with_yara(sample, size):
+def scan_with_yara(sample, size, *, on_member=None):
     if size > MAX_YARA_MB * MIB:
         return {"status": "limited", "detail": f"YARA áp dụng bộ quy tắc này cho tệp tối đa {MAX_YARA_MB} MB."}
 
@@ -157,7 +159,7 @@ def scan_with_yara(sample, size):
             matches = match_content(prefix, sample=sample)
             findings = [{"rule": match.rule, "detail": RULE_DETAILS[match.rule]} for match in matches]
             if prefix[:4] in ZIP_HEADERS:
-                return scan_zip_contents(file, findings)
+                return scan_zip_contents(file, findings, on_member)
             return yara_result(findings)
     except yara.TimeoutError:
         return {"status": "timeout", "detail": "YARA hết thời gian đọc tệp."}

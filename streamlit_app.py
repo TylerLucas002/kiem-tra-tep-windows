@@ -251,6 +251,18 @@ def render_details(filename, result):
             st.caption(f"Dữ liệu ClamAV được kiểm tra lần cuối lúc {checked:%H:%M %d/%m/%Y} (giờ Việt Nam).")
     if signature := result["signature"]:
         st.text(f"Mã trong danh sách — {signature['label']}")
+    if members := result.get("zip_members"):
+        st.caption("Dấu vân tay của từng tệp đọc được trong ZIP")
+        entries = []
+        for member in members:
+            if signature := member.get("signature"):
+                match = f"Mẫu lành kiểm thử · {signature['label']}" if signature["simulated"] else signature["family"]
+            else:
+                match = "Chưa đối chiếu được" if result.get("zip_hash_failed") else "Chưa khớp"
+            entries.append({"Tệp": member["name"], "SHA-256": member["sha256"], "Đối chiếu": match})
+        st.dataframe(entries, hide_index=True)
+    if member := result.get("ghidra_member"):
+        st.text(f"Tệp Windows chuyển cho Ghidra qua MCP — {member['name']}")
     if ghidra := result["ghidra"]:
         st.caption("Ghidra được gọi qua MCP bằng `analyze_uploaded_pe`.")
         if ghidra.get("function"):
@@ -562,7 +574,7 @@ def render_scan_guide():
     st.markdown(
         "- **ClamAV** quét tìm dấu hiệu mã độc.\n"
         "- **YARA** tìm thêm dấu hiệu trong PDF, tài liệu Office và lệnh PowerShell, kể cả tệp nằm ngay trong một lớp ZIP.\n"
-        "- **Ghidra qua MCP** đọc cấu trúc tệp Windows phù hợp.\n"
+        "- **Ghidra qua MCP** đọc cấu trúc tệp Windows phù hợp, kể cả tệp trong ZIP. Web cũng đối chiếu SHA-256 của từng tệp đọc được.\n"
         "- **AI** giải thích kết quả dựa trên dữ liệu đã đọc."
     )
 

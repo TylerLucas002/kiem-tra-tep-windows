@@ -1,5 +1,8 @@
 from antivirus import CLAMAV_LIMIT_REASONS, ENGINE_MESSAGES
-from behaviors import DEBUG_NETWORK_LAUNCH_INDICATOR, DOWNLOAD_LAUNCH_INDICATOR, PROCESS_INDICATOR, SECTION_INDICATOR, YARA_SOURCE
+from behaviors import (
+    DEBUG_NETWORK_LAUNCH_INDICATOR, DOWNLOAD_LAUNCH_INDICATOR, PROCESS_INDICATOR,
+    SECTION_INDICATOR, YARA_SOURCE, zip_known_signature,
+)
 from release_provenance import occt_purpose
 from scan_limits import MAX_CLAMAV_FILES, MAX_CLAMAV_SCAN_MB, MAX_PE_ANALYSIS_MB, MAX_UPLOAD_MB
 from signatures import ZIP_BOMB_TYPE
@@ -37,7 +40,7 @@ SHORT_FINDINGS = {
 }
 EVIDENCE_LABELS = {
     "SHA": "Dấu vân tay tệp", "GHIDRA": "Ghidra qua MCP", "PE": "Cấu trúc tệp",
-    "CERT": "Chữ ký số", "WINGET": "Nguồn WinGet",
+    "CERT": "Chữ ký số", "WINGET": "Nguồn WinGet", "ZIP_SHA": "Chữ ký SHA-256 trong ZIP",
 }
 AV_FINDINGS = {
     "clear": "Đã quét và chưa phát hiện mã độc.",
@@ -66,6 +69,11 @@ def scan_summary(result):
         return "error", "Phát hiện tệp nguy hiểm", f"Tệp trùng mẫu {signature['family']} đã biết.", "Đừng mở tệp."
     if status == "detected":
         return "error", "Bộ quét đã báo mã độc", "", "Đừng mở tệp."
+    if member_signature := zip_known_signature(result):
+        return (
+            "error", "Phát hiện tệp nguy hiểm trong ZIP",
+            f"Một tệp bên trong khớp dấu vân tay mẫu {member_signature['family']} đã biết.", "Đừng mở tệp ZIP.",
+        )
     if status == "pua":
         return "warning", "Ứng dụng cần xem xét", antivirus_detail(antivirus), "Khoan mở. Hãy kiểm tra nguồn tải."
     if signature and signature["simulated"]:
@@ -84,6 +92,8 @@ def scan_summary(result):
         return "warning", "Chưa đủ dữ liệu", reason, "Thử quét lại trước khi mở."
     if yara_result.get("archive_incomplete"):
         return "warning", "Chưa kiểm tra hết tệp ZIP", yara_result["archive_detail"], "Khoan mở. Hãy kiểm tra nguồn gửi."
+    if result.get("zip_hash_failed") or (result.get("ghidra_member") and not result.get("ghidra")):
+        return "warning", "Chưa có đủ kết quả cho tệp ZIP", "Một bước kiểm tra tệp bên trong chưa hoàn tất.", "Thử quét lại trước khi mở."
     if verdict == "inconclusive":
         return (
             "warning", "Cần xác minh tệp",
@@ -110,9 +120,17 @@ def review_evidence(result):
         return rows
     facts = {item["id"]: item for item in result.get("evidence", [])}
     if not cited:
-        cited = [code for code, item in facts.items() if code.startswith("FLAG") and item.get("label") == YARA_SOURCE]
+        cited = [
+            code for code, item in facts.items()
+            if code == "ZIP_SHA" or (
+                code.startswith("FLAG") and (
+                    item.get("label") == YARA_SOURCE
+                    or (result.get("ghidra_member") and item.get("label") == "Ghidra qua MCP")
+                )
+            )
+        ]
         cited.append("AV")
-    primary = report.get("supporting_evidence") or next((code for code in cited if code.startswith("FLAG")), None)
+    primary = report.get("supporting_evidence") or next((code for code in cited if code == "ZIP_SHA" or code.startswith("FLAG")), None)
     codes = dict.fromkeys((primary, "AV", *cited))
     rows = []
     for code in codes:
@@ -154,6 +172,8 @@ def review_gap(result):
     yara_result = result.get("yara") or {}
     if yara_result.get("archive_incomplete"):
         return yara_result["archive_detail"]
+    if result.get("ghidra_member") and result.get("ghidra"):
+        return "Ghidra đã đọc mã của một tệp Windows trong ZIP. Chưa quan sát hành vi khi chạy."
     if yara_result.get("status") == "suspicious":
         return "Kết quả dựa trên phần đã đọc. Chưa quan sát hành vi khi mở tệp."
     if result.get("bits"):
@@ -271,6 +291,11 @@ def scan_rows(result):
         {"source": name, "status": value[0], "detail": value[1]}
         for name, value in (("ClamAV", (av_label, av_detail)), ("Chữ ký SHA-256", sha), ("Đọc cấu trúc PE", pe), ("Ghidra qua MCP", ghidra))
     ]
+    if result.get("ghidra_member"):
+        candidate_count = result["zip_pe_count"]
+        scope = f"Ghidra được gọi cho 1/{candidate_count} tệp Windows đủ điều kiện trong ZIP."
+        rows[-1]["detail"] = scope + " " + rows[-1]["detail"]
+        rows[-1]["incomplete"] = candidate_count > 1
     if profile := result.get("zip_profile"):
         rows.insert(2, {"source": "Thông tin ZIP", **profile})
     rows[2:2] = provenance_rows(result)
@@ -279,6 +304,21 @@ def scan_rows(result):
         rows.insert(1, {
             "source": YARA_SOURCE, "status": yara_result["status"], "detail": detail,
             "incomplete": yara_result.get("archive_incomplete", False),
+        })
+    if (members := result.get("zip_members")) is not None:
+        incomplete = (result.get("yara") or {}).get("archive_incomplete", False) or result.get("zip_hash_failed", False)
+        simulated = sum(bool(member.get("signature") and member["signature"]["simulated"]) for member in members)
+        if known := zip_known_signature(result):
+            status, detail = "detected", f"Có tệp bên trong khớp dấu vân tay mẫu {known['family']} đã biết."
+        elif result.get("zip_hash_failed"):
+            status, detail = "failure", "Chưa đối chiếu được các dấu vân tay trong ZIP."
+        elif simulated:
+            status, detail = "test", f"Có {simulated}/{len(members)} tệp đã đọc khớp mẫu lành dùng để kiểm thử."
+        else:
+            status = "partial" if incomplete else "no_match"
+            detail = f"Đã đối chiếu {len(members)} tệp đọc được bên trong ZIP. Chưa có dấu vân tay nào khớp."
+        rows.insert(3, {
+            "source": "Chữ ký SHA-256 trong ZIP", "status": status, "detail": detail, "incomplete": incomplete,
         })
     sandbox = result.get("sandbox") or {}
     if sandbox.get("kind") in {"demo", "windows_vm_demo"}:
