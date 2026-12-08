@@ -228,9 +228,10 @@ def render_explanation(result):
 
 def render_details(filename, result):
     render_check_table(result)
-    if (apk := result.get("apk")) and apk.get("package"):
+    if (apk := result.get("apk")) and (apk.get("package") or apk.get("exec_calls")):
         st.markdown("**Quyền và mã Android**")
-        st.text(f"Tên gói — {apk['package']}")
+        if package := apk.get("package"):
+            st.text(f"Tên gói — {package}")
         if groups := apk.get("permission_groups"):
             st.text(f"Nhóm quyền — {', '.join(groups)}")
         if permissions := apk.get("permissions"):
@@ -238,6 +239,21 @@ def render_details(filename, result):
         if references := apk.get("references"):
             st.text("Tham chiếu hàm tìm thấy trong DEX\n" + "\n".join(references))
         st.caption("Quyền khai báo và tham chiếu hàm chỉ mô tả chức năng có thể có khi chạy.")
+        if exec_summary := apk.get("exec_summary"):
+            st.markdown("**Vị trí gọi Runtime.exec**")
+            st.text(exec_summary)
+            for site in apk.get("exec_calls", []):
+                st.text(f"{site['dex']} · {site['class']}.{site['method']}() · vị trí {site['offset']} trong hàm")
+                if command := site.get("command"):
+                    st.text(f"Lệnh trong mã — {command}")
+                elif site["kind"] == "unclassified":
+                    st.text("Đọc được đối số cố định. Chưa xác định được tác dụng của lệnh.")
+                else:
+                    st.text("Chưa khôi phục được lệnh từ mã.")
+                if example := site.get("example"):
+                    st.text(f"Theo tên gói khai báo — {example}")
+                if site.get("obfuscated"):
+                    st.caption("Đoạn đầu của lệnh được khôi phục từ chuỗi che giấu trong APK.")
     release = result.get("winget") or {}
     if release.get("status") == "matched":
         st.link_button("Xem nguồn đối chiếu WinGet", release["source"])

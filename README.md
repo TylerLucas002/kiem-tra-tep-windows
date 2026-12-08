@@ -12,6 +12,8 @@ Chọn tệp để web tự quét. Ô tải trực tiếp nhận tối đa 200 M
 
 Với APK Android, web đọc `AndroidManifest.xml` và bảng tham chiếu hàm của các tệp `classes*.dex` ở thư mục gốc. Ví dụ, web cảnh báo khi cùng thấy quyền gửi SMS và tham chiếu hàm gửi SMS. AI nhận các nhóm quyền, tham chiếu đã chọn và cảnh báo để giải thích. Lượt phân tích tĩnh đọc tối đa 8 tệp DEX, 16 MB mỗi tệp, 32 MB cộng dồn và tối đa 10 giây. Kết quả tách riêng mã gốc `.so` và hành vi khi chạy Android khỏi phần đã kiểm tra. [Android APK Analyzer](https://developer.android.com/studio/debug/apk-analyzer)
 
+Khi DEX tham chiếu `Runtime.exec`, web tra lời gọi trực tiếp và thử khôi phục đối số trong cùng khối lệnh. Bước này nhận diện chuỗi cố định và một số cách ghép chuỗi, bao gồm biến thể StringFog XOR có thân hàm đã xác minh. Kết quả liệt kê tệp DEX, hàm gọi và độ lệch tính bằng byte trong hàm. Đối số lấy khi chạy hoặc chưa phân loại được có trạng thái riêng. Bước này chỉ đọc dữ liệu. AI nhận mô tả hành vi và phạm vi phân tích. [Định dạng mã lệnh Dalvik](https://source.android.com/docs/core/runtime/dalvik-bytecode)
+
 MCP server sử dụng SDK MCP và Ghidra Headless. MCP chạy bằng stdio trên cùng máy chủ với Streamlit. Tool `analyze_uploaded_pe` đọc tệp Windows tải trực tiếp, còn `analyze_uploaded_zip_pe` đọc một lô tệp Windows tạm có tên do máy chủ đặt. Khi AI viện dẫn dấu hiệu từ một tệp trong ZIP, web nối mã bằng chứng với đúng tên tệp trong kết quả. [Tài liệu MCP](https://modelcontextprotocol.io/docs/develop/build-server) · [Tài liệu Ghidra Headless](https://github.com/NationalSecurityAgency/ghidra/blob/master/Ghidra/RuntimeScripts/support/analyzeHeadlessREADME.md)
 
 ## Demo và giới hạn

@@ -2,14 +2,16 @@ from io import BytesIO
 import json
 from pathlib import Path
 import re
-from struct import Struct, error as StructError, unpack_from
+from struct import error as StructError
 import sys
+from time import monotonic
 from xml.etree.ElementTree import ParseError, fromstring
 from zipfile import BadZipFile, ZIP_DEFLATED, ZIP_STORED, ZipFile
 from zlib import error as InflateError
 
 from apkInspector.axml import get_manifest
 
+from dex_exec import DexIndex, FOG_BODY_HASH, FOG_OWNER, MAX_CALL_SITES, METHOD_ID, describe_exec_site, scan_exec_sites
 from scan_limits import MIB
 from zip_profile import BoundedZipReader
 
@@ -24,7 +26,6 @@ ANDROID = "{http://schemas.android.com/apk/res/android}"
 PERMISSION_PREFIX = "android.permission."
 MANIFEST = "AndroidManifest.xml"
 DEX_FILENAME = re.compile(r"classes(?:[2-9]|[1-9][0-9]+)?\.dex")
-METHOD_ID = Struct("<HHI")
 READ_ERRORS = (BadZipFile, OSError, EOFError, InflateError, RuntimeError, ValueError, NotImplementedError)
 API_REFERENCES = {
     b"Landroid/telephony/SmsManager;": {
@@ -89,49 +90,37 @@ def manifest_metadata(data):
     return package, permissions, accessibility
 
 
-def dex_references(data):
-    # DEX 041 has a different container layout. Report it as unread instead of assuming a legacy header.
-    if len(data) < 112 or not re.fullmatch(rb"dex\n(?:035|037|038|039|040)\x00", data[:8]):
-        raise ValueError("Unsupported DEX header")
-    if unpack_from("<III", data, 32) != (len(data), 112, 0x12345678):
-        raise ValueError("Invalid DEX size or byte order")
-
-    def table(field, item_size, max_count):
-        count, offset = unpack_from("<II", data, field)
-        if count > max_count or (count and (offset < 112 or offset + count * item_size > len(data))):
-            raise ValueError("DEX table is outside the inspection scope")
-        return count, offset
-
-    strings, string_start = table(56, 4, 250_000)
-    types, type_start = table(64, 4, 65_535)
-    methods, method_start = table(88, METHOD_ID.size, 65_536)
-    data_start = unpack_from("<I", data, 108)[0]
-
-    def ascii_string(index):
-        if index >= strings:
-            raise ValueError("Invalid DEX string reference")
-        offset = unpack_from("<I", data, string_start + 4 * index)[0]
-        if not max(data_start, 112) <= offset < len(data):
-            raise ValueError("Invalid DEX string offset")
-        for pos in range(offset, min(len(data), offset + 5)):
-            if data[pos] < 128:
-                end = data.find(b"\0", pos + 1, pos + 129)
-                return data[pos + 1:end] if end >= 0 else b""
-        raise ValueError("Invalid DEX string length")
-
+def dex_references(data, *, deadline=None):
+    dex = DexIndex(data)
     owners = {}
-    for index in range(types):
-        string_index = unpack_from("<I", data, type_start + 4 * index)[0]
-        if references := API_REFERENCES.get(ascii_string(string_index)):
+    fog_owner = None
+    for index in range(dex.types):
+        descriptor = dex.descriptor(index)
+        if descriptor == FOG_OWNER:
+            fog_owner = index
+        if references := API_REFERENCES.get(descriptor):
             owners[index] = references
     found = set()
-    method_table = memoryview(data)[method_start:method_start + methods * METHOD_ID.size]
-    for class_index, _, name_index in METHOD_ID.iter_unpack(method_table):
-        if class_index >= types or name_index >= strings:
+    exec_ids = []
+    method_table = memoryview(data)[dex.method_start:dex.method_start + dex.methods * METHOD_ID.size]
+    for index, (class_index, _, name_index) in enumerate(METHOD_ID.iter_unpack(method_table)):
+        if class_index >= dex.types or name_index >= dex.strings:
             raise ValueError("Invalid DEX method reference")
-        if (names := owners.get(class_index)) and (reference := names.get(ascii_string(name_index))):
+        if (names := owners.get(class_index)) and (reference := names.get(dex.string(name_index))):
             found.add(reference)
-    return found
+            if reference == "Runtime.exec":
+                exec_ids.append(index)
+    if deadline is None:
+        return found
+    sites, helper, limited = [], None, False
+    if exec_ids or fog_owner is not None:
+        try:
+            if len(exec_ids) > 32:
+                raise ValueError("Too many Runtime.exec references")
+            sites, helper, limited = scan_exec_sites(dex, exec_ids, fog_owner, deadline)
+        except (TimeoutError, ValueError, StructError):
+            limited = True
+    return found, sites, helper, limited
 
 
 def android_findings(permissions, accessibility, references):
@@ -158,6 +147,10 @@ def inspect_apk_entries(archive):
     references = set()
     checked = []
     remaining = MAX_DEX_TOTAL_BYTES
+    deadline = monotonic() + 5
+    exec_sites = []
+    helpers = []
+    exec_limited = False
     entries = archive.infolist()
     manifests = [entry for entry in entries if entry.filename == MANIFEST]
     dex_entries = [entry for entry in entries if DEX_FILENAME.fullmatch(entry.filename)]
@@ -175,15 +168,37 @@ def inspect_apk_entries(archive):
                 continue
             remaining -= size
             try:
-                references.update(dex_references(read_member(archive, entry, MAX_DEX_FILE_BYTES)))
+                found, sites, helper, limited = dex_references(read_member(archive, entry, MAX_DEX_FILE_BYTES), deadline=deadline)
             except (*READ_ERRORS, StructError):
                 continue
             checked.append(entry.filename)
+            references.update(found)
+            exec_sites.extend((entry.filename, site) for site in sites)
+            if helper:
+                helpers.append(helper)
+            exec_limited |= limited
 
     declared = {name.removeprefix(PERMISSION_PREFIX) for name in permissions if name.startswith(PERMISSION_PREFIX)}
     groups = [label for label, names in PERMISSION_GROUPS.items() if names & declared]
     groups_text = ", ".join(groups[:5])
     warnings = list(android_findings(permissions, accessibility, references))
+    exec_limited |= len(exec_sites) > MAX_CALL_SITES or len(checked) < len(dex_entries)
+    exec_details = [describe_exec_site(name, site, package, helpers == [FOG_BODY_HASH]) for name, site in exec_sites[:MAX_CALL_SITES]]
+    exec_reset = any(site["kind"] == "app_data_reset" for site in exec_details)
+    exec_summary = ""
+    if "Runtime.exec" in references:
+        if exec_details:
+            exec_summary = f"Tìm thấy {len(exec_details)} vị trí gọi Runtime.exec trong mã DEX."
+            if exec_reset:
+                exec_summary += " Nhận diện lệnh yêu cầu Android xóa dữ liệu ứng dụng theo tên gói."
+            if any(site["kind"] in {"unclassified", "unresolved"} for site in exec_details):
+                exec_summary += " Một số đối số chưa xác định được tác dụng."
+        else:
+            exec_summary = "Có tham chiếu Runtime.exec. Chưa tìm thấy lời gọi trực tiếp trong phần mã đã đọc."
+        if exec_limited:
+            exec_summary += " Phần tìm lời gọi chưa hoàn tất."
+    if exec_reset:
+        warnings.insert(0, "Mã gọi Runtime.exec để yêu cầu xóa dữ liệu ứng dụng. Cần xác minh khi nào lệnh được kích hoạt.")
     complete = bool(package and checked and len(checked) == len(dex_entries))
     detail = f"Đã đọc {len(permissions)} quyền khai báo" if package else "Chưa đọc được bảng quyền"
     detail += f" và tra tham chiếu trong {len(checked)}/{len(dex_entries)} tệp mã DEX."
@@ -202,12 +217,16 @@ def inspect_apk_entries(archive):
         fact += " " + " ".join(capabilities)
     if references:
         fact += f" Bảng tham chiếu có {', '.join(sorted(references))}."
+    if exec_summary:
+        fact += " " + exec_summary
     return {
         "status": "suspicious" if warnings else "completed" if complete else "partial",
-        "incomplete": not complete or bool(native_count), "detail": detail, "fact": fact,
+        "incomplete": not complete or bool(native_count) or (exec_limited and "Runtime.exec" in references),
+        "detail": detail, "fact": fact,
         "package": package, "permissions": permissions, "permission_groups": groups, "accessibility": accessibility,
         "dex_files": checked, "dex_total": len(dex_entries), "references": sorted(references),
         "native_count": native_count, "warnings": warnings, "capability": capability,
+        "exec_calls": exec_details, "exec_summary": exec_summary,
     }
 
 

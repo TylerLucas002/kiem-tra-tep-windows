@@ -335,8 +335,8 @@ def make_review_request(context):
     if "ANDROID" in context.facts:
         android_instruction = (
             "Với APK, quyền khai báo và tham chiếu hàm trong DEX chỉ là căn cứ tĩnh. "
-            "Quyền Internet, bộ nhớ, nhận thông báo khởi động hoặc tham chiếu chạy lệnh riêng lẻ chưa chỉ ra mã độc. "
-            "Nếu dẫn ANDROID, giải thích một căn cứ cụ thể trong APK và vì sao căn cứ đó chưa đủ để khẳng định mã độc. "
+            "Phân biệt tham chiếu hàm với vị trí có lệnh gọi. Nếu mã có lệnh xóa dữ liệu, nêu khả năng đặt lại ứng dụng và "
+            "việc chưa quan sát lệnh chạy. Nếu dẫn ANDROID, giải thích một căn cứ cụ thể thay vì chỉ nêu số lượng tệp đã đọc. "
         )
     messages = [
         {"role": "system", "content": (
