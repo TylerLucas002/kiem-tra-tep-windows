@@ -18,6 +18,7 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from mcp.types import TextContent
 
+from android_vm_report import ANDROID_RUN_LABEL, load_android_run
 from antivirus import scan_antivirus
 from apk_scan import APK_SCAN_SECONDS
 from behaviors import ghidra_indicators, observations, warning_reasons, zip_known_signature
@@ -449,6 +450,12 @@ def scan_staged_file(
     result["ghidra_indicators"] = ghidra_indicators(ghidra)
     result["warning_reasons"] = warning_reasons(result)
     result["evidence"] = observations(result, ghidra, signature)
+    if android_run := load_android_run(digest):
+        result["android_run"] = android_run
+        result["evidence"].append({
+            "id": "ANDROID_RUN", "label": ANDROID_RUN_LABEL,
+            "detail": f"Lúc mở app: {android_run['startup']} Lúc bấm INJECTOR: {android_run['injector']} {android_run['implementation']}",
+        })
     if lookup_notice:
         result["evidence"][0]["detail"] = lookup_notice
     result["evidence"].insert(0, {"id": "AV", "label": "Kết quả từ bộ quét virus", "detail": engine_detail})

@@ -222,12 +222,19 @@ def render_explanation(result):
     rows = review_evidence(result) or [("Lượt kiểm tra", "Chưa có bằng chứng đủ rõ để tóm tắt.")]
     for source, detail in rows:
         st.text(f"{source} — {plain_text(detail)}")
+    if run := result.get("android_run"):
+        st.text(f"Lúc mới mở — {run['startup']}")
+        st.text(f"Lúc bấm INJECTOR — {run['injector']}")
     st.markdown("**Còn thiếu gì?**")
     st.text(review_gap(result))
 
 
 def render_details(filename, result):
     render_check_table(result)
+    if run := result.get("android_run"):
+        observed_at = datetime.fromisoformat(run["observed_at"]).astimezone(LOCAL_TIME)
+        st.caption(f"Nhật ký thử đúng SHA-256 · {run['environment']} · {observed_at:%H:%M %d/%m/%Y} (giờ Việt Nam)")
+        st.text(run["implementation"])
     if (apk := result.get("apk")) and (apk.get("package") or apk.get("exec_calls")):
         st.markdown("**Quyền và mã Android**")
         if package := apk.get("package"):

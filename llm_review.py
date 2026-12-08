@@ -76,6 +76,7 @@ class ReviewContext:
         return (
             self.trojan_demo or self.known_zip_bomb or self.confirmed_release or self.scan_timed_out
             or "ANDROID" in self.facts
+            or "ANDROID_RUN" in self.facts
             or "SANDBOX" in self.finding_sources
             or (self.verdicts == ["suspicious"] and self.finding_sources == {"AV"})
         )
@@ -93,6 +94,7 @@ def is_trojan_demo(result):
 def evidence_context(result):
     antivirus = result["antivirus"]
     apk = result.get("apk") or {}
+    android_run = result.get("android_run") or {}
     av_status = antivirus["status"]
     scan_timed_out = antivirus.get("reason") == "timeout"
     signature = result["signature"]
@@ -227,7 +229,11 @@ def evidence_context(result):
         finding_sources = {"ANDROID"}
         limit = f"{apk['detail']} Chưa quan sát ứng dụng khi chạy trên Android."
     elif av_status == "clear" and not result.get("lookup_failed") and (result.get("zip_profile") or {}).get("status") not in {"partial", "failure"}:
-        if verified_origin:
+        if android_run and "ANDROID_RUN" in facts:
+            verdicts = {"confirmed_reset": ["no_signs"], "inconclusive": ["inconclusive"], "unexpected": ["suspicious", "inconclusive"]}[android_run["outcome"]]
+            finding_sources = {"ANDROID_RUN"}
+            limit = android_run["limit"]
+        elif verified_origin:
             verdicts = ["no_signs"]
             finding_sources = {"WINGET"}
             limit = "Kết quả áp dụng cho các bước đã hoàn tất trong lần quét này. Hành vi của tệp khi chạy chưa được quan sát."
@@ -252,7 +258,7 @@ def evidence_context(result):
 
     # Keep the context compact and describe what Ghidra observed without arbitrary strings from the file.
     for item in result["evidence"]:
-        if item["id"] in facts.keys() - {"AV", "GHIDRA", "PE", "SHA", "ZIP_SHA", "CERT", "WINGET", "SANDBOX", "ANDROID"} - flags.keys():
+        if item["id"] in facts.keys() - {"AV", "GHIDRA", "PE", "SHA", "ZIP_SHA", "CERT", "WINGET", "SANDBOX", "ANDROID", "ANDROID_RUN"} - flags.keys():
             facts[item["id"]] += " Nguồn quan sát — " + item["label"].split(" · ", 1)[-1] + "."
     return ReviewContext(
         facts, capabilities, verdicts, finding_sources, type_sources, limit, trojan_demo, verified_origin,
@@ -349,6 +355,12 @@ def make_review_request(context):
         )
         if context.facts["ANDROID"] == APK_RESET_FACT and context.finding_sources == {"ANDROID"}:
             android_instruction += "Trong explanation, nói vì sao đây là chức năng đặt lại, nêu cả nút bấm và thông báo xóa dữ liệu. "
+    if "ANDROID_RUN" in context.facts:
+        android_instruction = (
+            "ANDROID_RUN ghi lại lượt chạy trong máy ảo ngắt mạng. Phân biệt những gì đã thấy lúc mở app và sau khi bấm INJECTOR. "
+            "Chỉ nói xóa dữ liệu thành công nếu kết quả xác nhận. Chưa thử được một bước thì ghi rõ phần chưa quan sát. "
+            "Khi đã quan sát đặt lại dữ liệu, explanation nói rõ kết quả xảy ra sau khi bấm INJECTOR. "
+        )
     messages = [
         {"role": "system", "content": (
             "Bạn nhận định tệp dựa trên bằng chứng bên dưới. Viết tiếng Việt đơn giản và trả JSON. "
@@ -436,8 +448,11 @@ def validate_review(report, context):
             explanation = re.split(r"(?<=[.!?])\s+", explanation, maxsplit=1)[0]
             required_reset_detail = context.facts.get("ANDROID") == APK_RESET_FACT and supporting == "ANDROID"
             explains_reset = "nút" in explanation.casefold() and ("đặt lại" in explanation.casefold() or "xóa dữ liệu" in explanation.casefold())
+            runtime_reset = supporting == "ANDROID_RUN" and context.verdicts == ["no_signs"]
+            describes_runtime = "injector" in explanation.casefold() and ("xóa" in explanation.casefold() or "đặt lại" in explanation.casefold())
             if (explanation.endswith(".") and len(explanation.split()) <= 35
-                    and not re.search(r"\b(?:FLAG\d+|GHIDRA)\b", explanation) and (not required_reset_detail or explains_reset)):
+                    and not re.search(r"\b(?:FLAG\d+|GHIDRA)\b", explanation)
+                    and (not required_reset_detail or explains_reset) and (not runtime_reset or describes_runtime)):
                 review["explanation"] = explanation
     if context.trojan_demo:
         review["simulated_type"] = category

@@ -1,0 +1,11 @@
+{
+  "sha256": "6e2dd11d231d4e13ad7150ef9af458477439bbe915e2cb8e9fb57b28498b4010",
+  "network": "disabled",
+  "observed_at": "2026-12-08T17:58:28+00:00",
+  "outcome": "confirmed_reset",
+  "injector_observed": true,
+  "environment": "Máy ảo Android 13 (API 33), đã ngắt mạng",
+  "startup": "App hiện phần giới thiệu và xin quyền chọn thư mục. Sau khi được cấp quyền cho thư mục Android/media trống, app vào trang chính. Nhật ký lần mở đầu không ghi nhận xóa dữ liệu của app.",
+  "injector": "Khoảng 2 giây sau khi bấm INJECTOR, Android ghi nhận xóa dữ liệu Ryumoto. Tiến trình dừng, tệp đánh dấu biến mất và máy trở về màn hình chính. App không tự mở lại trong 12 giây theo dõi. Khi mở lại thủ công, app hiện màn hình chào ban đầu.",
+  "implementation": "Android 13 ghi nhận clearApplicationUserData. Trong mã, pm clear nằm ở nhánh API dưới 19, còn APK khai báo API tối thiểu 21."
+}

@@ -1,3 +1,4 @@
+from android_vm_report import ANDROID_RUN_LABEL
 from antivirus import CLAMAV_LIMIT_REASONS, ENGINE_MESSAGES
 from apk_scan import APK_SOURCE
 from behaviors import (
@@ -147,6 +148,8 @@ def detection_answer(result):
     rows = scan_rows(result)
     if any(row["status"] == "detected" for row in rows):
         return "error", "Có", reason or title + "."
+    if (run := result.get("android_run")) and level == "success" and run["outcome"] == "confirmed_reset":
+        return "success", "Không", "Máy ảo ghi nhận ứng dụng đặt lại dữ liệu sau khi bấm INJECTOR."
     apk = result.get("apk") or {}
     if apk.get("reset_from_button") and level == "success":
         return "success", "Không", "Lệnh xóa dữ liệu nằm trong chức năng đặt lại có nút bấm và thông báo trước."
@@ -198,6 +201,8 @@ def review_evidence(result):
             rows.append(("Lần chạy mẫu", sandbox["detail"]))
         elif code == "ANDROID" and (apk := result.get("apk")):
             rows.append((APK_SOURCE, apk["exec_summary"] if apk.get("reset_from_button") else apk["detail"]))
+        elif code == "ANDROID_RUN" and (run := result.get("android_run")):
+            rows.append((ANDROID_RUN_LABEL, run["environment"]))
         elif item := facts.get(code):
             detail = item["detail"]
             label = EVIDENCE_LABELS.get(code, "Dữ liệu từ tệp")
@@ -218,6 +223,8 @@ def review_gap(result):
         return "Chỉ ghi nhận hành vi trong lần chạy mẫu này."
     if signature.get("type") == ZIP_BOMB_TYPE:
         return "Chưa đọc nội dung bên trong tệp nén."
+    if run := result.get("android_run"):
+        return run["limit"]
     if antivirus.get("status") in {"partial", "unavailable"}:
         if result.get("bits"):
             return "Chưa quét đủ và chưa quan sát tệp khi chạy."
@@ -414,6 +421,8 @@ def scan_rows(result):
     sandbox = result.get("sandbox") or {}
     if sandbox.get("kind") in {"demo", "windows_vm_demo"}:
         rows.append({"source": "Hành vi sandbox", "status": sandbox["status"], "detail": sandbox["detail"]})
+    if run := result.get("android_run"):
+        rows.append({"source": ANDROID_RUN_LABEL, "status": run["status"], "detail": run["environment"]})
     return rows
 
 
