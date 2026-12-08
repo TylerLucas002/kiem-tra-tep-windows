@@ -1,6 +1,7 @@
 from unittest import TestCase
 
 from dex_click import clicked_label, reset_message
+from llm_review import evidence_context, validate_review
 
 
 class DexClickTests(TestCase):
@@ -18,3 +19,20 @@ class DexClickTests(TestCase):
     def test_a_label_for_an_unrelated_view_cannot_name_the_trigger(self):
         trail = [{"event": "click", "view_id": 10, "labels": {21: "Restore"}}]
         self.assertIsNone(clicked_label(trail, {20: {21}}, False))
+
+    def test_ai_explanation_uses_the_reset_evidence_instead_of_a_dex_count(self):
+        context = evidence_context({
+            "antivirus": {"status": "clear"}, "signature": None,
+            "apk": {"status": "completed", "reset_from_button": True},
+            "evidence": [
+                {"id": "AV", "detail": "Bộ quét chưa thấy mã độc."},
+                {"id": "ANDROID", "detail": "Đã đọc 7/7 tệp mã DEX."},
+            ],
+        })
+        report = validate_review({
+            "verdict": "no_signs", "malware_type": "unknown", "supporting_evidence": "ANDROID",
+            "secondary_evidence": "none", "explanation": "Lượt kiểm tra đã đọc 7/7 tệp mã DEX.",
+        }, context)
+        self.assertNotIn("explanation", report)
+        self.assertIn("bấm nút", report["assessment"])
+        self.assertIn("đặt lại", report["assessment"])

@@ -28,6 +28,10 @@ MALWARE_TYPE_LABELS = {
     "spyware": "Phần mềm gián điệp (Spyware)",
     "zipbomb": "Tệp nén gây quá tải khi giải nén (ZIP bomb)",
 }
+APK_RESET_FACT = (
+    "Mã DEX nối lệnh xóa dữ liệu ứng dụng với sự kiện bấm nút. "
+    "Hộp thoại báo trước việc xóa dữ liệu, phù hợp với chức năng đặt lại ứng dụng."
+)
 
 
 @dataclass(frozen=True)
@@ -94,6 +98,8 @@ def evidence_context(result):
     signature = result["signature"]
     inner_signature = zip_known_signature(result)
     facts = {item["id"]: item["detail"] for item in result["evidence"] if item["id"] not in {"VT", "SANDBOX"}}
+    if apk.get("reset_from_button") and "ANDROID" in facts:
+        facts["ANDROID"] = APK_RESET_FACT
     if purpose := occt_purpose(result):
         capabilities = {"OCCT_PURPOSE": purpose}
     else:
@@ -341,8 +347,8 @@ def make_review_request(context):
             "Phân biệt tham chiếu hàm với vị trí có lệnh gọi. Nếu mã có lệnh xóa dữ liệu, nêu khả năng đặt lại ứng dụng và "
             "việc chưa quan sát lệnh chạy. Nếu dẫn ANDROID, giải thích một căn cứ cụ thể thay vì chỉ nêu số lượng tệp đã đọc. "
         )
-        if "sau sự kiện bấm nút" in context.facts["ANDROID"]:
-            android_instruction += "Khi giao diện có nút bấm và báo trước việc xóa dữ liệu, giải thích đó là ngữ cảnh của chức năng đặt lại. "
+        if context.facts["ANDROID"] == APK_RESET_FACT and context.finding_sources == {"ANDROID"}:
+            android_instruction += "Trong explanation, nói vì sao đây là chức năng đặt lại, nêu cả nút bấm và thông báo xóa dữ liệu. "
     messages = [
         {"role": "system", "content": (
             "Bạn nhận định tệp dựa trên bằng chứng bên dưới. Viết tiếng Việt đơn giản và trả JSON. "
@@ -428,7 +434,10 @@ def validate_review(report, context):
             pass
         else:
             explanation = re.split(r"(?<=[.!?])\s+", explanation, maxsplit=1)[0]
-            if explanation.endswith(".") and len(explanation.split()) <= 35 and not re.search(r"\b(?:FLAG\d+|GHIDRA)\b", explanation):
+            required_reset_detail = context.facts.get("ANDROID") == APK_RESET_FACT and supporting == "ANDROID"
+            explains_reset = "nút" in explanation.casefold() and ("đặt lại" in explanation.casefold() or "xóa dữ liệu" in explanation.casefold())
+            if (explanation.endswith(".") and len(explanation.split()) <= 35
+                    and not re.search(r"\b(?:FLAG\d+|GHIDRA)\b", explanation) and (not required_reset_detail or explains_reset)):
                 review["explanation"] = explanation
     if context.trojan_demo:
         review["simulated_type"] = category
