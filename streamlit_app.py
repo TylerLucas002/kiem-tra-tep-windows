@@ -246,6 +246,12 @@ def render_details(filename, result):
         if references := apk.get("references"):
             st.text("Tham chiếu hàm tìm thấy trong DEX\n" + "\n".join(references))
         st.caption("Quyền khai báo và tham chiếu hàm chỉ mô tả chức năng có thể có khi chạy.")
+        if sensitive_calls := apk.get("sensitive_calls"):
+            st.markdown("**Lời gọi nhạy cảm đã xác định trong mã DEX**")
+            for api, sites in sorted(sensitive_calls.items()):
+                for site in sites:
+                    st.text(f"{api} — {site['dex']} · {site['class']}.{site['method']}() · {site['offset']}")
+            st.caption("Các vị trí này có lệnh gọi trong mã. Việc lệnh thực sự chạy cần bằng chứng từ lần chạy.")
         if exec_summary := apk.get("exec_summary"):
             st.markdown("**Vị trí gọi Runtime.exec**")
             st.text(exec_summary)

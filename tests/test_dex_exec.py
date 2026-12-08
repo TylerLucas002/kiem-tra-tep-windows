@@ -1,12 +1,29 @@
 from base64 import b64encode
 from struct import pack
 from types import SimpleNamespace
+from time import monotonic
 from unittest import TestCase
 
-from dex_exec import FogLiteral, PACKAGE_NAME, call_arguments, describe_exec_site
+from dex_exec import FogLiteral, PACKAGE_NAME, call_arguments, describe_exec_site, scan_sensitive_calls
 
 
 class DexExecTests(TestCase):
+    def test_sensitive_site_must_be_an_invoke_with_valid_registers(self):
+        def dex(words):
+            body = pack("<HHHHII", 2, 0, 0, 0, 0, len(words)) + pack(f"<{len(words)}H", *words)
+            return SimpleNamespace(
+                data=body, definitions=lambda deadline: [(0, 0, 0, 0)],
+                method=lambda index: (b"Lfixture/Example;", b"entry" if index == 0 else b"sample", (), b"V"),
+            )
+
+        args = ({1: "fixture.sample"}, monotonic() + 5)
+        invoke = [0x106e, 1, 0]
+        calls, limited = scan_sensitive_calls(dex([0x00, *invoke, 0x0e]), *args)
+        self.assertEqual(calls["fixture.sample"][0]["offset"], "0x2")
+        self.assertFalse(limited)
+        self.assertEqual(scan_sensitive_calls(dex([0x18, *invoke, 0, 0x0e]), *args), ({}, False))
+        self.assertEqual(scan_sensitive_calls(dex([0x106e, 1, 6, 0x0e]), *args), ({}, True))
+
     def trace(self, words):
         dex = SimpleNamespace(
             data=bytes(16) + pack(f"<{len(words)}H", *words),

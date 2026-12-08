@@ -213,7 +213,7 @@ def evidence_context(result):
         if (result.get("zip_profile") or {}).get("status") == "suspicious":
             limit = "Chưa xác minh nội dung và tổng dung lượng sau khi giải nén các lớp ZIP."
         elif APK_SOURCE in flags.values():
-            limit = "Quyền khai báo và tham chiếu trong mã là dấu hiệu cần xác minh. Chưa quan sát ứng dụng khi chạy trên Android."
+            limit = "Bằng chứng hiện có là quyền khai báo hoặc lệnh gọi trong mã. Chưa quan sát thao tác khi ứng dụng chạy trên Android."
         else:
             limit = "Chưa biết tệp có thực sự dùng dấu hiệu này khi chạy, nên chưa đủ căn cứ để xác định loại mã độc."
     elif (result.get("yara") or {}).get("archive_incomplete"):

@@ -155,7 +155,11 @@ def detection_answer(result):
         return "success", "Không", "Lệnh xóa dữ liệu nằm trong chức năng đặt lại có nút bấm và thông báo trước."
     if level == "info":
         return "info", "Không", reason
-    if any(row["status"] in LIMITED_CHECKS or row.get("incomplete") for row in rows):
+    limited = any(row["status"] in LIMITED_CHECKS or row.get("incomplete") for row in rows)
+    if level == "warning" and any(row["status"] == "suspicious" for row in rows):
+        summary = reason or "Có dấu hiệu cần kiểm tra thêm."
+        return "warning", "Không", summary + (" Một số bước kiểm tra chưa hoàn tất." if limited else "")
+    if limited:
         return "warning", "Không", "Chưa phát hiện mã độc trong phần đã quét. Một số bước kiểm tra chưa hoàn tất."
     if level == "warning":
         return "warning", "Không", reason or "Có dấu hiệu cần kiểm tra thêm."

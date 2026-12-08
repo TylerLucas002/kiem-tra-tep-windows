@@ -12,7 +12,10 @@ from zlib import error as InflateError
 from apkInspector.axml import get_manifest
 
 from dex_click import clicked_label, reset_message, reverse_click
-from dex_exec import DexIndex, FOG_BODY_HASH, FOG_OWNER, MAX_CALL_SITES, METHOD_ID, describe_exec_site, scan_exec_sites
+from dex_exec import (
+    DexIndex, FOG_BODY_HASH, FOG_OWNER, MAX_CALL_SITES, METHOD_ID, describe_exec_site, scan_exec_sites,
+    scan_sensitive_calls,
+)
 from scan_limits import MIB
 from zip_profile import BoundedZipReader
 
@@ -32,15 +35,22 @@ API_REFERENCES = {
     b"Landroid/telephony/SmsManager;": {
         b"sendTextMessage": "SmsManager.sendTextMessage",
         b"sendMultipartTextMessage": "SmsManager.sendMultipartTextMessage",
+        b"sendDataMessage": "SmsManager.sendDataMessage",
     },
     b"Landroid/content/pm/PackageInstaller$Session;": {b"commit": "PackageInstaller.Session.commit"},
     b"Landroid/view/accessibility/AccessibilityNodeInfo;": {b"performAction": "AccessibilityNodeInfo.performAction"},
+    b"Landroid/accessibilityservice/AccessibilityService;": {b"performGlobalAction": "AccessibilityService.performGlobalAction"},
+    b"Landroid/app/admin/DevicePolicyManager;": {b"wipeData": "DevicePolicyManager.wipeData", b"wipeDevice": "DevicePolicyManager.wipeDevice"},
     b"Ldalvik/system/DexClassLoader;": {b"<init>": "DexClassLoader"},
     b"Ldalvik/system/InMemoryDexClassLoader;": {b"<init>": "InMemoryDexClassLoader"},
     b"Ljava/lang/Runtime;": {b"exec": "Runtime.exec"},
     b"Ljava/lang/ProcessBuilder;": {b"start": "ProcessBuilder.start"},
     b"Ljava/net/URL;": {b"openConnection": "URL.openConnection"},
 }
+SMS_APIS = set(API_REFERENCES[b"Landroid/telephony/SmsManager;"].values())
+ACCESSIBILITY_APIS = {"AccessibilityNodeInfo.performAction", "AccessibilityService.performGlobalAction"}
+DEVICE_WIPE_APIS = {"DevicePolicyManager.wipeData", "DevicePolicyManager.wipeDevice"}
+SENSITIVE_APIS = SMS_APIS | ACCESSIBILITY_APIS | DEVICE_WIPE_APIS | {"PackageInstaller.Session.commit"}
 PERMISSION_GROUPS = {
     "Internet": {"INTERNET"},
     "đọc hoặc ghi bộ nhớ dùng chung": {"READ_EXTERNAL_STORAGE", "WRITE_EXTERNAL_STORAGE", "MANAGE_EXTERNAL_STORAGE", "READ_MEDIA_IMAGES", "READ_MEDIA_VIDEO", "READ_MEDIA_AUDIO"},
@@ -103,6 +113,7 @@ def dex_references(data, *, deadline=None):
             owners[index] = references
     found = set()
     exec_ids = []
+    monitored = {}
     method_table = memoryview(data)[dex.method_start:dex.method_start + dex.methods * METHOD_ID.size]
     for index, (class_index, _, name_index) in enumerate(METHOD_ID.iter_unpack(method_table)):
         if class_index >= dex.types or name_index >= dex.strings:
@@ -111,8 +122,11 @@ def dex_references(data, *, deadline=None):
             found.add(reference)
             if reference == "Runtime.exec":
                 exec_ids.append(index)
+            if reference in SENSITIVE_APIS:
+                monitored[index] = reference
     if deadline is None:
         return found
+    calls, calls_limited = scan_sensitive_calls(dex, monitored, deadline)
     sites, helper, limited = [], None, False
     if exec_ids or fog_owner is not None:
         try:
@@ -130,16 +144,18 @@ def dex_references(data, *, deadline=None):
             except (TimeoutError, ValueError, StructError):
                 pass
         tagged.append((site[:4], trail))
-    return found, tagged, helper, limited
+    return found, tagged, helper, limited, calls, calls_limited
 
 
-def android_findings(permissions, accessibility, references):
-    if any(name.startswith("SmsManager.") for name in references) and PERMISSION_PREFIX + "SEND_SMS" in permissions:
-        yield "APK khai báo quyền gửi SMS và mã DEX tham chiếu chức năng gửi SMS. Chưa quan sát tin nhắn nào được gửi."
-    if "PackageInstaller.Session.commit" in references and PERMISSION_PREFIX + "REQUEST_INSTALL_PACKAGES" in permissions:
-        yield "APK khai báo quyền yêu cầu cài ứng dụng khác và mã DEX tham chiếu chức năng hoàn tất cài đặt. Chưa thấy ứng dụng nào được cài."
-    if "AccessibilityNodeInfo.performAction" in references and accessibility:
-        yield "APK khai báo dịch vụ trợ năng và mã DEX tham chiếu chức năng thao tác trên giao diện. Cần xác minh mục đích của chức năng này."
+def android_findings(permissions, accessibility, calls):
+    if calls.keys() & SMS_APIS and PERMISSION_PREFIX + "SEND_SMS" in permissions:
+        yield "APK khai báo quyền gửi SMS và có lệnh gọi hàm gửi SMS trong mã DEX. Chưa quan sát tin nhắn nào được gửi."
+    if "PackageInstaller.Session.commit" in calls and PERMISSION_PREFIX + "REQUEST_INSTALL_PACKAGES" in permissions:
+        yield "APK khai báo quyền yêu cầu cài ứng dụng và có lệnh gọi bước hoàn tất cài đặt. Chưa thấy ứng dụng nào được cài."
+    if calls.keys() & ACCESSIBILITY_APIS and accessibility:
+        yield "APK khai báo dịch vụ trợ năng và có lệnh gọi thao tác giao diện. Cần xác minh mục đích của chức năng này."
+    if calls.keys() & DEVICE_WIPE_APIS:
+        yield "Mã gọi chức năng quản trị để yêu cầu xóa dữ liệu thiết bị hoặc hồ sơ người dùng. Thao tác này cần quyền phù hợp và chưa được quan sát khi chạy."
 
 
 def inspect_apk(path):
@@ -197,6 +213,8 @@ def inspect_apk_entries(archive):
     exec_sites = []
     helpers = []
     exec_limited = False
+    sensitive_calls = {}
+    calls_limited = False
     entries = archive.infolist()
     manifests = [entry for entry in entries if entry.filename == MANIFEST]
     dex_entries = [entry for entry in entries if DEX_FILENAME.fullmatch(entry.filename)]
@@ -214,7 +232,8 @@ def inspect_apk_entries(archive):
                 continue
             remaining -= size
             try:
-                found, sites, helper, limited = dex_references(read_member(archive, entry, MAX_DEX_FILE_BYTES), deadline=deadline)
+                data = read_member(archive, entry, MAX_DEX_FILE_BYTES)
+                found, sites, helper, limited, calls, sensitive_limited = dex_references(data, deadline=deadline)
             except (*READ_ERRORS, StructError):
                 continue
             checked.append(entry.filename)
@@ -223,11 +242,15 @@ def inspect_apk_entries(archive):
             if helper:
                 helpers.append(helper)
             exec_limited |= limited
+            calls_limited |= sensitive_limited
+            for api, locations in calls.items():
+                examples = sensitive_calls.setdefault(api, [])
+                examples.extend({"dex": entry.filename, **location} for location in locations[:2 - len(examples)])
 
     declared = {name.removeprefix(PERMISSION_PREFIX) for name in permissions if name.startswith(PERMISSION_PREFIX)}
     groups = [label for label, names in PERMISSION_GROUPS.items() if names & declared]
     groups_text = ", ".join(groups[:5])
-    warnings = list(android_findings(permissions, accessibility, references))
+    warnings = list(android_findings(permissions, accessibility, sensitive_calls))
     exec_limited |= len(exec_sites) > MAX_CALL_SITES or len(checked) < len(dex_entries)
     decoder_verified = helpers == [FOG_BODY_HASH]
     exec_details = []
@@ -258,11 +281,13 @@ def inspect_apk_entries(archive):
             exec_summary += " Phần tìm lời gọi chưa hoàn tất."
     if resets and not reset_from_button:
         warnings.insert(0, "Mã gọi Runtime.exec để yêu cầu xóa dữ liệu ứng dụng. Cần xác minh khi nào lệnh được kích hoạt.")
-    complete = bool(package and checked and len(checked) == len(dex_entries))
+    complete = bool(package and checked and len(checked) == len(dex_entries) and not calls_limited)
     detail = f"Đã đọc {len(permissions)} quyền khai báo" if package else "Chưa đọc được bảng quyền"
     detail += f" và tra tham chiếu trong {len(checked)}/{len(dex_entries)} tệp mã DEX."
     if complete and not warnings:
         detail += " Chưa khớp quy tắc cảnh báo APK."
+    if calls_limited:
+        detail += " Chưa tra hết lời gọi nhạy cảm trong DEX."
     if native_count:
         detail += f" Có {native_count} thư viện mã gốc (.so) ngoài phạm vi bước APK."
     if not dex_entries:
@@ -272,22 +297,25 @@ def inspect_apk_entries(archive):
         fact += f" Nhóm quyền khai báo gồm {groups_text}."
     capabilities = [description for names, description in REFERENCE_SUMMARIES if names & references]
     capability = next(iter(warnings or capabilities), None)
-    if reset_from_button:
+    if reset_from_button and not warnings:
         capability = "Ứng dụng có chức năng đặt lại dữ liệu sau khi người dùng bấm nút."
     if capabilities:
         fact += " " + " ".join(capabilities)
     if references:
         fact += f" Bảng tham chiếu có {', '.join(sorted(references))}."
+    if sensitive_calls:
+        fact += f" Lệnh gọi xác định được trong mã DEX gồm {', '.join(sorted(sensitive_calls))}."
     if exec_summary:
         fact += " " + exec_summary
     return {
         "status": "suspicious" if warnings else "completed" if complete else "partial",
-        "incomplete": not complete or bool(native_count) or (exec_limited and "Runtime.exec" in references),
+        "incomplete": not complete or bool(native_count) or calls_limited or (exec_limited and "Runtime.exec" in references),
         "detail": detail, "fact": fact,
         "package": package, "permissions": permissions, "permission_groups": groups, "accessibility": accessibility,
         "dex_files": checked, "dex_total": len(dex_entries), "references": sorted(references),
         "native_count": native_count, "warnings": warnings, "capability": capability,
         "exec_calls": exec_details, "exec_summary": exec_summary, "reset_from_button": reset_from_button,
+        "sensitive_calls": sensitive_calls,
     }
 
 

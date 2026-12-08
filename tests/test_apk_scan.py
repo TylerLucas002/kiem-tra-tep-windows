@@ -6,7 +6,7 @@ from unittest import TestCase
 from unittest.mock import patch
 from zipfile import ZipFile
 
-from apk_scan import APK_SOURCE, PERMISSION_PREFIX, dex_references, inspect_apk
+from apk_scan import APK_SOURCE, PERMISSION_PREFIX, android_findings, dex_references, inspect_apk
 from llm_review import evidence_context, validate_review
 from scan_outcomes import review_evidence, scan_summary
 from scan_service import check_upload
@@ -36,7 +36,7 @@ class ApkScanTests(TestCase):
         with self.assertRaises(ValueError):
             dex_references(bytes(data))
 
-    def test_apk_warns_on_a_matched_permission_and_reference_in_later_dex(self):
+    def test_apk_warns_only_with_a_matched_permission_and_call_in_later_dex(self):
         archive = BytesIO()
         with ZipFile(archive, "w") as apk:
             apk.writestr("AndroidManifest.xml", b"fixture")
@@ -46,8 +46,11 @@ class ApkScanTests(TestCase):
             folder = Path(directory)
             path = folder / "sample.apk"
             path.write_bytes(archive.getvalue())
+            example = {"SmsManager.sendTextMessage": [{"class": "test.fixture", "method": "fixture", "offset": "0x4"}]}
             with patch("apk_scan.manifest_metadata", return_value=("test.fixture", [PERMISSION_PREFIX + "SEND_SMS"], False)):
-                android = inspect_apk(path)
+                reference_only = inspect_apk(path)
+                with patch("apk_scan.scan_sensitive_calls", side_effect=[({}, False), (example, False)]):
+                    android = inspect_apk(path)
             with patch("apk_scan.manifest_metadata", return_value=("test.fixture", [PERMISSION_PREFIX + "INTERNET"], False)):
                 no_match = inspect_apk(path)
             av = {"engine": "ClamAV", "status": "clear", "signature": None, "database_checked_at": None}
@@ -59,6 +62,9 @@ class ApkScanTests(TestCase):
                 result = check_upload(archive.getvalue(), db_path=folder / "scan.sqlite", verify_publisher=False)
             scan.assert_called_once()
         self.assertEqual(android["dex_files"], ["classes.dex", "classes2.dex"])
+        self.assertIn("SmsManager.sendTextMessage", reference_only["references"])
+        self.assertFalse(reference_only["warnings"])
+        self.assertEqual(android["sensitive_calls"]["SmsManager.sendTextMessage"][0]["dex"], "classes2.dex")
         self.assertEqual(no_match["status"], "completed")
         self.assertFalse(no_match["warnings"])
         self.assertEqual(scan_summary(result)[:2], ("warning", "Cần kiểm tra thêm"))
@@ -73,6 +79,11 @@ class ApkScanTests(TestCase):
         }, context)
         self.assertIn("gửi SMS", review["assessment"])
         self.assertIn("chạy trên Android", review["missing_information"])
+
+    def test_device_administration_wipe_is_distinct_from_app_data_reset(self):
+        self.assertFalse(list(android_findings([], False, {"ActivityManager.clearApplicationUserData": [{}]})))
+        warnings = list(android_findings([], False, {"DevicePolicyManager.wipeDevice": [{}]}))
+        self.assertIn("quản trị", warnings[0])
 
     def test_unread_dex_remains_partial(self):
         with TemporaryDirectory() as directory:

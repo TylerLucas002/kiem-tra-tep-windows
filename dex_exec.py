@@ -3,7 +3,7 @@ from binascii import Error as Base64Error
 from dataclasses import dataclass
 from hashlib import sha256
 import re
-from struct import Struct, unpack_from
+from struct import Struct, error as StructError, unpack_from
 from time import monotonic
 
 
@@ -337,6 +337,61 @@ def scan_exec_sites(index, exec_ids, fog_type, deadline):
             owner_name, name, _, _ = index.method(method)
             sites.append((owner_name, name, pos * 2, argument, method, owner))
     return sites, fingerprint_fog(index, helper) if helper else None, incomplete
+
+
+def scan_sensitive_calls(index, monitored, deadline):
+    calls = {}
+    limited = False
+    if not monitored:
+        return calls, limited
+    if len(monitored) > 128:
+        return calls, True
+    keys = b"|".join(re.escape(key.to_bytes(2, "little")) for key in monitored)
+    candidate = re.compile(rb"[\x6e-\x72\x74-\x78].(?:" + keys + rb")", re.DOTALL)
+    parameter_words = {}
+    try:
+        for _, method, _, code in index.definitions(deadline):
+            if monotonic() >= deadline:
+                limited = True
+                break
+            register_count = unpack_from("<H", index.data, code)[0]
+            size = unpack_from("<I", index.data, code + 12)[0]
+            start = code + 16
+            if not candidate.search(index.data, start, start + size * 2):
+                continue
+            if size > 8192:
+                limited = True
+                continue
+            try:
+                for offset, op, words, _ in instructions(index.data, start, size):
+                    if op not in INVOKES or words[1] not in monitored:
+                        continue
+                    ref = words[1]
+                    if ref not in parameter_words:
+                        _, _, parameters, _ = index.method(ref)
+                        parameter_words[ref] = sum(2 if item in {b"D", b"J"} else 1 for item in parameters)
+                    needed = parameter_words[ref] + (op not in {0x71, 0x77})
+                    if op >= 0x74:
+                        valid = words[0] >> 8 == needed and (not needed or words[2] + needed <= register_count)
+                    else:
+                        used = registers(op, words)
+                        valid = words[0] >> 12 <= 5 and len(used) == needed and all(reg < register_count for reg in used)
+                    if not valid:
+                        limited = True
+                        continue
+                    api = monitored[ref]
+                    sites = calls.setdefault(api, [])
+                    if len(sites) < 2:
+                        owner, name, _, _ = index.method(method)
+                        sites.append({
+                            "class": owner.decode("ascii", errors="replace").removeprefix("L").removesuffix(";").replace("/", ".")[:140],
+                            "method": name.decode("ascii", errors="replace")[:80], "offset": f"0x{offset * 2:x}",
+                        })
+            except (ValueError, StructError):
+                limited = True
+    except (TimeoutError, ValueError, StructError):
+        limited = True
+    return {api: sites for api, sites in calls.items() if sites}, limited
 
 
 def decoded_command(argument, decoder_verified):
