@@ -207,7 +207,9 @@ def render_explanation(result):
     if not report:
         st.caption(result.get("report_notice") or "Chưa có nhận định từ AI cho lần kiểm tra này.")
     elif apk and report.get("verdict") in VERDICT_LABELS:
-        st.text(f"AI nhận định — {VERDICT_LABELS[report['verdict']]}")
+        verdict = report["verdict"]
+        label = "Chưa đủ căn cứ để kết luận tệp có mã độc" if verdict == "inconclusive" else VERDICT_LABELS[verdict]
+        st.text(f"AI nhận định — {label}")
     if index := report.get("zip_member_index"):
         member = result["zip_members"][index - 1]
         st.text(f"Tệp AI đề nghị kiểm tra — {member['name']} (tệp thứ {index} trong ZIP)")

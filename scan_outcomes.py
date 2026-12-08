@@ -120,6 +120,12 @@ def scan_summary(result):
     if apk.get("incomplete"):
         return "warning", "Chưa kiểm tra hết APK", apk["detail"], "Khoan cài nếu chưa rõ nguồn tải."
     if verdict == "inconclusive":
+        if apk.get("status") == "completed":
+            return (
+                "warning", "Cần xác minh tệp",
+                "ClamAV chưa phát hiện mã độc. Phân tích quyền và mã Android chưa khớp quy tắc cảnh báo APK.",
+                "Nếu chưa rõ nguồn tệp, khoan cài và kiểm tra lại nơi tải.",
+            )
         return (
             "warning", "Cần xác minh tệp",
             "ClamAV đã quét và chưa phát hiện mã độc. Các bước đã chạy chưa đủ để xác nhận tệp an toàn.",

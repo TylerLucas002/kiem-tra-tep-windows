@@ -187,6 +187,8 @@ def inspect_apk_entries(archive):
     complete = bool(package and checked and len(checked) == len(dex_entries))
     detail = f"Đã đọc {len(permissions)} quyền khai báo" if package else "Chưa đọc được bảng quyền"
     detail += f" và tra tham chiếu trong {len(checked)}/{len(dex_entries)} tệp mã DEX."
+    if complete and not warnings:
+        detail += " Chưa khớp quy tắc cảnh báo APK."
     if native_count:
         detail += f" Có {native_count} thư viện mã gốc (.so) ngoài phạm vi bước APK."
     if not dex_entries:

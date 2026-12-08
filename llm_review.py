@@ -336,7 +336,7 @@ def make_review_request(context):
         android_instruction = (
             "Với APK, quyền khai báo và tham chiếu hàm trong DEX chỉ là căn cứ tĩnh. "
             "Quyền Internet, bộ nhớ, nhận thông báo khởi động hoặc tham chiếu chạy lệnh riêng lẻ chưa chỉ ra mã độc. "
-            "Nêu kết quả đã biết; chưa quan sát ứng dụng khi chạy. "
+            "Nếu dẫn ANDROID, giải thích một căn cứ cụ thể trong APK và vì sao căn cứ đó chưa đủ để khẳng định mã độc. "
         )
     messages = [
         {"role": "system", "content": (
