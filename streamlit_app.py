@@ -206,7 +206,7 @@ def render_explanation(result):
     apk = result.get("apk") or {}
     if not report:
         st.caption(result.get("report_notice") or "Chưa có nhận định từ AI cho lần kiểm tra này.")
-    elif apk and report.get("verdict") in VERDICT_LABELS:
+    elif report.get("verdict") in VERDICT_LABELS:
         verdict = report["verdict"]
         label = "Chưa đủ căn cứ để kết luận tệp có mã độc" if verdict == "inconclusive" else VERDICT_LABELS[verdict]
         st.text(f"AI nhận định — {label}")
@@ -470,7 +470,7 @@ def render_result(filename, result):
         with st.container(key="result_summary", gap="small"):
             alerts = {"success": st.success, "info": st.info, "warning": st.warning, "error": st.error}
             if result["status"] != "unavailable":
-                st.caption("Phát hiện mã độc trong lượt quét này?")
+                st.caption("Phát hiện mã độc trong lượt quét này?" if title in {"Có", "Không"} else "Kết quả kiểm tra")
             alerts[level](title)
             if reason:
                 st.text(plain_text(reason))

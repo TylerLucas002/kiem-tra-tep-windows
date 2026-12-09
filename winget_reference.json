@@ -1,0 +1,48 @@
+{
+  "revision": "e0f6deb8d1b7d7be041023a002c80725039ef0be",
+  "packages": {
+    "OCBase.OCCT.Personal": {
+      "version": "17.2.7.0",
+      "sha256": [
+        "ce8a3f7d5f1e5c2312c97d3dda085dd2c0e56a5d75e4fdbbdbaa7d0be0de6390"
+      ]
+    },
+    "Notepad++.Notepad++": {
+      "version": "8.9.9.1",
+      "sha256": [
+        "7b48fceec762e80c2bc781a59739403f7af8b6136ed0ffc369a2680c535ab78a",
+        "8f6f564e628d35f20fdf0f38fa827f843c29b834c2e16f5e70091acac259df95",
+        "cbcefa34677e10fe6dd19802f7d6b3b9860cd6de62afeaae7680e09c51b47779",
+        "ce3267f5c4e7e42f847e00f4b20234da6150647203033cdde34a69593efc3152",
+        "de0c5d1f15ccbdeac05421e1c282cb3d7e2da97bac674efa576d8ace04a5f20b",
+        "e3b0607a092ce2604fbdac027db2c94915995e8e568ebd226f8c5493c2f61a80",
+        "e5ac20348d83693a2816f4ed8e4a3118d5759f258af07c8cec525d1e0cc026e9"
+      ]
+    },
+    "VideoLAN.VLC": {
+      "version": "3.0.24",
+      "sha256": [
+        "1377f8a7aa8094cf73bc5a36428a652f3da41017fe16a522e0f7941723000bfb",
+        "22172095ce4c2d5f5b600bb4c142d78105db29a77fa59a931941876f3b20f6d0",
+        "39928615829553bf71810119ea6ecd20cd2fa568e7ec5dfe2e48fd30819cf77a",
+        "6a55111e19cfd4b25390fed2744eedd6f6c32d3d5bce68ec4b3c2f0f47951eb0",
+        "8511356afd680817f3aea624c63032d0936f3d77b2175fb36c8fc16adf9744e8",
+        "a9f5268006d51cf593a8d20edac3cc70aa65fd87ac37fa0a62c7509531996aee",
+        "d711e1e1fe52052748c39080c7dce63f6b7e4c315efedf1774a3f1957b782ff3",
+        "f096226211f67f8e06e50cd0d6a948d842db128ff22a676dc1ca1cc6114baba5",
+        "fcf30850371ad10c9373cc4f0f4501e7dee49e3e9ae9f20c72fb2661a1ca6323"
+      ]
+    },
+    "Python.Python.3.14": {
+      "version": "3.14.10",
+      "sha256": [
+        "5b9547e4edae2f6fb2fbfec5e26cf91b4ea191e3b07f7727d5a2c5c2cca93ed3",
+        "92480239264744fe0386a1bd8275786fefa126e3129e56a68e22b52c73329965",
+        "a7dae9a65d9ffb674d6f3c6d0476cdd10adc77876bb4426007684f8886ac2f77",
+        "c8f1a16db9afd76ca74b5f8e28eeaad408bca10894c9d080443bde83def3ed09",
+        "cc28026a650970cc1570bb127312f1f9634eb67abfe157ae6ca1acbbc627d091",
+        "e1686e7cc076a53675510bba7ed715899f9bdbc6490d9bc238a8ed78f68d377d"
+      ]
+    }
+  }
+}

@@ -170,17 +170,24 @@ def detection_answer(result):
     if apk.get("reset_from_button") and level == "success":
         return "success", "Không", "Lệnh xóa dữ liệu nằm trong chức năng đặt lại có nút bấm và thông báo trước."
     if level == "info":
-        return "info", "Không", reason
+        return level, title, reason
     limited = any(row["status"] in LIMITED_CHECKS or row.get("incomplete") for row in rows)
-    if level == "success" and verified_apk_store(result):
-        return ("info" if limited else "success"), "Không", reason + (" Một số bước kiểm tra chưa hoàn tất." if limited else "")
-    if level == "warning" and any(row["status"] == "suspicious" for row in rows):
-        summary = reason or "Có dấu hiệu cần kiểm tra thêm."
-        return "warning", "Không", summary + (" Một số bước kiểm tra chưa hoàn tất." if limited else "")
+    warning = next((row for row in rows if row["status"] == "suspicious"), None)
+    verdict = (result.get("report") or {}).get("verdict")
+    if warning or verdict in {"suspicious", "malware_likely"}:
+        summary = reason
+        if warning and (level != "warning" or not reason):
+            summary = warning["detail"]
+        if limited:
+            summary += " Một số bước kiểm tra chưa hoàn tất."
+        return "warning", "Có dấu hiệu đáng ngờ", summary.strip()
     if limited:
-        return "warning", "Không", "Chưa phát hiện mã độc trong phần đã quét. Một số bước kiểm tra chưa hoàn tất."
+        summary = reason or "Chưa phát hiện mã độc trong phần đã quét."
+        return "warning", "Chưa đủ dữ liệu", summary + " Một số bước kiểm tra chưa hoàn tất."
     if level == "warning":
-        return "warning", "Không", reason or "Có dấu hiệu cần kiểm tra thêm."
+        return "warning", "Chưa đủ dữ liệu", reason
+    if verified_apk_store(result):
+        return "success", "Không", reason
     return "success", "Không", "Chưa phát hiện mã độc trong lượt quét này."
 
 
@@ -235,9 +242,15 @@ def review_evidence(result):
         elif item := facts.get(code):
             detail = item["detail"]
             label = EVIDENCE_LABELS.get(code, "Dữ liệu từ tệp")
+            summary, separator, finding = detail.partition(". ")
             if code.startswith("FLAG"):
                 label = item.get("label") or "Cấu trúc tệp"
-            rows.append((label, SHORT_FINDINGS.get(detail, detail.partition(". ")[0])))
+                if separator and (
+                    (item.get("zip_member_index") and summary.endswith(" trong ZIP"))
+                    or (label == APK_SOURCE and summary.startswith("Thư viện .so thứ "))
+                ):
+                    summary += " — " + finding.partition(". ")[0]
+            rows.append((label, SHORT_FINDINGS.get(detail, summary)))
         if len(rows) == 2:
             break
     return rows

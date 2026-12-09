@@ -107,7 +107,7 @@ class ApkScanTests(TestCase):
         self.assertEqual(review["explanation"], explanation)
         self.assertEqual(review["evidence_ids"], ["AV", "ANDROID"])
         self.assertEqual(review["verdict"], "no_signs")
-        self.assertEqual(detection_answer(allowed)[:2], ("info", "Không"))
+        self.assertEqual(detection_answer(allowed)[:2], ("warning", "Chưa đủ dữ liệu"))
         self.assertIn("chức năng bình thường", review_evidence(allowed)[0][1])
         self.assertTrue(any(row["source"] == "YARA" and row["incomplete"] for row in scan_rows(allowed)))
         self.assertEqual(scan_summary(flagged)[0], "warning")

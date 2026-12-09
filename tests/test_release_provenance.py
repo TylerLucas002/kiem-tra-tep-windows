@@ -12,6 +12,16 @@ VERSION = PACKAGE.reference_version
 
 
 class ReleaseProvenanceTests(TestCase):
+    def test_reference_installer_can_be_verified_without_live_github_access(self):
+        digest = "ce3267f5c4e7e42f847e00f4b20234da6150647203033cdde34a69593efc3152"
+        with patch("release_provenance.winget_catalog", return_value=({}, False)) as live:
+            matched = lookup_winget_release(digest.upper())
+            live.assert_not_called()
+            self.assertEqual(matched["package"], "Notepad++.Notepad++")
+            self.assertEqual(matched["version"], "8.9.9.1")
+            self.assertNotIn("/master/", matched["source"])
+            self.assertEqual(lookup_winget_release("0" + digest[1:])["status"], "unavailable")
+
     def test_winget_matches_the_full_installer_fingerprint(self):
         manifest = f"""
 PackageIdentifier: {PACKAGE.identifier}

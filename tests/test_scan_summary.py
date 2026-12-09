@@ -6,14 +6,14 @@ from signatures import ZIP_BOMB_TYPE
 
 
 class ScanSummaryTests(TestCase):
-    def test_binary_answer_qualifies_an_incomplete_scan_and_retains_detections(self):
+    def test_result_distinguishes_incomplete_scans_and_detections(self):
         base = {"status": "no_match", "pe_state": "unsupported"}
         clean = {**base, "antivirus": {"status": "clear"}}
         partial = {**base, "antivirus": {"status": "partial", "reason": "timeout"}}
         detected = {**base, "antivirus": {"status": "detected", "signature": "fixture"}}
         self.assertEqual(detection_answer(clean)[:2], ("success", "Không"))
-        self.assertEqual(detection_answer(partial)[:2], ("warning", "Không"))
-        self.assertIn("phần đã quét", detection_answer(partial)[2])
+        self.assertEqual(detection_answer(partial)[:2], ("warning", "Chưa đủ dữ liệu"))
+        self.assertIn("hết thời gian", detection_answer(partial)[2])
         self.assertEqual(detection_answer(detected)[:2], ("error", "Có"))
 
     def test_unreadable_and_incomplete_scans_have_their_own_result(self):
@@ -32,6 +32,7 @@ class ScanSummaryTests(TestCase):
             "warning", "Cần kiểm tra thêm", "Một phần của tệp có thể bị sửa rồi chạy.",
             "Khoan mở. Hãy kiểm tra nguồn gửi.",
         ))
+        self.assertEqual(detection_answer({**warning, "bits": 64})[:2], ("warning", "Có dấu hiệu đáng ngờ"))
 
     def test_finished_scan_and_inconclusive_ai_explain_the_difference(self):
         result = {"status": "no_match", "antivirus": {"status": "clear"}, "report": {"verdict": "inconclusive"}}
@@ -94,3 +95,17 @@ class ScanSummaryTests(TestCase):
         self.assertEqual(review_evidence(result), expected)
         result["report"]["supporting_evidence"] = "FLAG1"
         self.assertEqual(review_evidence(result), expected)
+
+    def test_review_keeps_the_finding_after_a_member_or_library_number(self):
+        cases = (
+            ("YARA", "Tệp thứ 2 trong ZIP", "PDF có dấu hiệu JavaScript khi mở", {"zip_member_index": 2}),
+            ("Phân tích APK Android", "Thư viện .so thứ 1", "Bảng hàm ELF có ptrace và process_vm_writev", {}),
+        )
+        for source, location, finding, metadata in cases:
+            with self.subTest(source=source):
+                result = {
+                    "antivirus": {"status": "clear"},
+                    "evidence": [{"id": "FLAG1", "label": source, "detail": f"{location}. {finding}. Phân tích tĩnh.", **metadata}],
+                    "report": {"evidence_ids": ["AV", "FLAG1"], "supporting_evidence": "FLAG1"},
+                }
+                self.assertEqual(review_evidence(result)[0], (source, f"{location} — {finding}"))

@@ -16,7 +16,7 @@ import yaml
 
 
 logger = logging.getLogger(__name__)
-GITHUB_REPO = "https://github.com/microsoft/winget-pkgs/blob/master"
+GITHUB_REPO = "https://github.com/microsoft/winget-pkgs/blob"
 GITHUB_CONTENTS = "https://api.github.com/repos/microsoft/winget-pkgs/contents"
 GITHUB_RAW = "https://raw.githubusercontent.com/microsoft/winget-pkgs/master"
 RECENT_VERSIONS = 6
@@ -91,9 +91,21 @@ def reference_bytes(url, maximum):
     return body
 
 
-def manifest_hashes(package, version):
+def installer_manifest_path(package, version):
     file_name = quote(f"{package.identifier}.installer.yaml", safe="")
-    relative_path = f"{package.manifest_path}/{version}/{file_name}"
+    return f"{package.manifest_path}/{version}/{file_name}"
+
+
+def release_reference(package, version, revision):
+    path = installer_manifest_path(package, version)
+    return {
+        "status": "matched", "package": package.identifier, "version": version,
+        "publisher": package.publisher, "source": f"{GITHUB_REPO}/{revision}/{path}",
+    }
+
+
+def manifest_hashes(package, version):
+    relative_path = installer_manifest_path(package, version)
     try:
         document = yaml.safe_load(reference_bytes(f"{GITHUB_RAW}/{relative_path}", 64 * 1024))
     except HTTPError as error:
@@ -102,10 +114,7 @@ def manifest_hashes(package, version):
         raise
     if document["PackageIdentifier"] != package.identifier or str(document["PackageVersion"]) != version:
         raise ValueError("Unexpected WinGet manifest")
-    release = {
-        "status": "matched", "package": package.identifier, "version": version,
-        "publisher": package.publisher, "source": f"{GITHUB_REPO}/{relative_path}",
-    }
+    release = release_reference(package, version, "master")
     return {
         digest.casefold(): release
         for installer in document["Installers"]
@@ -153,10 +162,26 @@ def winget_catalog(window):
     return catalog, complete
 
 
+@lru_cache(maxsize=1)
+def pinned_winget_releases():
+    # Exact fingerprints from the selected WinGet manifests at the recorded commit.
+    snapshot = json.loads(Path(__file__).with_name("winget_reference.json").read_text(encoding="utf-8"))
+    catalog = {}
+    for package in WINGET_PACKAGES:
+        entry = snapshot["packages"][package.identifier]
+        release = release_reference(package, entry["version"], snapshot["revision"])
+        for digest in entry["sha256"]:
+            catalog[digest] = release
+    return catalog
+
+
 def lookup_winget_release(digest):
     # Only public package metadata is fetched. The file and digest stay on this server.
+    digest = digest.casefold()
+    if release := pinned_winget_releases().get(digest):
+        return release.copy()
     catalog, complete = winget_catalog(int(time.time()) // 3600)
-    return catalog.get(digest.casefold()) or {
+    return catalog.get(digest) or {
         "status": "no_match" if complete else "unavailable",
         "catalog_scope": ", ".join(package.display_name for package in WINGET_PACKAGES),
     }
