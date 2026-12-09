@@ -234,18 +234,24 @@ def render_explanation(result):
 def render_details(filename, result):
     render_check_table(result)
     if timings := result.get("timing_seconds"):
+        startup_parallel = result.get("apk_startup_parallel")
         labels = {"clamav": "ClamAV", "yara_sha256": "YARA và SHA-256 trong ZIP", "android": "Đọc APK", "llm": "AI", "total": "Tổng"}
         antivirus = result.get("antivirus") or {}
         if antivirus.get("cached"):
             labels["clamav"] = "Tra kết quả ClamAV"
         elif antivirus.get("runner"):
             labels["clamav"] = "Quét mới bằng ClamAV"
-            if preload_wait := timings.get("clamav_preload_wait"):
+            if startup_parallel:
+                st.caption("Chữ ký ClamAV, phần đọc APK và lời giải thích được chuẩn bị song song. ClamAV quét mới tệp.")
+            elif preload_wait := timings.get("clamav_preload_wait"):
                 st.caption(f"ClamAV bắt đầu nạp chữ ký khi mở web. Lượt này chờ nạp thêm {preload_wait:.1f} giây.")
             elif antivirus.get("runner") == "clamd":
                 state = "Bộ chữ ký đã nạp sẵn" if antivirus.get("engine_reused") else "Đã nạp bộ chữ ký cho lượt này"
                 st.caption(f"{state}. ClamAV đã đọc lại tệp và không dùng bộ nhớ kết quả.")
-        st.caption("Thời gian xử lý trên máy chủ")
+        st.caption(
+            "Thời gian xử lý trên máy chủ. Một số bước chạy song song."
+            if startup_parallel else "Thời gian xử lý trên máy chủ"
+        )
         st.text(" · ".join(f"{labels[key]} {timings[key]:.1f} giây" for key in labels if key in timings))
     if run := result.get("android_run"):
         observed_at = datetime.fromisoformat(run["observed_at"]).astimezone(LOCAL_TIME)

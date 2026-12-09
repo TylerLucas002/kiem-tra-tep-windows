@@ -1,4 +1,5 @@
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 import hashlib
 from io import BytesIO
@@ -41,7 +42,9 @@ from zip_profile import inspect_zip_profile
 HERE = Path(__file__).resolve().parent
 logger = logging.getLogger(__name__)
 runtime_slot = Lock()
+clamav_scan_slot = Lock()
 clamav_preload = None
+startup_scan_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="startup-apk-scan")
 GROQ_MODEL = "openai/gpt-oss-20b"
 
 
@@ -58,6 +61,32 @@ def preload_clamav():
             logger.info("Prepared ClamAV signatures at startup in %.1fs", monotonic() - started)
     except (OSError, subprocess.SubprocessError) as error:
         logger.warning("ClamAV signature preload failed (%s)", type(error).__name__)
+
+
+def scan_with_clamav(sample, digest, *, extended=False, detect_pua=False, parallel_apk=False):
+    started = monotonic()
+    wait = 0
+    if (preload := clamav_preload) is not None and not preload.done():
+        preload.result()
+        wait = monotonic() - started
+    antivirus = {"engine": "ClamAV", "status": "unavailable", "signature": None, "database_checked_at": None, "reason": "runtime"}
+    if clamav_scan_slot.acquire(timeout=12):
+        try:
+            if parallel_apk or runtime_slot.acquire(timeout=12):
+                try:
+                    antivirus = scan_antivirus(
+                        sample, digest, extended=extended, detect_pua=detect_pua,
+                        prefer_resident=digest in APP_STORE_RELEASES,
+                    )
+                finally:
+                    if not parallel_apk:
+                        runtime_slot.release()
+        finally:
+            clamav_scan_slot.release()
+    timings = {"clamav": round(monotonic() - started, 2)}
+    if wait >= 0.1:
+        timings["clamav_preload_wait"] = round(wait, 2)
+    return antivirus, timings
 
 
 def inspect_file(sample, *, headers_only=False):
@@ -445,12 +474,18 @@ def scan_staged_file(
             and clamav_preload is not None and not clamav_preload.done()):
         # A pinned official APK can be read while ClamAV loads. Its draft only explains the app's purpose.
         early_apk = scan_result(size, digest)
-        zip_candidates = collect_content_evidence(
-            sample, early_apk, db_path, timings, progress, looks_like_pe=False, av_flagged=False,
-        )
-        draft_started = monotonic()
-        apk_draft = draft_apk_explanation(early_apk, api_key, ollama_url)
-        timings["llm"] = round(monotonic() - draft_started, 2)
+        startup_scan = startup_scan_executor.submit(scan_with_clamav, sample, digest, parallel_apk=True)
+        try:
+            zip_candidates = collect_content_evidence(
+                sample, early_apk, db_path, timings, progress, looks_like_pe=False, av_flagged=False,
+            )
+            draft_started = monotonic()
+            apk_draft = draft_apk_explanation(early_apk, api_key, ollama_url)
+            timings["llm"] = round(monotonic() - draft_started, 2)
+        finally:
+            # Finish scanning before the caller removes the staged file, even if APK analysis failed.
+            antivirus, av_timings = startup_scan.result()
+        timings.update(av_timings)
     release = None
     if verify_publisher and looks_like_pe and size >= CLAMAV_EXTENDED_MIN_BYTES and signature is None:
         if progress:
@@ -459,29 +494,16 @@ def scan_staged_file(
         if release["status"] == "matched":
             result.update(winget=release, authenticode=verify_authenticode(sample))
     extended_scan = verified_release(result)
-    if progress:
+    if progress and early_apk is None:
         if extended_scan:
             progress(f"ClamAV đang quét kỹ bộ cài đã xác minh. Bước quét có tối đa {CLAMAV_EXTENDED_SCAN_SECONDS // 60} phút…")
         else:
             progress("ClamAV đang quét virus. Lần đầu có thể mất thêm thời gian để tải dữ liệu nhận diện…")
-    av_started = monotonic()
-    preload_wait = 0
-    if clamav_preload is not None and not clamav_preload.done():
-        clamav_preload.result()
-        preload_wait = monotonic() - av_started
-    if runtime_slot.acquire(timeout=12):
-        try:
-            antivirus = scan_antivirus(
-                sample, digest, extended=extended_scan, detect_pua=looks_like_pe and size <= MAX_PE_ANALYSIS_BYTES,
-                prefer_resident=digest in APP_STORE_RELEASES,
-            )
-        finally:
-            runtime_slot.release()
-    else:
-        antivirus = {"engine": "ClamAV", "status": "unavailable", "signature": None, "database_checked_at": None, "reason": "runtime"}
-    timings["clamav"] = round(monotonic() - av_started, 2)
-    if preload_wait >= 0.1:
-        timings["clamav_preload_wait"] = round(preload_wait, 2)
+    if early_apk is None:
+        antivirus, av_timings = scan_with_clamav(
+            sample, digest, extended=extended_scan, detect_pua=looks_like_pe and size <= MAX_PE_ANALYSIS_BYTES,
+        )
+        timings.update(av_timings)
     av_status = antivirus["status"]
     engine_detail = antivirus_detail(antivirus)
     if progress:
@@ -508,6 +530,8 @@ def scan_staged_file(
         zip_candidates = collect_content_evidence(
             sample, result, db_path, timings, progress, looks_like_pe=looks_like_pe, av_flagged=av_flagged,
         )
+    if early_apk is not None:
+        result["apk_startup_parallel"] = True
 
     if verify_publisher and result["bits"] and "authenticode" not in result:
         if progress:

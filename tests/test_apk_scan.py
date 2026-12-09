@@ -156,7 +156,9 @@ class ApkScanTests(TestCase):
             patch("scan_service.request_review_model", side_effect=model),
         ):
             result = check_upload(data, db_path=Path(directory) / "scan.sqlite")
-        self.assertEqual(events, ["draft", "preload", "scan", "review"])
+        self.assertCountEqual(events, ["draft", "preload", "scan", "review"])
+        self.assertEqual(events[-1], "review")
+        self.assertLess(events.index("preload"), events.index("scan"))
         self.assertEqual(result["report"]["verdict"], "malware_likely")
         self.assertEqual(detection_answer(result)[:2], ("error", "Có"))
 
