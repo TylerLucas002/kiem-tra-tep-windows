@@ -2,10 +2,10 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
 from unittest import TestCase
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import sample_review
-from scan_service import check_upload
+from scan_service import check_upload, runtime_slot
 
 
 class SampleReviewTests(TestCase):
@@ -13,9 +13,11 @@ class SampleReviewTests(TestCase):
         with patch("sample_review.platform.system", return_value="Linux"), \
                 patch("sample_review.platform.machine", return_value="x86_64"), \
                 patch.object(sample_review, "runtime_preparation_started", False), \
+                patch.object(sample_review, "start_clamav_preload") as start_clamav, \
                 patch.object(sample_review.runtime_executor, "submit") as submit:
             sample_review.prepare_demo_runtime(use_cpu_model=True)
             sample_review.prepare_demo_runtime(use_cpu_model=True)
+        start_clamav.assert_called_once_with(sample_review.runtime_executor)
         self.assertEqual(
             [(call.args[1], call.kwargs) for call in submit.call_args_list],
             [("Ghidra", {}), ("Qwen", {"narrative": True})],
@@ -24,7 +26,15 @@ class SampleReviewTests(TestCase):
     def test_demo_bypasses_publisher_lookup_and_still_runs_scan_tools(self):
         antivirus = {"status": "clear", "signature": None}
         ghidra = {"focus_basis": "main", "calls": ["GetSystemMetrics"], "imports": []}
+        preload = Mock()
+        preload.done.return_value = False
+
+        def await_preload():
+            self.assertFalse(runtime_slot.locked())
+
+        preload.result.side_effect = await_preload
         with TemporaryDirectory() as directory, \
+                patch("scan_service.clamav_preload", preload), \
                 patch("scan_service.lookup_winget_release") as lookup, \
                 patch("scan_service.verify_authenticode") as verify, \
                 patch("scan_service.scan_antivirus", return_value=antivirus) as scan, \
@@ -33,6 +43,7 @@ class SampleReviewTests(TestCase):
             result = check_upload(
                 sample_review.FILE.read_bytes(), db_path=Path(directory) / "scans.sqlite3", verify_publisher=False,
             )
+        preload.result.assert_called_once_with()
         lookup.assert_not_called()
         verify.assert_not_called()
         scan.assert_called_once()

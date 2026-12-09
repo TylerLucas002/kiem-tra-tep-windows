@@ -240,7 +240,9 @@ def render_details(filename, result):
             labels["clamav"] = "Tra kết quả ClamAV"
         elif antivirus.get("runner"):
             labels["clamav"] = "Quét mới bằng ClamAV"
-            if antivirus.get("runner") == "clamd":
+            if preload_wait := timings.get("clamav_preload_wait"):
+                st.caption(f"ClamAV bắt đầu nạp chữ ký khi mở web. Lượt này chờ nạp thêm {preload_wait:.1f} giây.")
+            elif antivirus.get("runner") == "clamd":
                 state = "Bộ chữ ký đã nạp sẵn" if antivirus.get("engine_reused") else "Đã nạp bộ chữ ký cho lượt này"
                 st.caption(f"{state}. ClamAV đã đọc lại tệp và không dùng bộ nhớ kết quả.")
         st.caption("Thời gian xử lý trên máy chủ")
@@ -728,11 +730,11 @@ def render_history(visitor):
 
 
 st.set_page_config(page_title=APP_TITLE, page_icon="🛡️", layout="wide")
-st.html(HERE / "upload_ui.html", unsafe_allow_javascript=True)
 if "visitor" not in st.session_state:
     st.session_state["visitor"] = secrets.token_hex(24)
     options = scan_options()
     prepare_demo_runtime(use_cpu_model=not (options["api_key"] or options["ollama_url"]))
+st.html(HERE / "upload_ui.html", unsafe_allow_javascript=True)
 visitor = st.session_state["visitor"]
 with st.container(key="page_intro"):
     with st.container(key="app_brand", gap="small"):

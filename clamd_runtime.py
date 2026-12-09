@@ -110,13 +110,34 @@ class ClamdRuntime:
             if monotonic() >= self.idle_deadline:
                 self._close()
 
+    def _ensure_running(self, executable, database, identity):
+        if self.identity == identity and self.process is not None and self.process.poll() is None:
+            return True
+        self._close()
+        self._start(executable, database, identity)
+        return False
+
+    def _keep_alive(self):
+        if self.idle_timer:
+            self.idle_timer.cancel()
+        self.idle_deadline = monotonic() + IDLE_SECONDS
+        self.idle_timer = Timer(IDLE_SECONDS, self._close_if_idle)
+        self.idle_timer.daemon = True
+        self.idle_timer.start()
+
+    def prepare(self, executable, database, identity):
+        with self.lock:
+            try:
+                self._ensure_running(executable, database, identity)
+            except OSError:
+                self._close()
+                raise
+            self._keep_alive()
+
     def scan(self, executable, database, identity, sample):
         with self.lock:
-            reused = self.identity == identity and self.process is not None and self.process.poll() is None
             try:
-                if not reused:
-                    self._close()
-                    self._start(executable, database, identity)
+                reused = self._ensure_running(executable, database, identity)
                 path = os.fsencode(sample.resolve())
                 try:
                     response = request(self.address, b"zSCAN " + path, CLAMAV_SCAN_SECONDS + 15)
@@ -131,12 +152,7 @@ class ClamdRuntime:
             except (OSError, UnicodeError, subprocess.TimeoutExpired):
                 self._close()
                 raise
-            if self.idle_timer:
-                self.idle_timer.cancel()
-            self.idle_deadline = monotonic() + IDLE_SECONDS
-            self.idle_timer = Timer(IDLE_SECONDS, self._close_if_idle)
-            self.idle_timer.daemon = True
-            self.idle_timer.start()
+            self._keep_alive()
             return outcome, reused
 
 

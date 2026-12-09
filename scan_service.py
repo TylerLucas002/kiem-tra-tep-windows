@@ -20,7 +20,7 @@ from mcp.client.stdio import stdio_client
 from mcp.types import TextContent
 
 from android_vm_report import ANDROID_RUN_LABEL, load_android_run
-from antivirus import scan_antivirus
+from antivirus import prepare_clamav, scan_antivirus
 from apk_scan import APK_SCAN_SECONDS, APP_STORE_RELEASES, apk_installation_context
 from behaviors import ghidra_indicators, observations, warning_reasons, zip_known_signature
 from cloud_model import REVIEW_TOKENS, run_model
@@ -41,7 +41,24 @@ from zip_profile import inspect_zip_profile
 HERE = Path(__file__).resolve().parent
 logger = logging.getLogger(__name__)
 runtime_slot = Lock()
+clamav_preload = None
 GROQ_MODEL = "openai/gpt-oss-20b"
+
+
+def start_clamav_preload(executor):
+    global clamav_preload
+    clamav_preload = executor.submit(preload_clamav)
+
+
+def preload_clamav():
+    with runtime_slot:
+        started = monotonic()
+        logger.info("Preparing ClamAV signatures at startup")
+        try:
+            if prepare_clamav():
+                logger.info("Prepared ClamAV signatures at startup in %.1fs", monotonic() - started)
+        except (OSError, subprocess.SubprocessError) as error:
+            logger.warning("ClamAV signature preload failed (%s)", type(error).__name__)
 
 
 def inspect_file(sample, *, headers_only=False):
@@ -371,6 +388,10 @@ def scan_staged_file(
         else:
             progress("ClamAV đang quét virus. Lần đầu có thể mất thêm thời gian để tải dữ liệu nhận diện…")
     av_started = monotonic()
+    preload_wait = 0
+    if clamav_preload is not None and not clamav_preload.done():
+        clamav_preload.result()
+        preload_wait = monotonic() - av_started
     if runtime_slot.acquire(timeout=12):
         try:
             antivirus = scan_antivirus(
@@ -382,6 +403,8 @@ def scan_staged_file(
     else:
         antivirus = {"engine": "ClamAV", "status": "unavailable", "signature": None, "database_checked_at": None, "reason": "runtime"}
     timings = {"clamav": round(monotonic() - av_started, 2)}
+    if preload_wait >= 0.1:
+        timings["clamav_preload_wait"] = round(preload_wait, 2)
     av_status = antivirus["status"]
     engine_detail = antivirus_detail(antivirus)
     if progress:

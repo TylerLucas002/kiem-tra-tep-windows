@@ -105,6 +105,17 @@ def clamd_identity(scanner, database):
         return None
 
 
+def prepare_clamav():
+    daemon = shutil.which("clamd")
+    if not daemon:
+        return False
+    database, _ = select_database()
+    if database and (identity := clamd_identity(daemon, database)) is not None:
+        clamd.prepare(daemon, database, identity)
+        return True
+    return False
+
+
 def scan_antivirus(sample, sha256, *, extended=False, detect_pua=False, prefer_resident=False):
     result = {"engine": "ClamAV", "status": "unavailable", "signature": None, "database_checked_at": None}
     scan_seconds = CLAMAV_EXTENDED_SCAN_SECONDS if extended else CLAMAV_SCAN_SECONDS
