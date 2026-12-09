@@ -31,10 +31,10 @@ class UploadLimitTests(TestCase):
         engine = {"engine": "ClamAV", "status": "clear", "signature": None}
         staged_paths = []
 
-        def inspect_stage(sample, digest, *, extended, detect_pua, cache_public_release, fresh_scan, prefer_resident):
+        def inspect_stage(sample, digest, *, extended, detect_pua, prefer_resident):
             self.assertFalse(extended)
             self.assertFalse(detect_pua)
-            self.assertFalse(cache_public_release)
+            self.assertFalse(prefer_resident)
             self.assertEqual(sample.stat().st_size, len(data))
             self.assertEqual(digest, sha256(data).hexdigest())
             staged_paths.append(sample)
@@ -93,52 +93,23 @@ class UploadLimitTests(TestCase):
             self.assertTrue(scan.call_args.kwargs["extended"])
         self.assertNotIn("vendor_report", result)
 
-    def test_public_release_scan_is_reused_only_for_matching_recent_engine_evidence(self):
+    def test_cli_scans_repeated_uploads_without_reusing_a_verdict(self):
         complete = CompletedProcess([], 0, "Scanned files: 1\nData scanned: 2.00 MiB\n", "")
-        current = [0.0]
-        with TemporaryDirectory() as directory:
-            root = Path(directory)
-            database = root / "definitions"
-            database.mkdir()
-            daily = database / "daily.cvd"
-            daily.write_bytes(b"database-v1")
-            scanner = root / "clamscan.exe"
-            scanner.write_bytes(b"engine-v1")
-            sample = root / "sample.apk"
-            key = sha256(b"example").hexdigest()
-            with (
-                patch("antivirus.shutil.which", return_value=str(scanner)),
-                patch("antivirus.select_database", return_value=(database, None)),
-                patch("antivirus.time.monotonic", side_effect=lambda: current[0]),
-                patch("antivirus.subprocess.run", return_value=complete) as run,
-            ):
-                fresh = scan_antivirus(sample, key, cache_public_release=True)
-                cached = scan_antivirus(sample, key, cache_public_release=True)
-                self.assertFalse(fresh.get("cached"))
-                self.assertTrue(cached.get("cached"))
-                self.assertEqual(cached["data_scanned"], "2.00 MiB")
-                self.assertEqual(cached["scanned_at"], fresh["scanned_at"])
-                self.assertIn("dùng lại kết quả", antivirus_detail(cached))
-                run.assert_called_once()
-
-                self.assertFalse(scan_antivirus(sample, key).get("cached"))
-                self.assertFalse(scan_antivirus(sample, key, cache_public_release=True, detect_pua=True).get("cached"))
-                self.assertFalse(scan_antivirus(sample, "other hash", cache_public_release=True).get("cached"))
-                self.assertEqual(run.call_count, 4)
-
-                daily.write_bytes(b"updated database signatures")
-                self.assertFalse(scan_antivirus(sample, key, cache_public_release=True).get("cached"))
-                scanner.write_bytes(b"updated scanning engine")
-                self.assertFalse(scan_antivirus(sample, key, cache_public_release=True).get("cached"))
-                current[0] += 601
-                self.assertFalse(scan_antivirus(sample, key, cache_public_release=True).get("cached"))
-                self.assertEqual(run.call_count, 7)
-
-                forced = scan_antivirus(sample, key, cache_public_release=True, fresh_scan=True)
-                self.assertEqual(forced["runner"], "clamscan")
-                self.assertFalse(forced.get("cached"))
-                self.assertIn("--disable-cache", run.call_args.args[0])
-                self.assertEqual(run.call_count, 8)
+        limited = CompletedProcess([], 1, "sample: Heuristics.Limits.Exceeded.MaxFiles FOUND\n", "")
+        with (
+            patch("antivirus.shutil.which", return_value="clamscan"),
+            patch("antivirus.select_database", return_value=(Path("defs"), None)),
+            patch("antivirus.subprocess.run", side_effect=[complete, limited]) as run,
+        ):
+            results = [scan_antivirus(Path("sample.apk"), "digest") for _ in range(2)]
+        self.assertEqual(run.call_count, 2)
+        for result, call in zip(results, run.call_args_list):
+            self.assertEqual(result["runner"], "clamscan")
+            self.assertNotIn("cached", result)
+            self.assertIn("--disable-cache", call.args[0])
+        self.assertEqual(results[0]["status"], "clear")
+        self.assertEqual(results[0]["data_scanned"], "2.00 MiB")
+        self.assertEqual(results[1]["status"], "partial")
 
     def test_fresh_resident_engine_scans_each_time_with_limits_enabled(self):
         with TemporaryDirectory() as directory:
@@ -162,7 +133,7 @@ class UploadLimitTests(TestCase):
                 patch("antivirus.subprocess.run") as cli,
             ):
                 results = [
-                    scan_antivirus(sample, "digest", fresh_scan=True, prefer_resident=True)
+                    scan_antivirus(sample, "digest", prefer_resident=True)
                     for _ in range(3)
                 ]
             self.assertEqual(scans.call_count, 3)
@@ -170,24 +141,6 @@ class UploadLimitTests(TestCase):
             self.assertEqual([result["status"] for result in results], ["clear", "clear", "partial"])
             self.assertEqual([result["engine_reused"] for result in results], [False, True, True])
             self.assertEqual(results[-1]["reason"], "encrypted")
-
-    def test_public_release_incomplete_scan_is_never_reused(self):
-        limited = CompletedProcess([], 1, "sample: Heuristics.Limits.Exceeded.MaxFiles FOUND\n", "")
-        with TemporaryDirectory() as directory:
-            root = Path(directory)
-            scanner = root / "clamscan.exe"
-            scanner.write_bytes(b"fixture")
-            (root / "main.cvd").write_bytes(b"fixture")
-            with (
-                patch("antivirus.shutil.which", return_value=str(scanner)),
-                patch("antivirus.select_database", return_value=(root, None)),
-                patch("antivirus.subprocess.run", return_value=limited) as run,
-            ):
-                for _ in range(2):
-                    result = scan_antivirus(root / "sample.apk", "digest", cache_public_release=True)
-                    self.assertEqual(result["status"], "partial")
-                    self.assertFalse(result.get("cached"))
-            self.assertEqual(run.call_count, 2)
 
     def test_extended_scan_passes_bounded_limits_and_preserves_limit_alerts(self):
         with patch("antivirus.shutil.which", return_value="clamscan"), \

@@ -145,7 +145,7 @@ def scan_options():
 def run_scan(data, filename, visitor):
     clear_result()
     with st.spinner("Đang quét tệp…", show_time=True):
-        options = {**scan_options(), "fresh_clamav": st.session_state.get("fresh_clamav", False)}
+        options = scan_options()
         if isinstance(data, UploadParts):
             result = scan_staged_file(data.path, data.size, data.digest.hexdigest(), data.looks_like_pe, **options)
         else:
@@ -238,7 +238,7 @@ def render_details(filename, result):
         antivirus = result.get("antivirus") or {}
         if antivirus.get("cached"):
             labels["clamav"] = "Tra kết quả ClamAV"
-        elif antivirus.get("fresh_scan") and antivirus.get("runner"):
+        elif antivirus.get("runner"):
             labels["clamav"] = "Quét mới bằng ClamAV"
             if antivirus.get("runner") == "clamd":
                 state = "Bộ chữ ký đã nạp sẵn" if antivirus.get("engine_reused") else "Đã nạp bộ chữ ký cho lượt này"
@@ -597,10 +597,6 @@ def render_scan(visitor):
     upload_limit = min(MAX_DIRECT_UPLOAD_MB, st.get_option("server.maxUploadSize"))
     with st.container(border=True, key="upload_card", gap="small"):
         st.write("Chọn tệp để quét tự động.")
-        st.checkbox(
-            "Quét mới bằng ClamAV", key="fresh_clamav",
-            help="Bật trước khi chọn tệp để ClamAV quét lại nội dung trong lượt tải này.",
-        )
         upload = st.file_uploader(
             "Chọn tệp để kiểm tra", max_upload_size=upload_limit,
             on_change=upload_changed, label_visibility="collapsed",
