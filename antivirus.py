@@ -36,6 +36,7 @@ CLAMAV_LIMIT_REASONS = {
     "maxrecursion": "recursion",
 }
 INCOMPLETE_ALERT_PREFIXES = ("heuristics.limits.", "heuristics.encrypted.")
+DATABASE_NAMES = ("main", "daily", "bytecode")
 
 
 def fetch_eicar():
@@ -49,11 +50,11 @@ def fetch_eicar():
 def has_database(directory):
     return all(
         any((directory / f"{name}.{extension}").is_file() for extension in ("cvd", "cld"))
-        for name in ("main", "daily", "bytecode")
+        for name in DATABASE_NAMES
     )
 
 
-def select_database():
+def select_database(*, loading_at_startup=False):
     if configured := os.environ.get("PE_CLAM_DB"):
         directory = Path(configured).resolve()
         return (directory, None) if has_database(directory) else (None, None)
@@ -69,8 +70,15 @@ def select_database():
         if not (recent_check and has_database(directory)) and not recent_attempt:
             attempted.touch()
             config = directory / "freshclam.conf"
+            # FreshClam still verifies each download. Only defer the duplicate load test
+            # to clamd when there is no existing database to protect from replacement.
+            empty = not any(
+                (directory / f"{name}.{extension}").is_file()
+                for name in DATABASE_NAMES for extension in ("cvd", "cld")
+            )
+            test_options = "TestDatabases no\n" if loading_at_startup and empty else ""
             config.write_text(
-                "DatabaseMirror database.clamav.net\nConnectTimeout 12\nReceiveTimeout 45\nMaxAttempts 1\n",
+                "DatabaseMirror database.clamav.net\nConnectTimeout 12\nReceiveTimeout 45\nMaxAttempts 1\n" + test_options,
                 encoding="utf-8",
             )
             try:
@@ -109,7 +117,7 @@ def prepare_clamav():
     daemon = shutil.which("clamd")
     if not daemon:
         return False
-    database, _ = select_database()
+    database, _ = select_database(loading_at_startup=True)
     if database and (identity := clamd_identity(daemon, database)) is not None:
         clamd.prepare(daemon, database, identity)
         return True

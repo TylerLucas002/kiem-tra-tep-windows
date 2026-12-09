@@ -6,7 +6,7 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
 
-from antivirus import scan_antivirus
+from antivirus import scan_antivirus, select_database
 from clamd_runtime import daemon_config
 from scan_limits import (
     CLAMAV_EXTENDED_FILES, CLAMAV_EXTENDED_SCAN_MB, CLAMAV_EXTENDED_SCAN_SECONDS,
@@ -110,6 +110,30 @@ class UploadLimitTests(TestCase):
         self.assertEqual(results[0]["status"], "clear")
         self.assertEqual(results[0]["data_scanned"], "2.00 MiB")
         self.assertEqual(results[1]["status"], "partial")
+
+    def test_startup_only_defers_load_testing_for_an_empty_database_directory(self):
+        for preload, existing, defer in ((True, False, True), (True, True, False), (False, False, False)):
+            with self.subTest(preload=preload, existing=existing), TemporaryDirectory() as directory:
+                home = Path(directory)
+                database = home / ".cache" / "pe-review" / "clamav"
+                database.mkdir(parents=True)
+                if existing:
+                    (database / "main.cvd").touch()
+
+                def download_databases(*args, **kwargs):
+                    for name in ("main", "daily", "bytecode"):
+                        (database / f"{name}.cvd").touch()
+                    return CompletedProcess([], 0, "", "")
+
+                with (
+                    patch.dict("antivirus.os.environ", {"PE_CLAM_DB": ""}),
+                    patch("antivirus.Path.home", return_value=home),
+                    patch("antivirus.shutil.which", return_value="freshclam"),
+                    patch("antivirus.subprocess.run", side_effect=download_databases),
+                ):
+                    selected, _ = select_database(loading_at_startup=preload)
+                self.assertEqual(selected, database.resolve())
+                self.assertEqual("TestDatabases no" in (database / "freshclam.conf").read_text(), defer)
 
     def test_fresh_resident_engine_scans_each_time_with_limits_enabled(self):
         with TemporaryDirectory() as directory:
