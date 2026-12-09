@@ -202,7 +202,7 @@ def stage_upload(source, sample):
     return size, digest.hexdigest()
 
 
-def check_upload(data, api_key="", ollama_url="", db_path=DB_PATH, progress=None, *, verify_publisher=True):
+def check_upload(data, api_key="", ollama_url="", db_path=DB_PATH, progress=None, *, verify_publisher=True, fresh_clamav=False):
     source = BytesIO(data) if isinstance(data, bytes) else data
     with tempfile.TemporaryDirectory(prefix="scan-upload-") as directory:
         try:
@@ -218,7 +218,7 @@ def check_upload(data, api_key="", ollama_url="", db_path=DB_PATH, progress=None
             return {"status": "unavailable", "error": "Chưa chuẩn bị được tệp để quét. Hãy thử lại sau."}
         return scan_staged_file(
             sample, size, digest, looks_like_pe, api_key, ollama_url, db_path, progress,
-            verify_publisher=verify_publisher,
+            verify_publisher=verify_publisher, fresh_clamav=fresh_clamav,
         )
 
 
@@ -333,7 +333,7 @@ def known_zip_bomb_result(signature, size=None):
 
 def scan_staged_file(
     sample, size, digest, looks_like_pe, api_key="", ollama_url="", db_path=DB_PATH, progress=None,
-    *, verify_publisher=True,
+    *, verify_publisher=True, fresh_clamav=False,
 ):
     started = monotonic()
     if progress:
@@ -373,9 +373,11 @@ def scan_staged_file(
     av_started = monotonic()
     if runtime_slot.acquire(timeout=12):
         try:
+            public_release = digest in APP_STORE_RELEASES
             antivirus = scan_antivirus(
                 sample, digest, extended=extended_scan, detect_pua=looks_like_pe and size <= MAX_PE_ANALYSIS_BYTES,
-                cache_public_release=digest in APP_STORE_RELEASES,
+                cache_public_release=public_release and not fresh_clamav,
+                fresh_scan=fresh_clamav, prefer_resident=public_release and fresh_clamav,
             )
         finally:
             runtime_slot.release()

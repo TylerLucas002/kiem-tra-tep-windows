@@ -4,6 +4,7 @@ import hashlib
 import logging
 import os
 from pathlib import Path
+from platform import system
 import re
 import shutil
 import subprocess
@@ -11,6 +12,7 @@ from threading import Lock
 import time
 from urllib.request import urlopen
 
+from clamd_runtime import clamd
 from scan_limits import (
     CLAMAV_EXTENDED_FILES, CLAMAV_EXTENDED_SCAN_MB, CLAMAV_EXTENDED_SCAN_SECONDS, CLAMAV_SCAN_SECONDS,
     MAX_CLAMAV_FILES, MAX_CLAMAV_SCAN_MB, MAX_UPLOAD_MB,
@@ -109,7 +111,8 @@ def clamav_cache_key(scanner, database, digest, options):
         return None
 
 
-def scan_antivirus(sample, sha256, *, extended=False, detect_pua=False, cache_public_release=False):
+def scan_antivirus(sample, sha256, *, extended=False, detect_pua=False, cache_public_release=False,
+                   fresh_scan=False, prefer_resident=False):
     result = {"engine": "ClamAV", "status": "unavailable", "signature": None, "database_checked_at": None}
     scan_seconds = CLAMAV_EXTENDED_SCAN_SECONDS if extended else CLAMAV_SCAN_SECONDS
     scan_mb = CLAMAV_EXTENDED_SCAN_MB if extended else MAX_CLAMAV_SCAN_MB
@@ -131,7 +134,7 @@ def scan_antivirus(sample, sha256, *, extended=False, detect_pua=False, cache_pu
             f"--max-filesize={MAX_UPLOAD_MB}M", f"--max-scansize={scan_mb}M", f"--max-files={max_files}",
             f"--max-scantime={scan_seconds * 1000}", "--alert-exceeds-max=yes", "--alert-encrypted=yes", *pua_options,
         ]
-        cache_key = clamav_cache_key(scanner, database, sha256, options) if cache_public_release else None
+        cache_key = clamav_cache_key(scanner, database, sha256, options) if cache_public_release and not fresh_scan else None
         if cache_key is not None:
             with public_scan_lock:
                 previous = public_scan_results.get(cache_key)
@@ -142,17 +145,36 @@ def scan_antivirus(sample, sha256, *, extended=False, detect_pua=False, cache_pu
                         return {**cached, "cached": True, "database_checked_at": checked}
                     del public_scan_results[cache_key]
         result["pua_enabled"] = detect_pua
-        process = subprocess.run(
-            [scanner, f"--database={database}", "--stdout", "--infected", *options, "--", str(sample)],
-            capture_output=True, text=True, errors="replace", timeout=scan_seconds + 60, check=False,
-            env={**os.environ, "LC_ALL": "C"},
-        )
+        result["fresh_scan"] = fresh_scan
+        process = None
+        use_daemon = prefer_resident and not (extended or detect_pua) and system() == "Linux"
+        if use_daemon and (daemon := shutil.which("clamd")):
+            identity = clamav_cache_key(daemon, database, "", options)
+            if identity is not None:
+                try:
+                    outcome, reused = clamd.scan(daemon, database, identity, sample)
+                except (OSError, UnicodeError) as error:
+                    logger.warning("Resident ClamAV unavailable (%s), using clamscan", type(error).__name__)
+                else:
+                    result.update(runner="clamd", engine_reused=reused)
+                    process = subprocess.CompletedProcess([daemon], int(outcome != "OK"), f"{sample}: {outcome}\n", "")
+        if process is None:
+            clamd.close()
+            cache_options = ["--disable-cache"] if fresh_scan else []
+            process = subprocess.run(
+                [scanner, f"--database={database}", "--stdout", "--infected", *options, *cache_options, "--", str(sample)],
+                capture_output=True, text=True, errors="replace", timeout=scan_seconds + 60, check=False,
+                env={**os.environ, "LC_ALL": "C"},
+            )
+            if fresh_scan:
+                result["runner"] = "clamscan"
         statistics = re.search(r"^Data scanned:\s+(\d+(?:\.\d+)? (?:[KMGT]i?)?B)\s*$", process.stdout, re.MULTILINE)
         if statistics:
             result["data_scanned"] = statistics.group(1)
         if process.returncode == 0:
             count = re.search(r"^Scanned files:[ \t]+(\d+)\s*$", process.stdout, re.MULTILINE)
-            result["status"] = "clear" if count and int(count.group(1)) > 0 else "partial"
+            completed = result.get("runner") == "clamd" or (count and int(count.group(1)) > 0)
+            result["status"] = "clear" if completed else "partial"
             if result["status"] == "partial":
                 result["reason"] = "empty_scan"
         elif process.returncode == 1:

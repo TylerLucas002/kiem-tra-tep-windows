@@ -1,4 +1,5 @@
 clamav
+clamav-daemon
 clamav-freshclam
 libfontconfig1
 libgomp1

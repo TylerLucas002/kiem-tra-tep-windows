@@ -7,6 +7,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from antivirus import scan_antivirus
+from clamd_runtime import daemon_config
 from scan_limits import (
     CLAMAV_EXTENDED_FILES, CLAMAV_EXTENDED_SCAN_MB, CLAMAV_EXTENDED_SCAN_SECONDS,
     MAX_CLAMAV_FILES, MAX_CLAMAV_SCAN_MB, MAX_PE_ANALYSIS_BYTES, MAX_UPLOAD_MB,
@@ -30,7 +31,7 @@ class UploadLimitTests(TestCase):
         engine = {"engine": "ClamAV", "status": "clear", "signature": None}
         staged_paths = []
 
-        def inspect_stage(sample, digest, *, extended, detect_pua, cache_public_release):
+        def inspect_stage(sample, digest, *, extended, detect_pua, cache_public_release, fresh_scan, prefer_resident):
             self.assertFalse(extended)
             self.assertFalse(detect_pua)
             self.assertFalse(cache_public_release)
@@ -132,6 +133,43 @@ class UploadLimitTests(TestCase):
                 current[0] += 601
                 self.assertFalse(scan_antivirus(sample, key, cache_public_release=True).get("cached"))
                 self.assertEqual(run.call_count, 7)
+
+                forced = scan_antivirus(sample, key, cache_public_release=True, fresh_scan=True)
+                self.assertEqual(forced["runner"], "clamscan")
+                self.assertFalse(forced.get("cached"))
+                self.assertIn("--disable-cache", run.call_args.args[0])
+                self.assertEqual(run.call_count, 8)
+
+    def test_fresh_resident_engine_scans_each_time_with_limits_enabled(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            database = root / "definitions"
+            database.mkdir()
+            daemon = root / "clamd"
+            daemon.touch()
+            sample = root / "sample.apk"
+            configuration = daemon_config(database, root / "clamd.sock")
+            self.assertIn("DisableCache yes\n", configuration)
+            self.assertIn("AlertEncrypted yes\n", configuration)
+            self.assertIn(f"MaxFiles {MAX_CLAMAV_FILES}\n", configuration)
+            with (
+                patch("antivirus.system", return_value="Linux"),
+                patch("antivirus.shutil.which", return_value=str(daemon)),
+                patch("antivirus.select_database", return_value=(database, None)),
+                patch("antivirus.clamd.scan", side_effect=[
+                    ("OK", False), ("OK", True), ("Heuristics.Encrypted.Zip FOUND", True),
+                ]) as scans,
+                patch("antivirus.subprocess.run") as cli,
+            ):
+                results = [
+                    scan_antivirus(sample, "digest", fresh_scan=True, prefer_resident=True)
+                    for _ in range(3)
+                ]
+            self.assertEqual(scans.call_count, 3)
+            cli.assert_not_called()
+            self.assertEqual([result["status"] for result in results], ["clear", "clear", "partial"])
+            self.assertEqual([result["engine_reused"] for result in results], [False, True, True])
+            self.assertEqual(results[-1]["reason"], "encrypted")
 
     def test_public_release_incomplete_scan_is_never_reused(self):
         limited = CompletedProcess([], 1, "sample: Heuristics.Limits.Exceeded.MaxFiles FOUND\n", "")
