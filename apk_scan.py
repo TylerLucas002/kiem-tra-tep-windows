@@ -10,6 +10,9 @@ from zipfile import BadZipFile, ZIP_DEFLATED, ZIP_STORED, ZipFile
 from zlib import error as InflateError
 
 from apkInspector.axml import get_manifest
+from elftools.common.exceptions import ELFError
+from elftools.elf.elffile import ELFFile
+from elftools.elf.sections import SymbolTableSection
 
 from dex_click import clicked_label, reset_message, reverse_click
 from dex_exec import (
@@ -26,6 +29,11 @@ MAX_MANIFEST_BYTES = 256 * 1024
 MAX_DEX_FILES = 8
 MAX_DEX_FILE_BYTES = 16 * MIB
 MAX_DEX_TOTAL_BYTES = 32 * MIB
+MAX_NATIVE_FILES = 8
+MAX_NATIVE_FILE_BYTES = 4 * MIB
+MAX_NATIVE_TOTAL_BYTES = 16 * MIB
+NATIVE_SECONDS = 2
+NATIVE_IMPORTS = {"ptrace", "process_vm_writev", "dlopen", "dlsym", "execve", "system", "posix_spawn"}
 ANDROID = "{http://schemas.android.com/apk/res/android}"
 PERMISSION_PREFIX = "android.permission."
 MANIFEST = "AndroidManifest.xml"
@@ -78,6 +86,52 @@ def read_member(archive, entry, limit):
     if len(data) != entry.file_size:
         raise ValueError("APK member size differs from its directory entry")
     return data
+
+
+def native_features(data):
+    elf = ELFFile(BytesIO(data))
+    if elf["e_type"] != "ET_DYN" or elf.num_segments() > 128 or elf.num_sections() > 512:
+        raise ValueError("Unsupported Android ELF layout")
+    loads = [segment for segment in elf.iter_segments() if segment["p_type"] == "PT_LOAD"]
+    if not loads or any(segment["p_offset"] + segment["p_filesz"] > len(data) for segment in loads):
+        raise ValueError("Incomplete Android ELF load table")
+    symbols = elf.get_section_by_name(".dynsym")
+    if not isinstance(symbols, SymbolTableSection) or symbols.num_symbols() > 25_000:
+        raise ValueError("Android ELF dynamic symbols not within inspection scope")
+    imports = {
+        symbol.name for symbol in symbols.iter_symbols()
+        if symbol["st_shndx"] == "SHN_UNDEF" and symbol.name in NATIVE_IMPORTS
+    }
+    findings = []
+    if {"ptrace", "process_vm_writev"} <= imports:
+        findings.append("Bảng hàm ELF có ptrace và process_vm_writev, hỗ trợ theo dõi và ghi bộ nhớ tiến trình khác.")
+    if any(segment["p_filesz"] and segment["p_flags"] & 3 == 3 for segment in loads):
+        findings.append("Bảng vùng ELF có vùng chứa dữ liệu vừa được phép ghi vừa được phép chạy mã.")
+    return sorted(imports), findings
+
+
+def inspect_native_libraries(archive, entries):
+    files = []
+    warnings = []
+    remaining = MAX_NATIVE_TOTAL_BYTES
+    deadline = monotonic() + NATIVE_SECONDS
+    if len({entry.filename for entry in entries}) != len(entries):
+        return files, warnings
+    for index, entry in enumerate(entries[:MAX_NATIVE_FILES], 1):
+        if monotonic() >= deadline:
+            break
+        size = max(entry.file_size, entry.compress_size)
+        if size > min(remaining, MAX_NATIVE_FILE_BYTES):
+            continue
+        remaining -= size
+        try:
+            imports, findings = native_features(read_member(archive, entry, MAX_NATIVE_FILE_BYTES))
+        except (*READ_ERRORS, ELFError, StructError, IndexError, KeyError, TypeError):
+            continue
+        name = "".join(ch for ch in entry.filename if ch.isprintable())[:160]
+        files.append({"index": index, "name": name, "imports": imports, "findings": findings})
+        warnings.extend(f"Thư viện .so thứ {index}. {detail} Chưa quan sát khi chạy." for detail in findings)
+    return files, warnings
 
 
 def manifest_metadata(data):
@@ -218,7 +272,7 @@ def inspect_apk_entries(archive):
     entries = archive.infolist()
     manifests = [entry for entry in entries if entry.filename == MANIFEST]
     dex_entries = [entry for entry in entries if DEX_FILENAME.fullmatch(entry.filename)]
-    native_count = sum(entry.filename.startswith("lib/") and entry.filename.endswith(".so") for entry in entries)
+    native_entries = [entry for entry in entries if entry.filename.startswith("lib/") and entry.filename.endswith(".so")]
     if len(manifests) == 1:
         try:
             package, permissions, accessibility = manifest_metadata(read_member(archive, manifests[0], MAX_MANIFEST_BYTES))
@@ -281,6 +335,9 @@ def inspect_apk_entries(archive):
             exec_summary += " Phần tìm lời gọi chưa hoàn tất."
     if resets and not reset_from_button:
         warnings.insert(0, "Mã gọi Runtime.exec để yêu cầu xóa dữ liệu ứng dụng. Cần xác minh khi nào lệnh được kích hoạt.")
+    native_files, native_warnings = inspect_native_libraries(archive, native_entries)
+    warnings.extend(native_warnings)
+    native_incomplete = len(native_files) < len(native_entries)
     complete = bool(package and checked and len(checked) == len(dex_entries) and not calls_limited)
     detail = f"Đã đọc {len(permissions)} quyền khai báo" if package else "Chưa đọc được bảng quyền"
     detail += f" và tra tham chiếu trong {len(checked)}/{len(dex_entries)} tệp mã DEX."
@@ -288,8 +345,10 @@ def inspect_apk_entries(archive):
         detail += " Chưa khớp quy tắc cảnh báo APK."
     if calls_limited:
         detail += " Chưa tra hết lời gọi nhạy cảm trong DEX."
-    if native_count:
-        detail += f" Có {native_count} thư viện mã gốc (.so) ngoài phạm vi bước APK."
+    if native_entries:
+        detail += f" Đã đọc cấu trúc ELF và bảng hàm của {len(native_files)}/{len(native_entries)} thư viện .so."
+        if native_incomplete:
+            detail += " Một số thư viện vượt phạm vi đọc hoặc không phân tích được."
     if not dex_entries:
         detail += " Gói này không có tệp mã DEX ở thư mục gốc."
     fact = detail
@@ -308,12 +367,12 @@ def inspect_apk_entries(archive):
     if exec_summary:
         fact += " " + exec_summary
     return {
-        "status": "suspicious" if warnings else "completed" if complete else "partial",
-        "incomplete": not complete or bool(native_count) or calls_limited or (exec_limited and "Runtime.exec" in references),
+        "status": "suspicious" if warnings else "completed" if complete and not native_incomplete else "partial",
+        "incomplete": not complete or native_incomplete or calls_limited or (exec_limited and "Runtime.exec" in references),
         "detail": detail, "fact": fact,
         "package": package, "permissions": permissions, "permission_groups": groups, "accessibility": accessibility,
         "dex_files": checked, "dex_total": len(dex_entries), "references": sorted(references),
-        "native_count": native_count, "warnings": warnings, "capability": capability,
+        "native_count": len(native_entries), "native_files": native_files, "warnings": warnings, "capability": capability,
         "exec_calls": exec_details, "exec_summary": exec_summary, "reset_from_button": reset_from_button,
         "sensitive_calls": sensitive_calls,
     }

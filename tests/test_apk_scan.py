@@ -1,12 +1,12 @@
 from io import BytesIO
 from pathlib import Path
-from struct import pack_into
+from struct import pack, pack_into
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
 from zipfile import ZipFile
 
-from apk_scan import APK_SOURCE, PERMISSION_PREFIX, android_findings, dex_references, inspect_apk
+from apk_scan import APK_SOURCE, PERMISSION_PREFIX, android_findings, dex_references, inspect_apk, native_features
 from llm_review import evidence_context, validate_review
 from scan_outcomes import review_evidence, scan_summary
 from scan_service import check_upload
@@ -27,7 +27,54 @@ def dex_with_reference(owner, name):
     return data
 
 
+def elf_with_imports(names, *, flags=4):
+    # Header and symbol tables only. The fixture contains no machine instructions.
+    data = bytearray(64 + 56)
+    data[:16] = b"\x7fELF\x02\x01\x01" + bytes(9)
+    section_names = b"\0.shstrtab\0.dynstr\0.dynsym\0"
+    section_names_offset = len(data)
+    data.extend(section_names)
+    strings = bytearray(b"\0")
+    symbols = bytearray(24)
+    for name in names:
+        symbols.extend(pack("<IBBHQQ", len(strings), 0x12, 0, 0, 0, 0))
+        strings.extend(name.encode("ascii") + b"\0")
+    strings_offset = len(data)
+    data.extend(strings)
+    symbols_offset = len(data)
+    data.extend(symbols)
+    sections_offset = len(data)
+    data.extend(bytes(64))
+    data.extend(pack("<IIQQQQIIQQ", 1, 3, 0, 0, section_names_offset, len(section_names), 0, 0, 1, 0))
+    data.extend(pack("<IIQQQQIIQQ", 11, 3, 0, 0, strings_offset, len(strings), 0, 0, 1, 0))
+    data.extend(pack("<IIQQQQIIQQ", 19, 11, 0, 0, symbols_offset, len(symbols), 2, 1, 8, 24))
+    pack_into("<HHIQQQIHHHHHH", data, 16, 3, 183, 1, 0, 64, sections_offset, 0, 64, 56, 1, 64, 4, 1)
+    pack_into("<IIQQQQQQ", data, 64, 1, flags, 0, 0, 0, len(data), len(data), 0x1000)
+    return bytes(data)
+
+
 class ApkScanTests(TestCase):
+    def test_native_elf_indicators_come_from_structures_and_keep_the_member_index(self):
+        single = elf_with_imports(["ptrace"])
+        pair = elf_with_imports(["ptrace", "process_vm_writev"])
+        self.assertEqual(native_features(single), (["ptrace"], []))
+        self.assertIn("process_vm_writev", native_features(pair)[1][0])
+        self.assertIn("bảng vùng", native_features(elf_with_imports([], flags=7))[1][0].casefold())
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "sample.apk"
+            with ZipFile(path, "w") as apk:
+                apk.writestr("AndroidManifest.xml", b"fixture")
+                apk.writestr("classes.dex", dex_with_reference(b"Llocal/Demo;", b"inspect"))
+                apk.writestr("lib/arm64-v8a/bad.so", b"ptrace\0process_vm_writev\0")
+                apk.writestr("lib/arm64-v8a/fixture.so", pair)
+            with patch("apk_scan.manifest_metadata", return_value=("test.fixture", [], False)):
+                result = inspect_apk(path)
+        self.assertEqual(result["status"], "suspicious")
+        self.assertTrue(result["incomplete"])
+        self.assertEqual([library["index"] for library in result["native_files"]], [2])
+        self.assertIn("1/2", result["detail"])
+        self.assertIn(".so thứ 2", result["warnings"][0])
+
     def test_dex_compares_the_owner_and_method_and_checks_bounds(self):
         data = dex_with_reference(b"Ljava/lang/Runtime;", b"exec")
         self.assertEqual(dex_references(bytes(data)), {"Runtime.exec"})

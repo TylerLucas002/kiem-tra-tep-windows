@@ -127,9 +127,11 @@ def observations(pe, ghidra, signature):
     if apk and apk["status"] != "skipped":
         items.append({"id": "ANDROID", "label": APK_SOURCE, "detail": apk.get("fact", apk["detail"])})
     if inner_signature := zip_known_signature(pe):
+        index = next(index for index, member in enumerate(pe["zip_members"], 1) if member.get("signature") == inner_signature)
         items.append({
             "id": "ZIP_SHA", "label": "Chữ ký SHA-256 trong ZIP",
             "detail": "Một tệp bên trong ZIP khớp dấu vân tay mẫu đã biết. " + inner_signature["description"],
+            "zip_member_index": index,
         })
     if ghidra:
         scope = " Ghidra cũng dò các lời gọi thư viện qua một số hàm liên quan." if "external_calls" in ghidra else ""
@@ -176,12 +178,16 @@ def observations(pe, ghidra, signature):
         if pe.get("ghidra_member"):
             where += " trong tệp bên trong ZIP"
         items.append({"id": api, "label": f"{api} · {where}", "detail": f"Có thể {API_BEHAVIORS[api]}."})
-    flags = [(indicator, "Cấu trúc tệp") for indicator in pe["indicators"]]
-    flags.extend((indicator, "Ghidra qua MCP") for indicator in pe.get("ghidra_indicators", []))
-    flags.extend((item["detail"], YARA_SOURCE) for item in (pe.get("yara") or {}).get("findings", []))
-    flags.extend((warning, APK_SOURCE) for warning in apk.get("warnings", []))
-    for index, (indicator, source) in enumerate(flags, 1):
-        items.append({"id": f"FLAG{index}", "label": source, "detail": indicator})
+    flags = [{"detail": indicator, "label": "Cấu trúc tệp"} for indicator in pe["indicators"]]
+    flags.extend({"detail": indicator, "label": "Ghidra qua MCP"} for indicator in pe.get("ghidra_indicators", []))
+    for finding in (pe.get("yara") or {}).get("findings", []):
+        flag = {"detail": finding["detail"], "label": YARA_SOURCE}
+        if member_index := finding.get("zip_member_index"):
+            flag.update(detail=f"Tệp thứ {member_index} trong ZIP. {finding['detail']}", zip_member_index=member_index)
+        flags.append(flag)
+    flags.extend({"detail": warning, "label": APK_SOURCE} for warning in apk.get("warnings", []))
+    for index, flag in enumerate(flags, 1):
+        items.append({"id": f"FLAG{index}", **flag})
     for index, (member_index, detail) in enumerate(zip_ghidra_warnings(pe), len(flags) + 1):
         items.append({
             "id": f"FLAG{index}", "label": "Ghidra qua MCP", "detail": detail,

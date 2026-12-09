@@ -235,12 +235,16 @@ def scan_yara_and_zip_members(sample, size, result, db_path):
     candidates = []
     executable_count = 0
 
-    def collect_member(name, data):
+    def collect_member(path, data):
         nonlocal executable_count
-        leaf_name = name.replace("\\", "/").rsplit("/", 1)[-1]
-        safe_name = "".join(ch for ch in leaf_name if ch.isprintable())[:120]
-        member = {"name": safe_name or "Tệp trong ZIP", "sha256": hashlib.sha256(data).hexdigest()}
+        names = ["".join(ch for ch in name if ch.isprintable())[:120] or "Tệp trong ZIP" for name in path]
+        digest = hashlib.sha256(data).hexdigest()
+        zip_bomb = published_zip_bomb(digest)
+        member = {"name": " › ".join(names), "sha256": digest}
         members.append(member)
+        if zip_bomb:
+            member.update(signature=zip_bomb, hash_checked=True)
+            return len(members), True
         pending.append(member)
         # Confirm the PE signature before spending a Ghidra slot on this member.
         if data.startswith(b"MZ") and len(data) >= 64:
@@ -250,6 +254,7 @@ def scan_yara_and_zip_members(sample, size, result, db_path):
                 executable_count += 1
                 if len(candidates) < MAX_ZIP_PE_FILES:
                     candidates.append((len(members), data))
+        return len(members), False
 
     def check_batch_signatures():
         if not pending:
@@ -264,7 +269,7 @@ def scan_yara_and_zip_members(sample, size, result, db_path):
             matches = {}
         for member in pending:
             digest = member["sha256"]
-            member["signature"] = published_zip_bomb(digest) or matches.get(digest)
+            member["signature"] = matches.get(digest)
             member["hash_checked"] = batch_checked or bool(member["signature"])
         pending.clear()
 

@@ -213,7 +213,7 @@ def evidence_context(result):
         if (result.get("zip_profile") or {}).get("status") == "suspicious":
             limit = "Chưa xác minh nội dung và tổng dung lượng sau khi giải nén các lớp ZIP."
         elif APK_SOURCE in flags.values():
-            limit = "Bằng chứng hiện có là quyền khai báo hoặc lệnh gọi trong mã. Chưa quan sát thao tác khi ứng dụng chạy trên Android."
+            limit = "Bằng chứng hiện có đến từ việc đọc quyền, mã hoặc cấu trúc tệp. Chưa quan sát thao tác khi ứng dụng chạy trên Android."
         else:
             limit = "Chưa biết tệp có thực sự dùng dấu hiệu này khi chạy, nên chưa đủ căn cứ để xác định loại mã độc."
     elif (result.get("yara") or {}).get("archive_incomplete"):
@@ -349,7 +349,7 @@ def make_review_request(context):
     android_instruction = ""
     if "ANDROID" in context.facts:
         android_instruction = (
-            "Với APK, quyền khai báo và tham chiếu hàm trong DEX chỉ là căn cứ tĩnh. "
+            "Với APK, quyền khai báo, mã DEX và bảng hàm hoặc vùng ELF chỉ là căn cứ tĩnh. "
             "Phân biệt tham chiếu hàm với vị trí có lệnh gọi. Nếu mã có lệnh xóa dữ liệu, nêu khả năng đặt lại ứng dụng và "
             "việc chưa quan sát lệnh chạy. Nếu dẫn ANDROID, giải thích một căn cứ cụ thể thay vì chỉ nêu số lượng tệp đã đọc. "
         )

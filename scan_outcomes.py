@@ -104,7 +104,11 @@ def scan_summary(result):
         member = result["zip_members"][index - 1]
         return "warning", "Cần kiểm tra thêm", f"{member['name']} · {detail}", "Khoan mở. Hãy kiểm tra nguồn gửi."
     if (yara_result := result.get("yara") or {}).get("status") == "suspicious":
-        return "warning", "Cần kiểm tra thêm", yara_result["detail"], "Khoan mở. Hãy kiểm tra nguồn gửi."
+        detail = yara_result["detail"]
+        first = next(iter(yara_result.get("findings", [])), {})
+        if index := first.get("zip_member_index"):
+            detail = f"{result['zip_members'][index - 1]['name']} · {first['detail']}"
+        return "warning", "Cần kiểm tra thêm", detail, "Khoan mở. Hãy kiểm tra nguồn gửi."
     apk = result.get("apk") or {}
     if apk.get("warnings"):
         return "warning", "Cần kiểm tra thêm", apk["warnings"][0], "Khoan cài. Hãy kiểm tra nguồn tải."
@@ -404,8 +408,8 @@ def scan_rows(result):
         total = archive.get("archive_members_total")
         checked = sum(member.get("hash_checked", not hash_failed) for member in members)
         count = str(checked) if total is None else f"{checked}/{total}"
-        incomplete = hash_failed or (checked < total if total is not None else archive.get("archive_incomplete", False))
-        detail = f"Đã đối chiếu {count} tệp ở lớp đầu ZIP."
+        incomplete = hash_failed or archive.get("archive_incomplete", False) or (total is not None and checked < total)
+        detail = f"Đã đối chiếu {count} tệp trong các lớp ZIP đã đọc."
         simulated = sum(bool(member.get("signature") and member["signature"]["simulated"]) for member in members)
         if known := zip_known_signature(result):
             status = "detected"

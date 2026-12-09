@@ -235,7 +235,7 @@ def render_details(filename, result):
         observed_at = datetime.fromisoformat(run["observed_at"]).astimezone(LOCAL_TIME)
         st.caption(f"Nhật ký thử đúng SHA-256 · {run['environment']} · {observed_at:%H:%M %d/%m/%Y} (giờ Việt Nam)")
         st.text(run["implementation"])
-    if (apk := result.get("apk")) and (apk.get("package") or apk.get("exec_calls")):
+    if (apk := result.get("apk")) and (apk.get("package") or apk.get("exec_calls") or apk.get("native_files")):
         st.markdown("**Quyền và mã Android**")
         if package := apk.get("package"):
             st.text(f"Tên gói — {package}")
@@ -246,6 +246,14 @@ def render_details(filename, result):
         if references := apk.get("references"):
             st.text("Tham chiếu hàm tìm thấy trong DEX\n" + "\n".join(references))
         st.caption("Quyền khai báo và tham chiếu hàm chỉ mô tả chức năng có thể có khi chạy.")
+        if native_files := apk.get("native_files"):
+            st.markdown("**Thư viện mã gốc Android**")
+            for library in native_files:
+                st.text(f"{library['index']}. {library['name']}")
+                if imports := library["imports"]:
+                    st.text("Hàm cần chú ý — " + ", ".join(imports))
+                for detail in library["findings"]:
+                    st.text(detail)
         if sensitive_calls := apk.get("sensitive_calls"):
             st.markdown("**Lời gọi nhạy cảm đã xác định trong mã DEX**")
             for api, sites in sorted(sensitive_calls.items()):

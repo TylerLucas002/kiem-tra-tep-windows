@@ -98,19 +98,56 @@ class YaraScanTests(TestCase):
         checked = {"antivirus": {"status": "clear"}, "yara": result}
         self.assertTrue(any(note.startswith("YARA · ") for note in coverage_notes(checked)))
 
-    def test_nested_and_oversize_metadata_are_reported_as_partial(self):
+    def test_nested_members_are_scanned_and_limits_are_reported_as_partial(self):
         inner = zip_contents({"sample.pdf": PDF_WITH_MARKERS}, compression=ZIP_DEFLATED)
         payload = zip_contents({"nested.zip": inner}, compression=ZIP_DEFLATED)
         with TemporaryDirectory() as directory:
             sample = Path(directory) / "sample.zip"
             sample.write_bytes(payload)
             nested = scan_with_yara(sample, len(payload))
+            with patch("yara_scan.MAX_ZIP_NESTING", 0):
+                too_deep = scan_with_yara(sample, len(payload))
             with patch("zip_profile.MAX_ZIP_METADATA_BYTES", 30):
                 limited = scan_with_yara(sample, len(payload))
-        self.assertEqual(nested["status"], "partial")
-        self.assertIn("ZIP lồng", nested["archive_detail"])
+        self.assertEqual(nested["status"], "suspicious")
+        self.assertEqual(nested["archive_members_checked"], 2)
+        self.assertFalse(nested["archive_incomplete"])
+        self.assertEqual(too_deep["status"], "partial")
+        self.assertIn("ZIP lồng", too_deep["archive_detail"])
         self.assertEqual(limited["status"], "partial")
         self.assertIn("Bảng thông tin ZIP", limited["archive_detail"])
+
+    def test_nested_alert_keeps_member_path_for_the_ui_and_ai(self):
+        av = {"engine": "ClamAV", "status": "clear", "signature": None, "database_checked_at": None}
+        payload = zip_contents({"nested.zip": zip_contents({"docs/example.pdf": PDF_WITH_MARKERS})})
+        with (
+            TemporaryDirectory() as directory,
+            patch("scan_service.scan_antivirus", return_value=av),
+            patch("scan_service.generate_report", return_value=(None, None)),
+        ):
+            result = check_upload(payload, db_path=Path(directory) / "scan.sqlite", verify_publisher=False)
+        path = "nested.zip › docs/example.pdf"
+        self.assertEqual(result["zip_members"][-1]["name"], path)
+        self.assertIn(path, scan_summary(result)[2])
+        flag = next(item for item in result["evidence"] if item["id"] == "FLAG1")
+        self.assertEqual(flag["zip_member_index"], 2)
+        self.assertNotIn(path, evidence_context(result).facts["FLAG1"])
+
+    def test_nested_known_zip_bomb_hash_stops_before_reading_its_members(self):
+        av = {"engine": "ClamAV", "status": "clear", "signature": None, "database_checked_at": None}
+        inner = zip_contents({"never-read.pdf": PDF_WITH_MARKERS})
+        signature = {"sha256": sha256(inner).hexdigest(), "label": "Test match", "family": "Fixture",
+                     "type": "ZIP bomb", "simulated": False, "description": "Dấu vân tay kiểm thử."}
+        with (
+            TemporaryDirectory() as directory,
+            patch("scan_service.scan_antivirus", return_value=av),
+            patch("scan_service.published_zip_bomb", side_effect=lambda digest: signature if digest == signature["sha256"] else None),
+            patch("scan_service.generate_report", return_value=(None, None)),
+        ):
+            result = check_upload(zip_contents({"inner.zip": inner}), db_path=Path(directory) / "scan.sqlite", verify_publisher=False)
+        self.assertEqual([member["name"] for member in result["zip_members"]], ["inner.zip"])
+        self.assertEqual(result["zip_members"][0]["signature"], signature)
+        self.assertNotIn("findings", result["yara"])
 
     def test_zip_checks_yara_and_signatures_after_the_first_batch(self):
         av = {"engine": "ClamAV", "status": "clear", "signature": None, "database_checked_at": None}

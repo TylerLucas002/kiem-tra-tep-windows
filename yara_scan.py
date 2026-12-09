@@ -1,4 +1,5 @@
 from functools import lru_cache
+from io import BytesIO
 import logging
 from pathlib import Path
 from threading import BoundedSemaphore
@@ -17,8 +18,17 @@ MAX_ZIP_ENTRY_BYTES = 8 * MIB
 MAX_ZIP_CONTENT_BYTES = 64 * MIB
 ZIP_BATCH_SIZE = 64
 MAX_ZIP_ENTRIES_PER_SCAN = 2048
+MAX_ZIP_NESTING = 2
 ZIP_SCAN_SECONDS = 12
 RULE_DETAILS = {
+    "PE_Remote_Memory_And_APC": (
+        "Bảng import Windows có VirtualAllocEx, WriteProcessMemory và QueueUserAPC: tệp có thể ghi vào "
+        "vùng nhớ của tiến trình khác và xếp lịch lời gọi. Chưa quan sát các hàm này chạy."
+    ),
+    "PE_Keyboard_Hook_And_HTTP": (
+        "Bảng import Windows có nhóm hàm theo dõi đầu vào, đọc trạng thái phím và gửi yêu cầu HTTP. "
+        "Chưa thấy tệp thu thập hoặc gửi dữ liệu phím khi chạy."
+    ),
     "PDF_OpenAction_And_JavaScript": (
         "Trong PDF có cả dấu hiệu của hành động khi mở tệp và dấu hiệu JavaScript."
     ),
@@ -56,7 +66,7 @@ def yara_result(findings, *, archive_detail="", incomplete=False):
     elif incomplete:
         result = {"status": "partial", "detail": "YARA chưa kiểm tra hết nội dung ZIP."}
     else:
-        result = {"status": "undetected", "detail": "Tệp chưa khớp quy tắc YARA đang dùng cho PDF, Office và lệnh PowerShell."}
+        result = {"status": "undetected", "detail": "Tệp chưa khớp quy tắc YARA đang dùng cho Windows, PDF, Office và lệnh PowerShell."}
     if archive_detail:
         result.update(archive_detail=archive_detail, archive_incomplete=incomplete)
     return result
@@ -66,30 +76,35 @@ def scan_zip_contents(source, findings, on_member, on_batch):
     if not archive_slot.acquire(blocking=False):
         return yara_result(findings, archive_detail="YARA đang đọc một ZIP khác.", incomplete=True)
     checked = 0
-    total = None
+    total = 0
+    opened = False
+    attempted = 0
     batches = 0
     reasons = set()
     budget = MAX_ZIP_CONTENT_BYTES
     compressed_budget = MAX_YARA_MB * MIB
     deadline = monotonic() + ZIP_SCAN_SECONDS
     best_by_rule = {item["rule"]: item for item in findings}
-    try:
-        bounded = BoundedZipReader(source)
+    def scan_archive(stream, parents):
+        nonlocal opened, total, checked, attempted, batches, budget, compressed_budget
+        bounded = BoundedZipReader(stream)
         with ZipFile(bounded) as archive:
             bounded.remaining = None
+            opened = True
             files = [entry for entry in archive.infolist() if not entry.is_dir()]
-            total = len(files)
-            if total > MAX_ZIP_ENTRIES_PER_SCAN:
-                reasons.add(f"ZIP vượt giới hạn {MAX_ZIP_ENTRIES_PER_SCAN} mục cho một lượt kiểm tra.")
-            for index, entry in enumerate(files[:MAX_ZIP_ENTRIES_PER_SCAN]):
-                new_batch = index % ZIP_BATCH_SIZE == 0
-                if new_batch and batches and on_batch is not None:
-                    on_batch()
+            total += len(files)
+            for entry in files:
+                if attempted >= MAX_ZIP_ENTRIES_PER_SCAN:
+                    reasons.add(f"ZIP vượt giới hạn {MAX_ZIP_ENTRIES_PER_SCAN} mục cho một lượt kiểm tra.")
+                    break
                 if monotonic() >= deadline:
                     reasons.add("YARA chạm giới hạn thời gian của lượt kiểm tra ZIP.")
                     break
-                if new_batch:
+                if attempted % ZIP_BATCH_SIZE == 0:
+                    if batches and on_batch is not None:
+                        on_batch()
                     batches += 1
+                attempted += 1
                 if entry.flag_bits & 1:
                     reasons.add("Có mục được khóa bằng mật khẩu.")
                     continue
@@ -108,18 +123,34 @@ def scan_zip_contents(source, findings, on_member, on_batch):
                         data = member.read(entry.file_size + 1)
                     if len(data) != entry.file_size:
                         raise BadZipFile
-                    if on_member is not None:
-                        on_member(entry.filename, data)
+                    path = (*parents, entry.filename)
+                    index, stop = on_member(path, data) if on_member is not None else (None, False)
+                    if stop:
+                        reasons.add("Dừng đọc ZIP lồng đã khớp dấu vân tay ZIP bomb.")
+                        continue
                     matches = match_content(data[:1024], data=data)
                 except (BadZipFile, EOFError, NotImplementedError, RuntimeError, ValueError, zlib.error, yara.Error):
                     reasons.add("Có mục YARA chưa đọc được hoặc đã hết thời gian kiểm tra.")
                     continue
                 checked += 1
-                if data[:4] in ZIP_HEADERS:
-                    reasons.add("YARA chưa mở thêm lớp ZIP lồng bên trong.")
                 for match in matches:
                     prefix = "Tệp bên trong ZIP khớp quy tắc YARA — "
-                    best_by_rule[match.rule] = {"rule": match.rule, "detail": prefix + RULE_DETAILS[match.rule]}
+                    item = {"rule": match.rule, "detail": prefix + RULE_DETAILS[match.rule]}
+                    if index is not None:
+                        item["zip_member_index"] = index
+                    best_by_rule.setdefault(match.rule, item)
+                if data[:4] not in ZIP_HEADERS:
+                    continue
+                if len(parents) >= MAX_ZIP_NESTING:
+                    reasons.add("ZIP lồng vượt độ sâu kiểm tra.")
+                    continue
+                try:
+                    scan_archive(BytesIO(data), path)
+                except (ZipMetadataLimit, BadZipFile, NotImplementedError, OSError, UnicodeError, ValueError):
+                    reasons.add("Chưa đọc được bảng thông tin của một ZIP lồng.")
+
+    try:
+        scan_archive(source, ())
     except ZipMetadataLimit:
         reasons.add("Bảng thông tin ZIP vượt giới hạn YARA đọc.")
     except (BadZipFile, NotImplementedError, OSError, UnicodeError, ValueError):
@@ -131,11 +162,11 @@ def scan_zip_contents(source, findings, on_member, on_batch):
 
     count = (
         f"YARA đã kiểm tra {checked}/{total} tệp bên trong ZIP qua {batches} lô."
-        if total is not None else "YARA chưa kiểm tra được tệp nào bên trong ZIP."
+        if opened else "YARA chưa kiểm tra được tệp nào bên trong ZIP."
     )
     detail = " ".join([count, *sorted(reasons)])
     result = yara_result(list(best_by_rule.values()), archive_detail=detail, incomplete=bool(reasons))
-    result.update(archive_members_total=total, archive_members_checked=checked, archive_batches=batches)
+    result.update(archive_members_total=total if opened else None, archive_members_checked=checked, archive_batches=batches)
     return result
 
 
