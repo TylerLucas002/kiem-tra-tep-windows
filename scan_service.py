@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 from threading import Lock
+from time import monotonic
 from urllib.request import Request, urlopen
 
 from mcp import ClientSession, StdioServerParameters
@@ -143,7 +144,7 @@ def generate_report(result, api_key, ollama_url=""):
             if not runtime_slot.acquire(timeout=3):
                 raise RuntimeError("The CPU is busy processing another Ghidra or LLM request.")
             try:
-                report, model = run_model(messages, schema, narrative=True)
+                report, model = run_model(messages, schema, narrative=True, max_tokens=96 if context.apk_release_summary else None)
             finally:
                 runtime_slot.release()
         else:
@@ -334,6 +335,7 @@ def scan_staged_file(
     sample, size, digest, looks_like_pe, api_key="", ollama_url="", db_path=DB_PATH, progress=None,
     *, verify_publisher=True,
 ):
+    started = monotonic()
     if progress:
         progress("Đang đối chiếu dấu vân tay SHA-256…")
     signature = published_zip_bomb(digest)
@@ -368,6 +370,7 @@ def scan_staged_file(
             progress(f"ClamAV đang quét kỹ bộ cài đã xác minh. Bước quét có tối đa {CLAMAV_EXTENDED_SCAN_SECONDS // 60} phút…")
         else:
             progress("ClamAV đang quét virus. Lần đầu có thể mất thêm thời gian để tải dữ liệu nhận diện…")
+    av_started = monotonic()
     if runtime_slot.acquire(timeout=12):
         try:
             antivirus = scan_antivirus(
@@ -377,6 +380,7 @@ def scan_staged_file(
             runtime_slot.release()
     else:
         antivirus = {"engine": "ClamAV", "status": "unavailable", "signature": None, "database_checked_at": None, "reason": "runtime"}
+    timings = {"clamav": round(monotonic() - av_started, 2)}
     av_status = antivirus["status"]
     engine_detail = antivirus_detail(antivirus)
     if progress:
@@ -411,14 +415,18 @@ def scan_staged_file(
         if (result.get("zip_profile") or {}).get("status") == "suspicious":
             result["yara"] = {"status": "skipped", "detail": "YARA dừng ở bảng thông tin vì ZIP đã có dấu hiệu nguy hiểm."}
         else:
+            yara_started = monotonic()
             zip_candidates = scan_yara_and_zip_members(sample, size, result, db_path)
+            timings["yara_sha256"] = round(monotonic() - yara_started, 2)
     if (result.get("zip_profile") or {}).get("android_manifest"):
         if av_flagged:
             result["apk"] = {"status": "skipped", "detail": "Dừng đọc APK sau khi ClamAV đã nhận diện tệp."}
         else:
             if progress:
                 progress("Đang đọc quyền và tham chiếu trong mã Android…")
+            android_started = monotonic()
             result["apk"] = read_apk(sample)
+            timings["android"] = round(monotonic() - android_started, 2)
         apk = result["apk"]
         if apk.get("package"):
             result["type"] = "Gói ứng dụng Android (APK)"
@@ -477,5 +485,9 @@ def scan_staged_file(
     )
     if progress:
         progress("AI đang xem bằng chứng để đưa ra nhận định…")
+    report_started = monotonic()
     result["report"], result["report_notice"] = generate_report(result, api_key, ollama_url)
+    timings["llm"] = round(monotonic() - report_started, 2)
+    timings["total"] = round(monotonic() - started, 2)
+    result["timing_seconds"] = timings
     return result

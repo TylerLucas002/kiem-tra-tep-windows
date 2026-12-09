@@ -41,8 +41,9 @@ def prepare_model(*, narrative=False):
     return engine, model
 
 
-def run_model(messages, schema, *, narrative=False):
+def run_model(messages, schema, *, narrative=False, max_tokens=None):
     engine, model = prepare_model(narrative=narrative)
+    output_tokens = max_tokens if max_tokens is not None else (REVIEW_TOKENS if narrative else 96)
     with tempfile.TemporaryDirectory(prefix="report-", dir=model.parent) as directory:
         prompt = Path(directory) / "prompt.txt"
         grammar = Path(directory) / "response.json"
@@ -50,7 +51,7 @@ def run_model(messages, schema, *, narrative=False):
         grammar.write_text(json.dumps(schema), encoding="utf-8")
         process = subprocess.run([
             str(engine / "llama-completion"), "--model", str(model), "--file", str(prompt),
-            "--json-schema-file", str(grammar), "--ctx-size", "2048", "--n-predict", str(REVIEW_TOKENS if narrative else 96),
+            "--json-schema-file", str(grammar), "--ctx-size", "2048", "--n-predict", str(output_tokens),
             "--threads", "2", "--n-gpu-layers", "0", "--temp", "0", "--no-display-prompt", "--no-conversation",
         ], cwd=engine, env={"PATH": os.environ.get("PATH", ""), "LD_LIBRARY_PATH": str(engine), "HOME": str(Path.home())},
             capture_output=True, timeout=60 if narrative else 45, encoding="utf-8", errors="replace")

@@ -46,6 +46,7 @@ class ReviewContext:
     verified_origin: bool
     scan_timed_out: bool
     coverage: tuple[str, ...]
+    apk_release_summary: str = ""
 
     @property
     def type_field(self):
@@ -115,6 +116,7 @@ def evidence_context(result):
     if sandbox_demo:
         facts["SANDBOX"] = sandbox["detail"] + " Dữ liệu hành vi chỉ phản ánh các lần chạy đã được quan sát."
     flags = {item["id"]: item["label"] for item in result["evidence"] if item["id"].startswith("FLAG")}
+    apk_release_summary = ""
     for code, source in flags.items():
         detail = PLAIN_INDICATORS.get(facts[code], facts[code])
         if source == YARA_SOURCE:
@@ -219,6 +221,7 @@ def evidence_context(result):
     elif verified_apk_store(result):
         verdicts = ["no_signs"]
         finding_sources = {"ANDROID"}
+        apk_release_summary = apk["installation"]["detail"]
         limit = "Chưa quan sát ứng dụng khi chạy trên Android."
         if (result.get("yara") or {}).get("archive_incomplete"):
             limit += " YARA chưa kiểm tra hết nội dung gói APK."
@@ -268,11 +271,25 @@ def evidence_context(result):
             facts[item["id"]] += " Nguồn quan sát — " + item["label"].split(" · ", 1)[-1] + "."
     return ReviewContext(
         facts, capabilities, verdicts, finding_sources, type_sources, limit, trojan_demo, verified_origin,
-        scan_timed_out, tuple(coverage),
+        scan_timed_out, tuple(coverage), apk_release_summary,
     )
 
 
 def make_review_request(context):
+    if context.apk_release_summary:
+        return [
+            {"role": "system", "content": (
+                "Trả JSON với duy nhất trường explanation. Viết một câu tiếng Việt ngắn, kết thúc bằng dấu chấm. "
+                "Dựa vào vai trò của kho ứng dụng, giải thích vì sao tệp có chức năng cài app. "
+                "Không đưa ra bảo đảm an toàn hoặc suy đoán hành vi."
+            )},
+            {"role": "user", "content": context.apk_release_summary + " Kho ứng dụng giúp người dùng tìm, tải và cài ứng dụng Android."},
+        ], {
+            "type": "object",
+            "properties": {"explanation": {"type": "string", "minLength": 25, "maxLength": 160}},
+            "required": ["explanation"],
+            "additionalProperties": False,
+        }
     if context.windows_demo_live:
         return [
             {"role": "system", "content": (
@@ -408,6 +425,12 @@ def validate_review(report, context):
             "coverage": list(context.coverage),
             "evidence_ids": ["SANDBOX"],
             "supporting_evidence": "SANDBOX",
+        }
+    if context.apk_release_summary:
+        report = {
+            "explanation": read_model_text(report, "explanation"),
+            "verdict": "no_signs", "malware_type": "unknown", "supporting_evidence": "ANDROID",
+            "secondary_evidence": "none", "capability_evidence": "ANDROID_CODE",
         }
     verdict = report["verdict"]
     category = report[context.type_field]

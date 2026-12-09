@@ -11,7 +11,7 @@ from apk_scan import (
     APK_SOURCE, INSTALL_COMMIT, INSTALL_PERMISSION, PERMISSION_PREFIX, android_findings,
     apk_installation_context, dex_references, inspect_apk, native_features,
 )
-from llm_review import evidence_context, validate_review
+from llm_review import evidence_context, make_review_request, validate_review
 from scan_outcomes import detection_answer, review_evidence, scan_rows, scan_summary
 from scan_service import check_upload
 
@@ -99,12 +99,22 @@ class ApkScanTests(TestCase):
         self.assertEqual(context.finding_sources, {"ANDROID"})
         self.assertIn("SHA-256 khớp", context.facts["ANDROID"])
         self.assertIn("YARA chưa kiểm tra hết", context.limit)
+        messages, schema = make_review_request(context)
+        self.assertEqual(set(schema["properties"]), {"explanation"})
+        self.assertIn("SHA-256 khớp", messages[-1]["content"])
+        explanation = "Fixture là kho ứng dụng, nên việc cài ứng dụng là chức năng bình thường."
+        review = validate_review({"explanation": explanation}, context)
+        self.assertEqual(review["explanation"], explanation)
+        self.assertEqual(review["evidence_ids"], ["AV", "ANDROID"])
+        self.assertEqual(review["verdict"], "no_signs")
         self.assertEqual(detection_answer(allowed)[:2], ("info", "Không"))
         self.assertIn("chức năng bình thường", review_evidence(allowed)[0][1])
         self.assertTrue(any(row["source"] == "YARA" and row["incomplete"] for row in scan_rows(allowed)))
         self.assertEqual(scan_summary(flagged)[0], "warning")
-        self.assertEqual(evidence_context(flagged).finding_sources, {"FLAG1"})
-        self.assertIn("Cảnh báo ELF", evidence_context(flagged).facts["FLAG1"])
+        flagged_context = evidence_context(flagged)
+        self.assertEqual(flagged_context.finding_sources, {"FLAG1"})
+        self.assertIn("Cảnh báo ELF", flagged_context.facts["FLAG1"])
+        self.assertIn("verdict", make_review_request(flagged_context)[1]["properties"])
 
     def test_native_elf_indicators_come_from_structures_and_keep_the_member_index(self):
         single = elf_with_imports(["ptrace"])

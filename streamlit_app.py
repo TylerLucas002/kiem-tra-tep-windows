@@ -210,6 +210,8 @@ def render_explanation(result):
         verdict = report["verdict"]
         label = "Chưa đủ căn cứ để kết luận tệp có mã độc" if verdict == "inconclusive" else VERDICT_LABELS[verdict]
         st.text(f"AI nhận định — {label}")
+        if verdict == "no_signs" and (apk.get("installation") or {}).get("source") and (explanation := report.get("explanation")):
+            st.text(plain_text(explanation))
     if index := report.get("zip_member_index"):
         member = result["zip_members"][index - 1]
         st.text(f"Tệp AI đề nghị kiểm tra — {member['name']} (tệp thứ {index} trong ZIP)")
@@ -231,6 +233,10 @@ def render_explanation(result):
 
 def render_details(filename, result):
     render_check_table(result)
+    if timings := result.get("timing_seconds"):
+        labels = {"clamav": "ClamAV", "yara_sha256": "YARA và SHA-256 trong ZIP", "android": "Đọc APK", "llm": "AI", "total": "Tổng"}
+        st.caption("Thời gian xử lý trên máy chủ")
+        st.text(" · ".join(f"{labels[key]} {timings[key]:.1f} giây" for key in labels if key in timings))
     if run := result.get("android_run"):
         observed_at = datetime.fromisoformat(run["observed_at"]).astimezone(LOCAL_TIME)
         st.caption(f"Nhật ký thử đúng SHA-256 · {run['environment']} · {observed_at:%H:%M %d/%m/%Y} (giờ Việt Nam)")
