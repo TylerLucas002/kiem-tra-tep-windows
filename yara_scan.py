@@ -9,12 +9,14 @@ import zlib
 
 import yara
 
+from apk_scan import DEX_FILENAME, MANIFEST
 from scan_limits import MIB
 from zip_profile import BoundedZipReader, ZIP_HEADERS, ZipMetadataLimit
 
 
 MAX_YARA_MB = 25
 MAX_ZIP_ENTRY_BYTES = 8 * MIB
+MAX_APK_DEX_YARA_BYTES = 10 * MIB
 MAX_ZIP_CONTENT_BYTES = 64 * MIB
 ZIP_BATCH_SIZE = 64
 MAX_ZIP_ENTRIES_PER_SCAN = 2048
@@ -92,6 +94,7 @@ def scan_zip_contents(source, findings, on_member, on_batch):
             bounded.remaining = None
             opened = True
             files = [entry for entry in archive.infolist() if not entry.is_dir()]
+            root_apk = not parents and any(entry.filename == MANIFEST for entry in files)
             total += len(files)
             for entry in files:
                 if attempted >= MAX_ZIP_ENTRIES_PER_SCAN:
@@ -108,7 +111,9 @@ def scan_zip_contents(source, findings, on_member, on_batch):
                 if entry.flag_bits & 1:
                     reasons.add("Có mục được khóa bằng mật khẩu.")
                     continue
-                if entry.file_size > min(MAX_ZIP_ENTRY_BYTES, budget) or entry.compress_size > compressed_budget:
+                dex_at_root = root_apk and DEX_FILENAME.fullmatch(entry.filename)
+                entry_limit = MAX_APK_DEX_YARA_BYTES if dex_at_root else MAX_ZIP_ENTRY_BYTES
+                if entry.file_size > min(entry_limit, budget) or entry.compress_size > compressed_budget:
                     reasons.add("Có mục vượt giới hạn dữ liệu YARA đọc từ ZIP.")
                     continue
                 if entry.compress_type not in {ZIP_STORED, ZIP_DEFLATED}:

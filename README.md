@@ -16,6 +16,8 @@ Khi DEX tham chiếu `Runtime.exec`, web tra lời gọi trực tiếp và thử
 
 APK có quyền cài ứng dụng và lời gọi xác nhận phiên cài được ghi nhận là có chức năng cài đặt. Danh mục bản phát hành nhận diện đúng F-Droid 2.0.3 theo SHA-256 và tên gói. AI giải thích chức năng cài ứng dụng theo vai trò của kho và nêu giới hạn từng bộ quét. Các cảnh báo độc lập vẫn xuất hiện nếu có căn cứ. [Bản phát hành F-Droid](https://f-droid.org/en/packages/org.fdroid.fdroid/)
 
+Trong APK được tải trực tiếp, YARA và bước tính SHA-256 đọc từng tệp `classes*.dex` ở thư mục gốc tới 10 MiB. Các mục này dùng chung ngân sách dữ liệu, số mục và thời gian của lượt quét ZIP.
+
 Với lời gọi Android đã nhận diện, web lần ngược các bước hẹn giờ, chuyển luồng và đăng ký nút trong cùng DEX. Khi đọc được nút và xác định hộp thoại báo trước việc đặt lại dữ liệu, web giải thích ngữ cảnh đó cho AI. Kết quả chính trả lời **Có / Không** cho việc phát hiện mã độc trong lượt quét. Dấu hiệu cần xác minh, phần quét còn thiếu và mẫu thử vẫn có lời giải thích kèm theo.
 
 Khi kho có nhật ký chạy Android đã xác minh, web gắn nhật ký theo SHA-256 của tệp. AI đọc riêng ghi nhận lúc mở ứng dụng và lúc thử nút INJECTOR. Nhật ký ghi rõ tình trạng mạng và các bước chưa quan sát được. Kết quả áp dụng cho lần thử đã ghi nhận.

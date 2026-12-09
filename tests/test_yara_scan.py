@@ -98,6 +98,40 @@ class YaraScanTests(TestCase):
         checked = {"antivirus": {"status": "clear"}, "yara": result}
         self.assertTrue(any(note.startswith("YARA · ") for note in coverage_notes(checked)))
 
+    def test_larger_root_apk_dex_uses_the_shared_archive_budget(self):
+        dex = b"dex\n039\0" + bytes(592)
+        apk = zip_contents(
+            {"AndroidManifest.xml": b"fixture", "classes2.dex": dex, "other.bin": bytes(600)},
+            compression=ZIP_DEFLATED,
+        )
+        standalone = zip_contents({"classes2.dex": dex})
+        nested = zip_contents({"test.apk": apk}, compression=ZIP_DEFLATED)
+        with (
+            TemporaryDirectory() as directory,
+            patch("yara_scan.MAX_ZIP_ENTRY_BYTES", 512),
+            patch("yara_scan.MAX_APK_DEX_YARA_BYTES", 640),
+        ):
+            path = Path(directory) / "sample.bin"
+            uploaded_members = []
+
+            def collect(member, data):
+                uploaded_members.append((member, data))
+                return len(uploaded_members), False
+
+            path.write_bytes(apk)
+            result = scan_with_yara(path, len(apk), on_member=collect)
+            self.assertEqual((result["archive_members_checked"], result["archive_members_total"]), (2, 3))
+            self.assertIn((("classes2.dex",), dex), uploaded_members)
+            with patch("yara_scan.MAX_ZIP_CONTENT_BYTES", 600):
+                result = scan_with_yara(path, len(apk))
+                self.assertEqual(result["archive_members_checked"], 1)
+            path.write_bytes(standalone)
+            self.assertEqual(scan_with_yara(path, len(standalone))["archive_members_checked"], 0)
+            path.write_bytes(nested)
+            # The nested APK is readable as one member. Its DEX still uses the ordinary limit.
+            result = scan_with_yara(path, len(nested))
+            self.assertEqual((result["archive_members_checked"], result["archive_members_total"]), (2, 4))
+
     def test_nested_members_are_scanned_and_limits_are_reported_as_partial(self):
         inner = zip_contents({"sample.pdf": PDF_WITH_MARKERS}, compression=ZIP_DEFLATED)
         payload = zip_contents({"nested.zip": inner}, compression=ZIP_DEFLATED)
