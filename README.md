@@ -14,6 +14,8 @@ Với APK Android, web đọc `AndroidManifest.xml` và mã của tối đa 8 t�
 
 Khi DEX tham chiếu `Runtime.exec`, web tra lời gọi trực tiếp và thử khôi phục đối số trong cùng khối lệnh. Bước này nhận diện chuỗi cố định và một số cách ghép chuỗi, bao gồm biến thể StringFog XOR có thân hàm đã xác minh. Kết quả liệt kê tệp DEX, hàm gọi và độ lệch tính bằng byte trong hàm. Đối số lấy khi chạy hoặc chưa phân loại được có trạng thái riêng. Bước này chỉ đọc dữ liệu. AI nhận mô tả hành vi và phạm vi phân tích. [Định dạng mã lệnh Dalvik](https://source.android.com/docs/core/runtime/dalvik-bytecode)
 
+APK có quyền cài ứng dụng và lời gọi xác nhận phiên cài được ghi nhận là có chức năng cài đặt. Danh mục bản phát hành nhận diện đúng F-Droid 2.0.3 theo SHA-256 và tên gói. AI giải thích chức năng cài ứng dụng theo vai trò của kho và nêu giới hạn từng bộ quét. Các cảnh báo độc lập vẫn xuất hiện nếu có căn cứ. [Bản phát hành F-Droid](https://f-droid.org/en/packages/org.fdroid.fdroid/)
+
 Với lời gọi Android đã nhận diện, web lần ngược các bước hẹn giờ, chuyển luồng và đăng ký nút trong cùng DEX. Khi đọc được nút và xác định hộp thoại báo trước việc đặt lại dữ liệu, web giải thích ngữ cảnh đó cho AI. Kết quả chính trả lời **Có / Không** cho việc phát hiện mã độc trong lượt quét. Dấu hiệu cần xác minh, phần quét còn thiếu và mẫu thử vẫn có lời giải thích kèm theo.
 
 Khi kho có nhật ký chạy Android đã xác minh, web gắn nhật ký theo SHA-256 của tệp. AI đọc riêng ghi nhận lúc mở ứng dụng và lúc thử nút INJECTOR. Nhật ký ghi rõ tình trạng mạng và các bước chưa quan sát được. Kết quả áp dụng cho lần thử đã ghi nhận.

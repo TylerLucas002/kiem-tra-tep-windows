@@ -67,6 +67,16 @@ def zip_ghidra_incomplete(result):
     return completed < total
 
 
+def verified_apk_store(result):
+    apk = result.get("apk") or {}
+    installation = apk.get("installation") or {}
+    return bool(
+        installation.get("source") and apk.get("status") == "completed" and not apk.get("incomplete")
+        and (result.get("antivirus") or {}).get("status") == "clear"
+        and not result.get("lookup_failed") and not result.get("zip_hash_failed")
+    )
+
+
 def scan_summary(result):
     if result["status"] == "unavailable":
         return "error", "Chưa quét được tệp", result["error"], ""
@@ -115,6 +125,8 @@ def scan_summary(result):
     if status != "clear":
         reason = "Bộ quét đã hết thời gian." if antivirus.get("reason") == "timeout" else antivirus_detail(antivirus)
         return "warning", "Chưa đủ dữ liệu", reason, "Thử quét lại trước khi mở."
+    if verified_apk_store(result):
+        return "success", "Chưa thấy dấu hiệu mã độc", apk["installation"]["detail"], ""
     if yara_result.get("archive_incomplete"):
         return "warning", "Chưa kiểm tra hết tệp ZIP", yara_result["archive_detail"], "Khoan mở. Hãy kiểm tra nguồn gửi."
     if zip_ghidra_incomplete(result):
@@ -160,6 +172,8 @@ def detection_answer(result):
     if level == "info":
         return "info", "Không", reason
     limited = any(row["status"] in LIMITED_CHECKS or row.get("incomplete") for row in rows)
+    if level == "success" and verified_apk_store(result):
+        return ("info" if limited else "success"), "Không", reason + (" Một số bước kiểm tra chưa hoàn tất." if limited else "")
     if level == "warning" and any(row["status"] == "suspicious" for row in rows):
         summary = reason or "Có dấu hiệu cần kiểm tra thêm."
         return "warning", "Không", summary + (" Một số bước kiểm tra chưa hoàn tất." if limited else "")
@@ -208,7 +222,12 @@ def review_evidence(result):
         elif code == "SANDBOX" and (sandbox := result.get("sandbox")):
             rows.append(("Lần chạy mẫu", sandbox["detail"]))
         elif code == "ANDROID" and (apk := result.get("apk")):
-            rows.append((APK_SOURCE, apk["exec_summary"] if apk.get("reset_from_button") else apk["detail"]))
+            if apk.get("reset_from_button"):
+                rows.append((APK_SOURCE, apk["exec_summary"]))
+            elif installation := apk.get("installation"):
+                rows.append((APK_SOURCE, installation["detail"]))
+            else:
+                rows.append((APK_SOURCE, apk["detail"]))
         elif code == "ANDROID_RUN" and (run := result.get("android_run")):
             rows.append((ANDROID_RUN_LABEL, run["environment"]))
         elif item := facts.get(code):

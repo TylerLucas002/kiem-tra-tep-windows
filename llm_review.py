@@ -5,7 +5,7 @@ import re
 from apk_scan import APK_SOURCE
 from behaviors import API_BEHAVIORS, PLAIN_INDICATORS, YARA_SOURCE, zip_known_signature
 from release_provenance import occt_purpose, verified_release
-from scan_outcomes import coverage_notes, zip_ghidra_incomplete
+from scan_outcomes import coverage_notes, verified_apk_store, zip_ghidra_incomplete
 from signatures import TROJAN_DEMO_LABEL, ZIP_BOMB_TYPE
 
 
@@ -216,6 +216,12 @@ def evidence_context(result):
             limit = "Bằng chứng hiện có đến từ việc đọc quyền, mã hoặc cấu trúc tệp. Chưa quan sát thao tác khi ứng dụng chạy trên Android."
         else:
             limit = "Chưa biết tệp có thực sự dùng dấu hiệu này khi chạy, nên chưa đủ căn cứ để xác định loại mã độc."
+    elif verified_apk_store(result):
+        verdicts = ["no_signs"]
+        finding_sources = {"ANDROID"}
+        limit = "Chưa quan sát ứng dụng khi chạy trên Android."
+        if (result.get("yara") or {}).get("archive_incomplete"):
+            limit += " YARA chưa kiểm tra hết nội dung gói APK."
     elif (result.get("yara") or {}).get("archive_incomplete"):
         verdicts = ["inconclusive"]
         finding_sources = {"AV"}
@@ -352,6 +358,9 @@ def make_review_request(context):
             "Với APK, quyền khai báo, mã DEX và bảng hàm hoặc vùng ELF chỉ là căn cứ tĩnh. "
             "Phân biệt tham chiếu hàm với vị trí có lệnh gọi. Nếu mã có lệnh xóa dữ liệu, nêu khả năng đặt lại ứng dụng và "
             "việc chưa quan sát lệnh chạy. Nếu dẫn ANDROID, giải thích một căn cứ cụ thể thay vì chỉ nêu số lượng tệp đã đọc. "
+            "Quyền cài và lời gọi xác nhận phiên cài cho biết một chức năng của ứng dụng. "
+            "Khi ANDROID nêu SHA-256 khớp kho ứng dụng chính thức, giải thích vì sao chức năng cài phù hợp với vai trò của kho. "
+            "Khi có FLAG độc lập, đánh giá FLAG theo bằng chứng của nó. "
         )
         if context.facts["ANDROID"] == APK_RESET_FACT and context.finding_sources == {"ANDROID"}:
             android_instruction += "Trong explanation, nói vì sao đây là chức năng đặt lại, nêu cả nút bấm và thông báo xóa dữ liệu. "

@@ -20,7 +20,7 @@ from mcp.types import TextContent
 
 from android_vm_report import ANDROID_RUN_LABEL, load_android_run
 from antivirus import scan_antivirus
-from apk_scan import APK_SCAN_SECONDS
+from apk_scan import APK_SCAN_SECONDS, apk_installation_context
 from behaviors import ghidra_indicators, observations, warning_reasons, zip_known_signature
 from cloud_model import REVIEW_TOKENS, run_model
 from llm_review import evidence_context, make_review_request, validate_review
@@ -419,8 +419,14 @@ def scan_staged_file(
             if progress:
                 progress("Đang đọc quyền và tham chiếu trong mã Android…")
             result["apk"] = read_apk(sample)
-        if result["apk"].get("package"):
+        apk = result["apk"]
+        if apk.get("package"):
             result["type"] = "Gói ứng dụng Android (APK)"
+        if installation := apk_installation_context(apk, digest):
+            apk["installation"] = installation
+            apk["fact"] = f"{installation['detail']} {apk['fact']}"
+            if not apk.get("warnings") and not apk.get("reset_from_button"):
+                apk["capability"] = installation["capability"]
 
     if verify_publisher and result["bits"] and "authenticode" not in result:
         if progress:

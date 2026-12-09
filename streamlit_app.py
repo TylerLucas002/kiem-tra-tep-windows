@@ -239,6 +239,10 @@ def render_details(filename, result):
         st.markdown("**Quyền và mã Android**")
         if package := apk.get("package"):
             st.text(f"Tên gói — {package}")
+        if installation := apk.get("installation"):
+            st.text(installation["detail"])
+            if source := installation.get("source"):
+                st.markdown(f"[Trang phát hành dùng để đối chiếu]({source})")
         if groups := apk.get("permission_groups"):
             st.text(f"Nhóm quyền — {', '.join(groups)}")
         if permissions := apk.get("permissions"):

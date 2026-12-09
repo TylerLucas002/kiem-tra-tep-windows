@@ -36,6 +36,14 @@ NATIVE_SECONDS = 2
 NATIVE_IMPORTS = {"ptrace", "process_vm_writev", "dlopen", "dlsym", "execve", "system", "posix_spawn"}
 ANDROID = "{http://schemas.android.com/apk/res/android}"
 PERMISSION_PREFIX = "android.permission."
+INSTALL_PERMISSION = PERMISSION_PREFIX + "REQUEST_INSTALL_PACKAGES"
+INSTALL_COMMIT = "PackageInstaller.Session.commit"
+# SHA-256 of the versioned APK served by the project's official release page.
+APP_STORE_RELEASES = {
+    "dac55a0d17b1edf7e7286b48cfbd70c7c52fbb32a00af062c68830a437c47959": (
+        "org.fdroid.fdroid", "F-Droid 2.0.3", "https://f-droid.org/en/packages/org.fdroid.fdroid/",
+    ),
+}
 MANIFEST = "AndroidManifest.xml"
 DEX_FILENAME = re.compile(r"classes(?:[2-9]|[1-9][0-9]+)?\.dex")
 READ_ERRORS = (BadZipFile, OSError, EOFError, InflateError, RuntimeError, ValueError, NotImplementedError)
@@ -45,7 +53,7 @@ API_REFERENCES = {
         b"sendMultipartTextMessage": "SmsManager.sendMultipartTextMessage",
         b"sendDataMessage": "SmsManager.sendDataMessage",
     },
-    b"Landroid/content/pm/PackageInstaller$Session;": {b"commit": "PackageInstaller.Session.commit"},
+    b"Landroid/content/pm/PackageInstaller$Session;": {b"commit": INSTALL_COMMIT},
     b"Landroid/view/accessibility/AccessibilityNodeInfo;": {b"performAction": "AccessibilityNodeInfo.performAction"},
     b"Landroid/accessibilityservice/AccessibilityService;": {b"performGlobalAction": "AccessibilityService.performGlobalAction"},
     b"Landroid/app/admin/DevicePolicyManager;": {b"wipeData": "DevicePolicyManager.wipeData", b"wipeDevice": "DevicePolicyManager.wipeDevice"},
@@ -58,7 +66,7 @@ API_REFERENCES = {
 SMS_APIS = set(API_REFERENCES[b"Landroid/telephony/SmsManager;"].values())
 ACCESSIBILITY_APIS = {"AccessibilityNodeInfo.performAction", "AccessibilityService.performGlobalAction"}
 DEVICE_WIPE_APIS = {"DevicePolicyManager.wipeData", "DevicePolicyManager.wipeDevice"}
-SENSITIVE_APIS = SMS_APIS | ACCESSIBILITY_APIS | DEVICE_WIPE_APIS | {"PackageInstaller.Session.commit"}
+SENSITIVE_APIS = SMS_APIS | ACCESSIBILITY_APIS | DEVICE_WIPE_APIS | {INSTALL_COMMIT}
 PERMISSION_GROUPS = {
     "Internet": {"INTERNET"},
     "đọc hoặc ghi bộ nhớ dùng chung": {"READ_EXTERNAL_STORAGE", "WRITE_EXTERNAL_STORAGE", "MANAGE_EXTERNAL_STORAGE", "READ_MEDIA_IMAGES", "READ_MEDIA_VIDEO", "READ_MEDIA_AUDIO"},
@@ -204,12 +212,28 @@ def dex_references(data, *, deadline=None):
 def android_findings(permissions, accessibility, calls):
     if calls.keys() & SMS_APIS and PERMISSION_PREFIX + "SEND_SMS" in permissions:
         yield "APK khai báo quyền gửi SMS và có lệnh gọi hàm gửi SMS trong mã DEX. Chưa quan sát tin nhắn nào được gửi."
-    if "PackageInstaller.Session.commit" in calls and PERMISSION_PREFIX + "REQUEST_INSTALL_PACKAGES" in permissions:
-        yield "APK khai báo quyền yêu cầu cài ứng dụng và có lệnh gọi bước hoàn tất cài đặt. Chưa thấy ứng dụng nào được cài."
     if calls.keys() & ACCESSIBILITY_APIS and accessibility:
         yield "APK khai báo dịch vụ trợ năng và có lệnh gọi thao tác giao diện. Cần xác minh mục đích của chức năng này."
     if calls.keys() & DEVICE_WIPE_APIS:
         yield "Mã gọi chức năng quản trị để yêu cầu xóa dữ liệu thiết bị hoặc hồ sơ người dùng. Thao tác này cần quyền phù hợp và chưa được quan sát khi chạy."
+
+
+def apk_installation_context(apk, digest):
+    if INSTALL_PERMISSION not in apk.get("permissions", []) or not apk.get("sensitive_calls", {}).get(INSTALL_COMMIT):
+        return None
+    capability = "Tệp có chức năng yêu cầu Android cài ứng dụng khác."
+    release = APP_STORE_RELEASES.get(digest)
+    if release and apk.get("package") == release[0]:
+        _, version, source = release
+        return {
+            "capability": capability,
+            "detail": f"SHA-256 khớp bản {version} phát hành chính thức. Cài ứng dụng là chức năng bình thường của kho này.",
+            "source": source,
+        }
+    return {
+        "capability": capability,
+        "detail": "Web thấy quyền yêu cầu cài ứng dụng và lời gọi xác nhận phiên cài đặt. Đây có thể là chức năng của kho ứng dụng hoặc bộ cài. Chưa xác minh nguồn APK này.",
+    }
 
 
 def inspect_apk(path):

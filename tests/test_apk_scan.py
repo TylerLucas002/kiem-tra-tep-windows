@@ -1,3 +1,4 @@
+from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
 from struct import pack, pack_into
@@ -6,9 +7,12 @@ from unittest import TestCase
 from unittest.mock import patch
 from zipfile import ZipFile
 
-from apk_scan import APK_SOURCE, PERMISSION_PREFIX, android_findings, dex_references, inspect_apk, native_features
+from apk_scan import (
+    APK_SOURCE, INSTALL_COMMIT, INSTALL_PERMISSION, PERMISSION_PREFIX, android_findings,
+    apk_installation_context, dex_references, inspect_apk, native_features,
+)
 from llm_review import evidence_context, validate_review
-from scan_outcomes import review_evidence, scan_summary
+from scan_outcomes import detection_answer, review_evidence, scan_rows, scan_summary
 from scan_service import check_upload
 
 
@@ -54,6 +58,54 @@ def elf_with_imports(names, *, flags=4):
 
 
 class ApkScanTests(TestCase):
+    def test_installation_needs_callable_evidence_and_exact_release_identity(self):
+        site = {"dex": "classes.dex", "class": "fixture.Installer", "method": "install", "offset": "0x4"}
+        apk = {"package": "fixture.store", "permissions": [INSTALL_PERMISSION], "sensitive_calls": {INSTALL_COMMIT: [site]}}
+        reference = {"a" * 64: ("fixture.store", "Fixture 1", "https://example.org/release")}
+        with patch("apk_scan.APP_STORE_RELEASES", reference):
+            self.assertFalse(list(android_findings(apk["permissions"], False, apk["sensitive_calls"])))
+            self.assertIn("chức năng bình thường", apk_installation_context(apk, "a" * 64)["detail"])
+            self.assertNotIn("source", apk_installation_context(apk, "b" * 64))
+            self.assertNotIn("source", apk_installation_context({**apk, "package": "fixture.other"}, "a" * 64))
+            self.assertIsNone(apk_installation_context({**apk, "sensitive_calls": {}}, "a" * 64))
+            self.assertIsNone(apk_installation_context({**apk, "permissions": []}, "a" * 64))
+
+    def test_verified_store_context_reaches_ai_with_scan_limits_and_independent_alerts(self):
+        archive = BytesIO()
+        with ZipFile(archive, "w") as fixture:
+            fixture.writestr("AndroidManifest.xml", b"fixture")
+        data = archive.getvalue()
+        reference = {sha256(data).hexdigest(): ("fixture.store", "Fixture 1", "https://example.org/release")}
+        apk = {
+            "status": "completed", "package": "fixture.store", "detail": "Đã đọc APK.", "fact": "Đã đọc APK.",
+            "permissions": [INSTALL_PERMISSION], "sensitive_calls": {INSTALL_COMMIT: [{"dex": "classes.dex"}]},
+        }
+        yara = {"status": "partial", "detail": "YARA quét một phần.", "archive_incomplete": True,
+                "archive_detail": "YARA mới kiểm tra một phần nội dung ZIP."}
+        av = {"engine": "ClamAV", "status": "clear", "signature": None, "database_checked_at": None}
+        with (
+            TemporaryDirectory() as directory,
+            patch("apk_scan.APP_STORE_RELEASES", reference),
+            patch("scan_service.scan_antivirus", return_value=av),
+            patch("scan_service.scan_with_yara", return_value=yara),
+            patch("scan_service.generate_report", return_value=(None, None)),
+            patch("scan_service.read_apk", side_effect=[dict(apk), {**apk, "status": "suspicious", "warnings": ["Cảnh báo ELF độc lập."]}]),
+        ):
+            db = Path(directory) / "scan.sqlite"
+            allowed = check_upload(data, db_path=db)
+            flagged = check_upload(data, db_path=db)
+        context = evidence_context(allowed)
+        self.assertEqual(context.verdicts, ["no_signs"])
+        self.assertEqual(context.finding_sources, {"ANDROID"})
+        self.assertIn("SHA-256 khớp", context.facts["ANDROID"])
+        self.assertIn("YARA chưa kiểm tra hết", context.limit)
+        self.assertEqual(detection_answer(allowed)[:2], ("info", "Không"))
+        self.assertIn("chức năng bình thường", review_evidence(allowed)[0][1])
+        self.assertTrue(any(row["source"] == "YARA" and row["incomplete"] for row in scan_rows(allowed)))
+        self.assertEqual(scan_summary(flagged)[0], "warning")
+        self.assertEqual(evidence_context(flagged).finding_sources, {"FLAG1"})
+        self.assertIn("Cảnh báo ELF", evidence_context(flagged).facts["FLAG1"])
+
     def test_native_elf_indicators_come_from_structures_and_keep_the_member_index(self):
         single = elf_with_imports(["ptrace"])
         pair = elf_with_imports(["ptrace", "process_vm_writev"])
