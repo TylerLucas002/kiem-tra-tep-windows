@@ -21,7 +21,7 @@ from mcp.types import TextContent
 
 from android_vm_report import ANDROID_RUN_LABEL, load_android_run
 from antivirus import scan_antivirus
-from apk_scan import APK_SCAN_SECONDS, apk_installation_context
+from apk_scan import APK_SCAN_SECONDS, APP_STORE_RELEASES, apk_installation_context
 from behaviors import ghidra_indicators, observations, warning_reasons, zip_known_signature
 from cloud_model import REVIEW_TOKENS, run_model
 from llm_review import evidence_context, make_review_request, validate_review
@@ -375,6 +375,7 @@ def scan_staged_file(
         try:
             antivirus = scan_antivirus(
                 sample, digest, extended=extended_scan, detect_pua=looks_like_pe and size <= MAX_PE_ANALYSIS_BYTES,
+                cache_public_release=digest in APP_STORE_RELEASES,
             )
         finally:
             runtime_slot.release()

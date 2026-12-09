@@ -1,3 +1,4 @@
+from collections import OrderedDict
 from datetime import datetime, timezone
 import hashlib
 import logging
@@ -6,6 +7,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+from threading import Lock
 import time
 from urllib.request import urlopen
 
@@ -34,6 +36,10 @@ CLAMAV_LIMIT_REASONS = {
     "maxrecursion": "recursion",
 }
 INCOMPLETE_ALERT_PREFIXES = ("heuristics.limits.", "heuristics.encrypted.")
+PUBLIC_SCAN_TTL_SECONDS = 10 * 60
+MAX_PUBLIC_SCAN_RESULTS = 16
+public_scan_results = OrderedDict()
+public_scan_lock = Lock()
 
 
 def fetch_eicar():
@@ -91,7 +97,19 @@ def select_database():
     return (system_database, None) if has_database(system_database) else (None, None)
 
 
-def scan_antivirus(sample, sha256, *, extended=False, detect_pua=False):
+def clamav_cache_key(scanner, database, digest, options):
+    def file_identity(path):
+        info = path.stat()
+        return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+    try:
+        definitions = tuple((entry.name, file_identity(entry)) for entry in sorted(database.iterdir()) if entry.is_file())
+        return digest, scanner, file_identity(Path(scanner)), str(database), definitions, tuple(options)
+    except OSError:
+        return None
+
+
+def scan_antivirus(sample, sha256, *, extended=False, detect_pua=False, cache_public_release=False):
     result = {"engine": "ClamAV", "status": "unavailable", "signature": None, "database_checked_at": None}
     scan_seconds = CLAMAV_EXTENDED_SCAN_SECONDS if extended else CLAMAV_SCAN_SECONDS
     scan_mb = CLAMAV_EXTENDED_SCAN_MB if extended else MAX_CLAMAV_SCAN_MB
@@ -109,16 +127,27 @@ def scan_antivirus(sample, sha256, *, extended=False, detect_pua=False):
         result["database_checked_at"] = checked
         result.update(time_limit_seconds=scan_seconds, scan_limit_mb=scan_mb, file_count_limit=max_files)
         pua_options = ["--detect-pua=yes", "--heuristic-scan-precedence=no"] if detect_pua else []
+        options = [
+            f"--max-filesize={MAX_UPLOAD_MB}M", f"--max-scansize={scan_mb}M", f"--max-files={max_files}",
+            f"--max-scantime={scan_seconds * 1000}", "--alert-exceeds-max=yes", "--alert-encrypted=yes", *pua_options,
+        ]
+        cache_key = clamav_cache_key(scanner, database, sha256, options) if cache_public_release else None
+        if cache_key is not None:
+            with public_scan_lock:
+                previous = public_scan_results.get(cache_key)
+                if previous:
+                    deadline, cached = previous
+                    if time.monotonic() < deadline:
+                        public_scan_results.move_to_end(cache_key)
+                        return {**cached, "cached": True, "database_checked_at": checked}
+                    del public_scan_results[cache_key]
         result["pua_enabled"] = detect_pua
         process = subprocess.run(
-            [scanner, f"--database={database}", "--stdout", "--infected",
-             f"--max-filesize={MAX_UPLOAD_MB}M", f"--max-scansize={scan_mb}M", f"--max-files={max_files}",
-             f"--max-scantime={scan_seconds * 1000}", "--alert-exceeds-max=yes", "--alert-encrypted=yes",
-             *pua_options, "--", str(sample)],
+            [scanner, f"--database={database}", "--stdout", "--infected", *options, "--", str(sample)],
             capture_output=True, text=True, errors="replace", timeout=scan_seconds + 60, check=False,
             env={**os.environ, "LC_ALL": "C"},
         )
-        statistics = re.search(r"^Data scanned:\s+(\d+(?:\.\d+)? [KMGT]?B)\s*$", process.stdout, re.MULTILINE)
+        statistics = re.search(r"^Data scanned:\s+(\d+(?:\.\d+)? (?:[KMGT]i?)?B)\s*$", process.stdout, re.MULTILINE)
         if statistics:
             result["data_scanned"] = statistics.group(1)
         if process.returncode == 0:
@@ -150,6 +179,16 @@ def scan_antivirus(sample, sha256, *, extended=False, detect_pua=False):
                     result.update(status="partial", signature=incomplete, reason=reason)
         else:
             logger.warning("ClamAV scan failed (%s) %s", process.returncode, (process.stderr or process.stdout)[-800:])
+
+        if (cache_key is not None and result["status"] == "clear" and statistics
+                and float(statistics.group(1).split()[0]) > 0
+                and cache_key == clamav_cache_key(scanner, database, sha256, options)):
+            result["scanned_at"] = datetime.now(timezone.utc).isoformat()
+            with public_scan_lock:
+                public_scan_results[cache_key] = (time.monotonic() + PUBLIC_SCAN_TTL_SECONDS, result.copy())
+                public_scan_results.move_to_end(cache_key)
+                if len(public_scan_results) > MAX_PUBLIC_SCAN_RESULTS:
+                    public_scan_results.popitem(last=False)
     except (OSError, subprocess.TimeoutExpired) as error:
         if isinstance(error, subprocess.TimeoutExpired):
             result["reason"] = "timeout"

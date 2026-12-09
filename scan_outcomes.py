@@ -189,6 +189,8 @@ def review_evidence(result):
     cited = report.get("evidence_ids") or []
     antivirus = result.get("antivirus") or {}
     av_detail = "Bộ quét hết thời gian." if antivirus.get("reason") == "timeout" else AV_FINDINGS.get(antivirus.get("status"))
+    if antivirus.get("cached"):
+        av_detail = antivirus_detail(antivirus)
     if occt_purpose(result):
         release = result["winget"]
         rows = [("Nguồn tệp", f"Khớp OCCT {release['version']} trên WinGet, chữ ký OCBASE hợp lệ.")]
@@ -287,6 +289,8 @@ def review_gap(result):
 
 def antivirus_detail(antivirus):
     status = antivirus.get("status", "unavailable")
+    if status == "clear" and antivirus.get("cached"):
+        return "ClamAV chưa phát hiện mã độc ở lượt quét gần nhất. Web dùng lại kết quả vì nội dung tệp và bộ chữ ký trùng khớp."
     reason = antivirus.get("reason")
     # Older scan records kept the raw ClamAV flag and used a general limit reason.
     if reason == "scan_limit":

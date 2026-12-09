@@ -235,6 +235,8 @@ def render_details(filename, result):
     render_check_table(result)
     if timings := result.get("timing_seconds"):
         labels = {"clamav": "ClamAV", "yara_sha256": "YARA và SHA-256 trong ZIP", "android": "Đọc APK", "llm": "AI", "total": "Tổng"}
+        if (result.get("antivirus") or {}).get("cached"):
+            labels["clamav"] = "Tra kết quả ClamAV"
         st.caption("Thời gian xử lý trên máy chủ")
         st.text(" · ".join(f"{labels[key]} {timings[key]:.1f} giây" for key in labels if key in timings))
     if run := result.get("android_run"):
@@ -327,6 +329,9 @@ def render_details(filename, result):
         if antivirus["database_checked_at"]:
             checked = datetime.fromisoformat(antivirus["database_checked_at"]).astimezone(LOCAL_TIME)
             st.caption(f"Dữ liệu ClamAV được kiểm tra lần cuối lúc {checked:%H:%M %d/%m/%Y} (giờ Việt Nam).")
+        if antivirus.get("cached") and (scanned_at := antivirus.get("scanned_at")):
+            scanned = datetime.fromisoformat(scanned_at).astimezone(LOCAL_TIME)
+            st.caption(f"Kết quả ClamAV lấy từ lượt quét lúc {scanned:%H:%M:%S %d/%m/%Y} (giờ Việt Nam).")
     if signature := result["signature"]:
         st.text(f"Mã trong danh sách — {signature['label']}")
     if members := result.get("zip_members"):
