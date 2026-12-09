@@ -275,21 +275,25 @@ def evidence_context(result):
     )
 
 
+def make_apk_release_request(summary):
+    return [
+        {"role": "system", "content": (
+            "Trả JSON với duy nhất trường explanation. Viết một câu tiếng Việt ngắn, kết thúc bằng dấu chấm. "
+            "Dựa vào vai trò của kho ứng dụng, giải thích vì sao tệp có chức năng cài app. "
+            "Không đưa ra bảo đảm an toàn hoặc suy đoán hành vi."
+        )},
+        {"role": "user", "content": summary + " Kho ứng dụng giúp người dùng tìm, tải và cài ứng dụng Android."},
+    ], {
+        "type": "object",
+        "properties": {"explanation": {"type": "string", "minLength": 25, "maxLength": 160}},
+        "required": ["explanation"],
+        "additionalProperties": False,
+    }
+
+
 def make_review_request(context):
     if context.apk_release_summary:
-        return [
-            {"role": "system", "content": (
-                "Trả JSON với duy nhất trường explanation. Viết một câu tiếng Việt ngắn, kết thúc bằng dấu chấm. "
-                "Dựa vào vai trò của kho ứng dụng, giải thích vì sao tệp có chức năng cài app. "
-                "Không đưa ra bảo đảm an toàn hoặc suy đoán hành vi."
-            )},
-            {"role": "user", "content": context.apk_release_summary + " Kho ứng dụng giúp người dùng tìm, tải và cài ứng dụng Android."},
-        ], {
-            "type": "object",
-            "properties": {"explanation": {"type": "string", "minLength": 25, "maxLength": 160}},
-            "required": ["explanation"],
-            "additionalProperties": False,
-        }
+        return make_apk_release_request(context.apk_release_summary)
     if context.windows_demo_live:
         return [
             {"role": "system", "content": (

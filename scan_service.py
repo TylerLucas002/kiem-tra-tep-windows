@@ -24,7 +24,7 @@ from antivirus import prepare_clamav, scan_antivirus
 from apk_scan import APK_SCAN_SECONDS, APP_STORE_RELEASES, apk_installation_context
 from behaviors import ghidra_indicators, observations, warning_reasons, zip_known_signature
 from cloud_model import REVIEW_TOKENS, run_model
-from llm_review import evidence_context, make_review_request, validate_review
+from llm_review import evidence_context, make_apk_release_request, make_review_request, read_model_text, validate_review
 from release_provenance import lookup_winget_release, verified_release, verify_authenticode
 from sandbox_demo import DEMO_SHA256, run_sandbox_demo
 from scan_limits import (
@@ -51,14 +51,13 @@ def start_clamav_preload(executor):
 
 
 def preload_clamav():
-    with runtime_slot:
-        started = monotonic()
-        logger.info("Preparing ClamAV signatures at startup")
-        try:
-            if prepare_clamav():
-                logger.info("Prepared ClamAV signatures at startup in %.1fs", monotonic() - started)
-        except (OSError, subprocess.SubprocessError) as error:
-            logger.warning("ClamAV signature preload failed (%s)", type(error).__name__)
+    started = monotonic()
+    logger.info("Preparing ClamAV signatures at startup")
+    try:
+        if prepare_clamav():
+            logger.info("Prepared ClamAV signatures at startup in %.1fs", monotonic() - started)
+    except (OSError, subprocess.SubprocessError) as error:
+        logger.warning("ClamAV signature preload failed (%s)", type(error).__name__)
 
 
 def inspect_file(sample, *, headers_only=False):
@@ -151,20 +150,47 @@ def recommended_action(result, review=None):
     return "Nếu chưa biết tệp đến từ đâu, hãy hỏi người gửi hoặc kiểm tra lại nơi tải trước khi mở."
 
 
-def generate_report(result, api_key, ollama_url=""):
+def request_review_model(messages, schema, api_key, ollama_url, *, max_tokens=None):
+    if api_key or ollama_url:
+        return request_provider(messages, schema, api_key, ollama_url)
+    if platform.system() != "Linux" or platform.machine() != "x86_64":
+        return None, None
+    if not runtime_slot.acquire(timeout=3):
+        raise RuntimeError("The CPU is busy processing another Ghidra or LLM request.")
+    try:
+        return run_model(messages, schema, narrative=True, max_tokens=max_tokens)
+    finally:
+        runtime_slot.release()
+
+
+def draft_apk_explanation(result, api_key, ollama_url):
+    apk = result.get("apk") or {}
+    installation = apk.get("installation") or {}
+    if not installation.get("source") or apk.get("incomplete") or apk.get("warnings"):
+        return None
+    summary = installation["detail"]
+    messages, schema = make_apk_release_request(summary)
+    try:
+        report, model = request_review_model(messages, schema, api_key, ollama_url, max_tokens=96)
+        if report is not None:
+            read_model_text(report, "explanation")
+            return summary, report, model
+    except (OSError, RuntimeError, subprocess.SubprocessError, KeyError, IndexError, TypeError, ValueError) as error:
+        logger.info("APK explanation will be requested after scanning (%s)", type(error).__name__)
+    return None
+
+
+def generate_report(result, api_key, ollama_url="", *, apk_draft=None):
     try:
         context = evidence_context(result)
-        messages, schema = make_review_request(context)
-        if api_key or ollama_url:
-            report, model = request_provider(messages, schema, api_key, ollama_url)
-        elif platform.system() == "Linux" and platform.machine() == "x86_64":
-            if not runtime_slot.acquire(timeout=3):
-                raise RuntimeError("The CPU is busy processing another Ghidra or LLM request.")
-            try:
-                report, model = run_model(messages, schema, narrative=True, max_tokens=96 if context.apk_release_summary else None)
-            finally:
-                runtime_slot.release()
+        if apk_draft and context.apk_release_summary == apk_draft[0]:
+            _, report, model = apk_draft
         else:
+            messages, schema = make_review_request(context)
+            report, model = request_review_model(
+                messages, schema, api_key, ollama_url, max_tokens=96 if context.apk_release_summary else None,
+            )
+        if report is None:
             return None, "Chưa cấu hình LLM. Kết quả quét vẫn hiển thị ở trên."
         review = validate_review(report, context)
         for item in result.get("evidence", []):
@@ -299,6 +325,44 @@ def scan_yara_and_zip_members(sample, size, result, db_path):
     return candidates
 
 
+def collect_content_evidence(sample, result, db_path, timings, progress, *, looks_like_pe, av_flagged):
+    if not looks_like_pe:
+        try:
+            if profile := inspect_zip_profile(sample, result["size"]):
+                result.update(type="Tệp nén ZIP", zip_profile=profile)
+                if profile["status"] == "suspicious":
+                    result["indicators"].append(profile["detail"])
+        except OSError:
+            logger.warning("ZIP metadata inspection failed")
+
+    zip_candidates = []
+    if not av_flagged:
+        if (result.get("zip_profile") or {}).get("status") == "suspicious":
+            result["yara"] = {"status": "skipped", "detail": "YARA dừng ở bảng thông tin vì ZIP đã có dấu hiệu nguy hiểm."}
+        else:
+            yara_started = monotonic()
+            zip_candidates = scan_yara_and_zip_members(sample, result["size"], result, db_path)
+            timings["yara_sha256"] = round(monotonic() - yara_started, 2)
+    if (result.get("zip_profile") or {}).get("android_manifest"):
+        if av_flagged:
+            result["apk"] = {"status": "skipped", "detail": "Dừng đọc APK sau khi ClamAV đã nhận diện tệp."}
+        else:
+            if progress:
+                progress("Đang đọc quyền và tham chiếu trong mã Android…")
+            android_started = monotonic()
+            result["apk"] = read_apk(sample)
+            timings["android"] = round(monotonic() - android_started, 2)
+        apk = result["apk"]
+        if apk.get("package"):
+            result["type"] = "Gói ứng dụng Android (APK)"
+        if installation := apk_installation_context(apk, result["sha256"]):
+            apk["installation"] = installation
+            apk["fact"] = f"{installation['detail']} {apk['fact']}"
+            if not apk.get("warnings") and not apk.get("reset_from_button"):
+                apk["capability"] = installation["capability"]
+    return zip_candidates
+
+
 def analyze_zip_executables(candidates):
     response = None
     notice = None
@@ -374,6 +438,19 @@ def scan_staged_file(
         return result
 
     result = scan_result(size, digest)
+    timings = {}
+    early_apk = None
+    apk_draft = None
+    if (digest in APP_STORE_RELEASES and not looks_like_pe and signature is None and not lookup_notice
+            and clamav_preload is not None and not clamav_preload.done()):
+        # A pinned official APK can be read while ClamAV loads. Its draft only explains the app's purpose.
+        early_apk = scan_result(size, digest)
+        zip_candidates = collect_content_evidence(
+            sample, early_apk, db_path, timings, progress, looks_like_pe=False, av_flagged=False,
+        )
+        draft_started = monotonic()
+        apk_draft = draft_apk_explanation(early_apk, api_key, ollama_url)
+        timings["llm"] = round(monotonic() - draft_started, 2)
     release = None
     if verify_publisher and looks_like_pe and size >= CLAMAV_EXTENDED_MIN_BYTES and signature is None:
         if progress:
@@ -402,7 +479,7 @@ def scan_staged_file(
             runtime_slot.release()
     else:
         antivirus = {"engine": "ClamAV", "status": "unavailable", "signature": None, "database_checked_at": None, "reason": "runtime"}
-    timings = {"clamav": round(monotonic() - av_started, 2)}
+    timings["clamav"] = round(monotonic() - av_started, 2)
     if preload_wait >= 0.1:
         timings["clamav_preload_wait"] = round(preload_wait, 2)
     av_status = antivirus["status"]
@@ -425,40 +502,12 @@ def scan_staged_file(
             pe_state = "timeout"
         except (OSError, subprocess.SubprocessError, ValueError):
             logger.warning("Additional PE inspection failed")
-    if not looks_like_pe:
-        try:
-            if profile := inspect_zip_profile(sample, size):
-                result.update(type="Tệp nén ZIP", zip_profile=profile)
-                if profile["status"] == "suspicious":
-                    result["indicators"].append(profile["detail"])
-        except OSError:
-            logger.warning("ZIP metadata inspection failed")
-
-    zip_candidates = []
-    if not av_flagged:
-        if (result.get("zip_profile") or {}).get("status") == "suspicious":
-            result["yara"] = {"status": "skipped", "detail": "YARA dừng ở bảng thông tin vì ZIP đã có dấu hiệu nguy hiểm."}
-        else:
-            yara_started = monotonic()
-            zip_candidates = scan_yara_and_zip_members(sample, size, result, db_path)
-            timings["yara_sha256"] = round(monotonic() - yara_started, 2)
-    if (result.get("zip_profile") or {}).get("android_manifest"):
-        if av_flagged:
-            result["apk"] = {"status": "skipped", "detail": "Dừng đọc APK sau khi ClamAV đã nhận diện tệp."}
-        else:
-            if progress:
-                progress("Đang đọc quyền và tham chiếu trong mã Android…")
-            android_started = monotonic()
-            result["apk"] = read_apk(sample)
-            timings["android"] = round(monotonic() - android_started, 2)
-        apk = result["apk"]
-        if apk.get("package"):
-            result["type"] = "Gói ứng dụng Android (APK)"
-        if installation := apk_installation_context(apk, digest):
-            apk["installation"] = installation
-            apk["fact"] = f"{installation['detail']} {apk['fact']}"
-            if not apk.get("warnings") and not apk.get("reset_from_button"):
-                apk["capability"] = installation["capability"]
+    if early_apk is not None and not av_flagged:
+        result.update(early_apk)
+    else:
+        zip_candidates = collect_content_evidence(
+            sample, result, db_path, timings, progress, looks_like_pe=looks_like_pe, av_flagged=av_flagged,
+        )
 
     if verify_publisher and result["bits"] and "authenticode" not in result:
         if progress:
@@ -510,8 +559,9 @@ def scan_staged_file(
     if progress:
         progress("AI đang xem bằng chứng để đưa ra nhận định…")
     report_started = monotonic()
-    result["report"], result["report_notice"] = generate_report(result, api_key, ollama_url)
-    timings["llm"] = round(monotonic() - report_started, 2)
+    draft_options = {"apk_draft": apk_draft} if apk_draft else {}
+    result["report"], result["report_notice"] = generate_report(result, api_key, ollama_url, **draft_options)
+    timings["llm"] = round(timings.get("llm", 0) + monotonic() - report_started, 2)
     timings["total"] = round(monotonic() - started, 2)
     result["timing_seconds"] = timings
     return result

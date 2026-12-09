@@ -4,7 +4,7 @@ from pathlib import Path
 from struct import pack, pack_into
 from tempfile import TemporaryDirectory
 from unittest import TestCase
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from zipfile import ZipFile
 
 from apk_scan import (
@@ -115,6 +115,50 @@ class ApkScanTests(TestCase):
         self.assertEqual(flagged_context.finding_sources, {"FLAG1"})
         self.assertIn("Cảnh báo ELF", flagged_context.facts["FLAG1"])
         self.assertIn("verdict", make_review_request(flagged_context)[1]["properties"])
+
+    def test_prepared_explanation_does_not_override_fresh_clamav_detection(self):
+        archive = BytesIO()
+        with ZipFile(archive, "w") as fixture:
+            fixture.writestr("AndroidManifest.xml", b"fixture")
+        data = archive.getvalue()
+        reference = {sha256(data).hexdigest(): ("fixture.store", "Fixture 1", "https://example.org/release")}
+        apk = {
+            "status": "completed", "package": "fixture.store", "detail": "Đã đọc APK.", "fact": "Đã đọc APK.",
+            "permissions": [INSTALL_PERMISSION], "sensitive_calls": {INSTALL_COMMIT: [{"dex": "classes.dex"}]},
+        }
+        preload = Mock()
+        preload.done.return_value = False
+        events = []
+        preload.result.side_effect = lambda: events.append("preload")
+
+        def scan(*args, **kwargs):
+            events.append("scan")
+            return {"status": "detected", "signature": "Fixture.Detection"}
+
+        def model(messages, schema, *options, **kwargs):
+            if set(schema["properties"]) == {"explanation"}:
+                events.append("draft")
+                return {"explanation": "Fixture là kho ứng dụng có chức năng cài đặt."}, "Fixture model"
+            events.append("review")
+            return {
+                "verdict": "malware_likely", "malware_type": "unknown",
+                "supporting_evidence": "AV", "secondary_evidence": "none",
+            }, "Fixture model"
+
+        with (
+            TemporaryDirectory() as directory,
+            patch("apk_scan.APP_STORE_RELEASES", reference),
+            patch("scan_service.APP_STORE_RELEASES", reference),
+            patch("scan_service.clamav_preload", preload),
+            patch("scan_service.scan_antivirus", side_effect=scan),
+            patch("scan_service.scan_with_yara", return_value={"status": "clear"}),
+            patch("scan_service.read_apk", return_value=dict(apk)),
+            patch("scan_service.request_review_model", side_effect=model),
+        ):
+            result = check_upload(data, db_path=Path(directory) / "scan.sqlite")
+        self.assertEqual(events, ["draft", "preload", "scan", "review"])
+        self.assertEqual(result["report"]["verdict"], "malware_likely")
+        self.assertEqual(detection_answer(result)[:2], ("error", "Có"))
 
     def test_native_elf_indicators_come_from_structures_and_keep_the_member_index(self):
         single = elf_with_imports(["ptrace"])
