@@ -41,7 +41,7 @@ def download(destination, url, expected_hash):
         raise ValueError("Runtime checksum did not match the official release.")
 
 
-def install_runtime(target, release, zipped):
+def install_runtime(target, release, zipped, *, omit_top_level=()):
     if target.is_dir():
         return
     with tempfile.TemporaryDirectory(prefix="install-", dir=target.parent) as temporary:
@@ -55,6 +55,9 @@ def install_runtime(target, release, zipped):
                     output = (unpacked / member.filename).resolve()
                     if not output.is_relative_to(unpacked):
                         raise ValueError("Runtime archive entry points outside the install directory.")
+                    path_parts = output.relative_to(unpacked).parts
+                    if len(path_parts) > 1 and path_parts[1] in omit_top_level:
+                        continue
                     package.extract(member, unpacked)
                     if not member.is_dir() and (member.external_attr >> 16) & 0o111:
                         output.chmod(0o755)
@@ -83,12 +86,18 @@ def find_runtime():
             if not java.is_dir() and not ghidra.is_dir():
                 with ThreadPoolExecutor(max_workers=2, thread_name_prefix="ghidra-install") as executor:
                     java_install = executor.submit(install_runtime, java, JAVA_RELEASE, zipped=False)
-                    install_runtime(ghidra, GHIDRA_RELEASE, zipped=True)
+                    install_headless_ghidra(ghidra)
                     java_install.result()
             else:
                 install_runtime(java, JAVA_RELEASE, zipped=False)
-                install_runtime(ghidra, GHIDRA_RELEASE, zipped=True)
+                install_headless_ghidra(ghidra)
     return ghidra, str(java)
+
+
+def install_headless_ghidra(target):
+    # Keep all analysis modules under Ghidra/. The top-level extension ZIPs and
+    # desktop documentation are unused by the headless launcher.
+    install_runtime(target, GHIDRA_RELEASE, zipped=True, omit_top_level={"docs", "Extensions"})
 
 
 def run_headless(samples, job, report, *, batch=False):
