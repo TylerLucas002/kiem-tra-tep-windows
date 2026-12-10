@@ -11,6 +11,7 @@ import yara
 
 from apk_scan import DEX_FILENAME, MANIFEST
 from scan_limits import MIB
+from yara_forge import start_scan
 from zip_profile import BoundedZipReader, ZIP_HEADERS, ZipMetadataLimit
 
 
@@ -74,7 +75,7 @@ def yara_result(findings, *, archive_detail="", incomplete=False):
     return result
 
 
-def scan_zip_contents(source, findings, on_member, on_batch):
+def scan_zip_contents(source, findings, on_member, on_batch, forge):
     if not archive_slot.acquire(blocking=False):
         return yara_result(findings, archive_detail="YARA đang đọc một ZIP khác.", incomplete=True)
     checked = 0
@@ -100,7 +101,7 @@ def scan_zip_contents(source, findings, on_member, on_batch):
                 if attempted >= MAX_ZIP_ENTRIES_PER_SCAN:
                     reasons.add(f"ZIP vượt giới hạn {MAX_ZIP_ENTRIES_PER_SCAN} mục cho một lượt kiểm tra.")
                     break
-                if monotonic() >= deadline:
+                if monotonic() >= deadline + (forge.seconds if forge else 0):
                     reasons.add("YARA chạm giới hạn thời gian của lượt kiểm tra ZIP.")
                     break
                 if attempted % ZIP_BATCH_SIZE == 0:
@@ -133,6 +134,8 @@ def scan_zip_contents(source, findings, on_member, on_batch):
                     if stop:
                         reasons.add("Dừng đọc ZIP lồng đã khớp dấu vân tay ZIP bomb.")
                         continue
+                    if forge:
+                        forge.match(data=data, member_index=index)
                     matches = match_content(data[:1024], data=data)
                 except (BadZipFile, EOFError, NotImplementedError, RuntimeError, ValueError, zlib.error, yara.Error):
                     reasons.add("Có mục YARA chưa đọc được hoặc đã hết thời gian kiểm tra.")
@@ -184,9 +187,14 @@ def scan_with_yara(sample, size, *, on_member=None, on_batch=None):
             prefix = file.read(1024)
             matches = match_content(prefix, sample=sample)
             findings = [{"rule": match.rule, "detail": RULE_DETAILS[match.rule]} for match in matches]
-            if prefix[:4] in ZIP_HEADERS:
-                return scan_zip_contents(file, findings, on_member, on_batch)
-            return yara_result(findings)
+            archive = prefix[:4] in ZIP_HEADERS
+            forge = start_scan()
+            if forge:
+                forge.match(sample=sample)
+            result = scan_zip_contents(file, findings, on_member, on_batch, forge) if archive else yara_result(findings)
+            if forge:
+                result["forge"] = forge.result(result, archive=archive)
+            return result
     except yara.TimeoutError:
         return {"status": "timeout", "detail": "YARA hết thời gian đọc tệp."}
     except (OSError, yara.Error):

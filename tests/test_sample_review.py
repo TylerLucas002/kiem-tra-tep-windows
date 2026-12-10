@@ -14,10 +14,12 @@ class SampleReviewTests(TestCase):
                 patch("sample_review.platform.machine", return_value="x86_64"), \
                 patch.object(sample_review, "runtime_preparation_started", False), \
                 patch.object(sample_review, "start_clamav_preload") as start_clamav, \
+                patch.object(sample_review, "start_forge_preload") as start_forge, \
                 patch.object(sample_review.runtime_executor, "submit") as submit:
             sample_review.prepare_demo_runtime(use_cpu_model=True)
             sample_review.prepare_demo_runtime(use_cpu_model=True)
         start_clamav.assert_called_once_with(sample_review.runtime_executor)
+        start_forge.assert_called_once_with(sample_review.runtime_executor)
         self.assertEqual(
             [(call.args[1], call.kwargs) for call in submit.call_args_list],
             [("Ghidra", {}), ("Qwen", {"narrative": True})],

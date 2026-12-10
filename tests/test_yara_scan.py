@@ -7,11 +7,14 @@ from unittest import TestCase
 from unittest.mock import patch
 from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile
 
+import yara
+
 from llm_review import evidence_context
 from scan_limits import MAX_ZIP_PE_FILES, MIB
 from scan_outcomes import coverage_notes, review_evidence, scan_rows, scan_summary
 from scan_service import check_upload
 from storage import lookup_signatures
+from yara_forge import ForgeScan
 from yara_scan import MAX_YARA_MB, scan_with_yara
 from zip_profile import ZIP_SIZE_WARNING
 
@@ -81,6 +84,49 @@ class YaraScanTests(TestCase):
         self.assertIn("bên trong ZIP", context.facts["FLAG1"])
         self.assertIn("JavaScript", context.facts["FLAG1"])
         self.assertEqual(context.type_sources, {})
+
+    def test_forge_finding_reaches_model_and_names_archive_member(self):
+        rules = yara.compile(source='rule Fixture { strings: $s = "forge fixture marker" condition: $s }')
+        archive = zip_contents({"README.txt": "Hello", "marker.txt": "forge fixture marker"}, compression=ZIP_DEFLATED)
+        antivirus = {"engine": "ClamAV", "status": "clear", "signature": None, "database_checked_at": None}
+
+        def model(messages, schema, api_key, ollama_url):
+            facts = json.loads(messages[1]["content"])["facts"]
+            self.assertIn("YARA Forge Core", facts["FLAG1"])
+            self.assertIn("Tệp thứ 2", facts["FLAG1"])
+            return {
+                "verdict": "suspicious", "malware_type": "unknown", "supporting_evidence": "FLAG1",
+                "secondary_evidence": "none", "missing_information": "Chưa quan sát hành vi khi chạy tệp.",
+            }, "test-model"
+
+        with (
+            TemporaryDirectory() as directory,
+            patch("yara_scan.start_scan", return_value=ForgeScan(rules)),
+            patch("scan_service.scan_antivirus", return_value=antivirus),
+            patch("scan_service.request_provider", side_effect=model) as provider,
+        ):
+            result = check_upload(archive, api_key="fixture-key", db_path=Path(directory) / "scan.sqlite", verify_publisher=False)
+        provider.assert_called_once()
+        rows = {row["source"]: row for row in scan_rows(result)}
+        self.assertEqual(rows["YARA"]["status"], "undetected")
+        self.assertEqual(rows["YARA Forge Core"]["status"], "suspicious")
+        self.assertIn("2/2", rows["YARA Forge Core"]["detail"])
+        self.assertEqual(review_evidence(result)[0][0], "YARA Forge Core")
+        self.assertIn("marker.txt", scan_summary(result)[2])
+        self.assertEqual(result["report"]["zip_member_index"], 2)
+        self.assertEqual(result["report"]["malware_type"], "unknown")
+
+    def test_forge_budget_does_not_stop_the_original_zip_checks(self):
+        archive = zip_contents({"sample.pdf": PDF_WITH_MARKERS})
+        with TemporaryDirectory() as directory, patch("yara_scan.start_scan", return_value=ForgeScan(object())), \
+                patch("yara_forge.SCAN_SECONDS", 0):
+            sample = Path(directory) / "sample.zip"
+            sample.write_bytes(archive)
+            result = scan_with_yara(sample, len(archive))
+        self.assertEqual(result["status"], "suspicious")
+        self.assertEqual(result["archive_members_checked"], 1)
+        self.assertEqual(result["forge"]["status"], "partial")
+        self.assertIn("0/1", result["forge"]["detail"])
 
     def test_archive_scan_keeps_findings_and_reports_unread_entries(self):
         payload = zip_contents(

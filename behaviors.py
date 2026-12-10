@@ -3,6 +3,7 @@ import re
 from apk_scan import APK_SOURCE
 
 YARA_SOURCE = "YARA"
+FORGE_SOURCE = "YARA Forge Core"
 
 
 API_BEHAVIORS = {
@@ -97,10 +98,17 @@ def warning_reasons(result):
     if result["signature"]:
         return []
     indicators = result["indicators"] + result.get("ghidra_indicators", [])
-    indicators.extend(item["detail"] for item in (result.get("yara") or {}).get("findings", []))
+    indicators.extend(item["detail"] for _, item in yara_findings(result))
     indicators.extend(detail for _, detail in zip_ghidra_warnings(result))
     indicators.extend((result.get("apk") or {}).get("warnings", []))
     return [PLAIN_INDICATORS.get(indicator, indicator) for indicator in indicators]
+
+
+def yara_findings(result):
+    yara = result.get("yara") or {}
+    for source, scan in ((YARA_SOURCE, yara), (FORGE_SOURCE, yara.get("forge") or {})):
+        for finding in scan.get("findings", []):
+            yield source, finding
 
 
 def zip_ghidra_warnings(result):
@@ -180,8 +188,8 @@ def observations(pe, ghidra, signature):
         items.append({"id": api, "label": f"{api} · {where}", "detail": f"Có thể {API_BEHAVIORS[api]}."})
     flags = [{"detail": indicator, "label": "Cấu trúc tệp"} for indicator in pe["indicators"]]
     flags.extend({"detail": indicator, "label": "Ghidra qua MCP"} for indicator in pe.get("ghidra_indicators", []))
-    for finding in (pe.get("yara") or {}).get("findings", []):
-        flag = {"detail": finding["detail"], "label": YARA_SOURCE}
+    for source, finding in yara_findings(pe):
+        flag = {"detail": finding["detail"], "label": source}
         if member_index := finding.get("zip_member_index"):
             flag.update(detail=f"Tệp thứ {member_index} trong ZIP. {finding['detail']}", zip_member_index=member_index)
         flags.append(flag)

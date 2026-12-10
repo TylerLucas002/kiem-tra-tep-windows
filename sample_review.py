@@ -8,6 +8,7 @@ from time import monotonic
 from cloud_model import prepare_model
 from ghidra_runtime import find_runtime
 from scan_service import check_upload, start_clamav_preload
+from yara_forge import start_preload as start_forge_preload
 
 
 SAMPLE_NAME = "demo_can_kiem_tra.exe"
@@ -15,7 +16,7 @@ WAIT_SECONDS = 75
 FILE = Path(__file__).resolve().parent / "samples" / SAMPLE_NAME
 logger = logging.getLogger(__name__)
 executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="sample-review")
-runtime_executor = ThreadPoolExecutor(max_workers=3, thread_name_prefix="demo-runtime")
+runtime_executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="demo-runtime")
 lock = Lock()
 current_review = None
 runtime_preparation_started = False
@@ -47,16 +48,16 @@ def start_sample_review(options):
 
 
 def prepare_demo_runtime(*, use_cpu_model):
-    if platform.system() != "Linux" or platform.machine() not in {"x86_64", "AMD64"}:
-        return
     global runtime_preparation_started
     with lock:
         if runtime_preparation_started:
             return
-        start_clamav_preload(runtime_executor)
-        runtime_executor.submit(prepare_asset, "Ghidra", find_runtime)
-        if use_cpu_model:
-            runtime_executor.submit(prepare_asset, "Qwen", prepare_model, narrative=True)
+        start_forge_preload(runtime_executor)
+        if platform.system() == "Linux" and platform.machine() in {"x86_64", "AMD64"}:
+            start_clamav_preload(runtime_executor)
+            runtime_executor.submit(prepare_asset, "Ghidra", find_runtime)
+            if use_cpu_model:
+                runtime_executor.submit(prepare_asset, "Qwen", prepare_model, narrative=True)
         runtime_preparation_started = True
 
 

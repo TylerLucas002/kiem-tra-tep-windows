@@ -2,7 +2,7 @@ from android_vm_report import ANDROID_RUN_LABEL
 from antivirus import CLAMAV_LIMIT_REASONS, ENGINE_MESSAGES
 from apk_scan import APK_SOURCE
 from behaviors import (
-    DEBUG_NETWORK_LAUNCH_INDICATOR, DOWNLOAD_LAUNCH_INDICATOR, PROCESS_INDICATOR,
+    DEBUG_NETWORK_LAUNCH_INDICATOR, DOWNLOAD_LAUNCH_INDICATOR, FORGE_SOURCE, PROCESS_INDICATOR,
     SECTION_INDICATOR, YARA_SOURCE, zip_ghidra_warnings, zip_known_signature,
 )
 from release_provenance import occt_purpose
@@ -113,9 +113,12 @@ def scan_summary(result):
         index, detail = zip_indicators[0]
         member = result["zip_members"][index - 1]
         return "warning", "Cần kiểm tra thêm", f"{member['name']} · {detail}", "Khoan mở. Hãy kiểm tra nguồn gửi."
-    if (yara_result := result.get("yara") or {}).get("status") == "suspicious":
-        detail = yara_result["detail"]
-        first = next(iter(yara_result.get("findings", [])), {})
+    yara_result = result.get("yara") or {}
+    forge = yara_result.get("forge") or {}
+    rule_alert = next((scan for scan in (yara_result, forge) if scan.get("status") == "suspicious"), None)
+    if rule_alert:
+        first = next(iter(rule_alert.get("findings", [])), {})
+        detail = first.get("detail", rule_alert["detail"])
         if index := first.get("zip_member_index"):
             detail = f"{result['zip_members'][index - 1]['name']} · {first['detail']}"
         return "warning", "Cần kiểm tra thêm", detail, "Khoan mở. Hãy kiểm tra nguồn gửi."
@@ -210,7 +213,7 @@ def review_evidence(result):
             code for code, item in facts.items()
             if code in {"ZIP_SHA", "ANDROID"} or (
                 code.startswith("FLAG") and (
-                    item.get("label") in {YARA_SOURCE, APK_SOURCE}
+                    item.get("label") in {YARA_SOURCE, FORGE_SOURCE, APK_SOURCE}
                     or (result.get("ghidra_member") and item.get("label") == "Ghidra qua MCP")
                     or "zip_member_index" in item
                 )
@@ -278,6 +281,8 @@ def review_gap(result):
     yara_result = result.get("yara") or {}
     if yara_result.get("archive_incomplete"):
         return yara_result["archive_detail"]
+    if (forge := yara_result.get("forge")) and forge.get("incomplete"):
+        return forge["detail"]
     if apk := result.get("apk"):
         if apk.get("incomplete"):
             return f"{apk['detail']} Chưa quan sát ứng dụng khi chạy trên Android."
@@ -289,7 +294,7 @@ def review_gap(result):
         return "Ghidra đã đọc mã của các tệp Windows đã nhận diện. Chưa quan sát hành vi khi chạy."
     if result.get("ghidra_member") and result.get("ghidra"):
         return "Ghidra đã đọc mã của một tệp Windows trong ZIP. Chưa quan sát hành vi khi chạy."
-    if yara_result.get("status") == "suspicious":
+    if yara_result.get("status") == "suspicious" or (forge and forge.get("status") == "suspicious"):
         return "Kết quả dựa trên phần đã đọc. Chưa quan sát hành vi khi mở tệp."
     if result.get("bits"):
         if result.get("pe_state") == "headers":
@@ -438,6 +443,11 @@ def scan_rows(result):
             "source": YARA_SOURCE, "status": yara_result["status"], "detail": detail,
             "incomplete": yara_result.get("archive_incomplete", False),
         })
+        if forge := yara_result.get("forge"):
+            rows.insert(2, {
+                "source": FORGE_SOURCE, "status": forge["status"], "detail": forge["detail"],
+                "incomplete": forge["incomplete"],
+            })
     if (members := result.get("zip_members")) is not None:
         archive = result.get("yara") or {}
         hash_failed = result.get("zip_hash_failed", False)

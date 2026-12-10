@@ -3,7 +3,7 @@ import json
 import re
 
 from apk_scan import APK_SOURCE
-from behaviors import API_BEHAVIORS, PLAIN_INDICATORS, YARA_SOURCE, zip_known_signature
+from behaviors import API_BEHAVIORS, FORGE_SOURCE, PLAIN_INDICATORS, YARA_SOURCE, zip_known_signature
 from release_provenance import occt_purpose, verified_release
 from scan_outcomes import coverage_notes, verified_apk_store, zip_ghidra_incomplete
 from signatures import TROJAN_DEMO_LABEL, ZIP_BOMB_TYPE
@@ -119,8 +119,8 @@ def evidence_context(result):
     apk_release_summary = ""
     for code, source in flags.items():
         detail = PLAIN_INDICATORS.get(facts[code], facts[code])
-        if source == YARA_SOURCE:
-            facts[code] = f"Quy tắc YARA khớp dấu hiệu sau. {detail}"
+        if source in {YARA_SOURCE, FORGE_SOURCE}:
+            facts[code] = detail if source == FORGE_SOURCE else f"Quy tắc YARA khớp dấu hiệu sau. {detail}"
             continue
         if source == APK_SOURCE:
             continue
