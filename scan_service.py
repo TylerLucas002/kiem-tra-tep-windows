@@ -25,7 +25,10 @@ from antivirus import prepare_clamav, scan_antivirus
 from apk_scan import APK_SCAN_SECONDS, APP_STORE_RELEASES, apk_installation_context
 from behaviors import ghidra_indicators, observations, warning_reasons, zip_known_signature
 from cloud_model import REVIEW_TOKENS, run_model
-from llm_review import evidence_context, make_apk_release_request, make_review_request, read_model_text, validate_review
+from llm_review import (
+    evidence_context, make_apk_release_request, make_compact_review_request, make_review_request, read_model_text,
+    validate_review,
+)
 from release_provenance import lookup_winget_release, verified_release, verify_authenticode
 from sandbox_demo import DEMO_SHA256, run_sandbox_demo
 from scan_limits import (
@@ -46,6 +49,7 @@ clamav_scan_slot = Lock()
 clamav_preload = None
 startup_scan_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="startup-apk-scan")
 GROQ_MODEL = "openai/gpt-oss-20b"
+REVIEW_ERRORS = (OSError, RuntimeError, subprocess.SubprocessError, KeyError, IndexError, AttributeError, TypeError, ValueError)
 
 
 def start_clamav_preload(executor):
@@ -179,7 +183,7 @@ def recommended_action(result, review=None):
     return "Nếu chưa biết tệp đến từ đâu, hãy hỏi người gửi hoặc kiểm tra lại nơi tải trước khi mở."
 
 
-def request_review_model(messages, schema, api_key, ollama_url, *, max_tokens=None):
+def request_review_model(messages, schema, api_key, ollama_url, *, max_tokens=None, compact=False):
     if api_key or ollama_url:
         return request_provider(messages, schema, api_key, ollama_url)
     if platform.system() != "Linux" or platform.machine() != "x86_64":
@@ -187,7 +191,7 @@ def request_review_model(messages, schema, api_key, ollama_url, *, max_tokens=No
     if not runtime_slot.acquire(timeout=3):
         raise RuntimeError("The CPU is busy processing another Ghidra or LLM request.")
     try:
-        return run_model(messages, schema, narrative=True, max_tokens=max_tokens)
+        return run_model(messages, schema, narrative=not compact, max_tokens=64 if compact else max_tokens)
     finally:
         runtime_slot.release()
 
@@ -204,31 +208,51 @@ def draft_apk_explanation(result, api_key, ollama_url):
         if report is not None:
             read_model_text(report, "explanation")
             return summary, report, model
-    except (OSError, RuntimeError, subprocess.SubprocessError, KeyError, IndexError, TypeError, ValueError) as error:
+    except REVIEW_ERRORS as error:
         logger.info("APK explanation will be requested after scanning (%s)", type(error).__name__)
+    return None
+
+
+def try_compact_review(context):
+    if not (request := make_compact_review_request(context)):
+        return None
+    try:
+        report, model = request_review_model(*request, "", "", compact=True)
+        if report is not None:
+            review = validate_review({
+                "verdict": report["verdict"], "supporting_evidence": report["supporting_evidence"],
+                "malware_type": "unknown", "secondary_evidence": "none",
+            }, context)
+            return review, model
+    except REVIEW_ERRORS as error:
+        logger.info("Compact review failed (%s); retrying with the main model", type(error).__name__)
     return None
 
 
 def generate_report(result, api_key, ollama_url="", *, apk_draft=None):
     try:
         context = evidence_context(result)
-        if apk_draft and context.apk_release_summary == apk_draft[0]:
-            _, report, model = apk_draft
+        compact_review = try_compact_review(context) if not (api_key or ollama_url) else None
+        if compact_review:
+            review, model = compact_review
         else:
-            messages, schema = make_review_request(context)
-            report, model = request_review_model(
-                messages, schema, api_key, ollama_url, max_tokens=96 if context.apk_release_summary else None,
-            )
-        if report is None:
-            return None, "Chưa cấu hình LLM. Kết quả quét vẫn hiển thị ở trên."
-        review = validate_review(report, context)
+            if apk_draft and context.apk_release_summary == apk_draft[0]:
+                _, report, model = apk_draft
+            else:
+                messages, schema = make_review_request(context)
+                report, model = request_review_model(
+                    messages, schema, api_key, ollama_url, max_tokens=96 if context.apk_release_summary else None,
+                )
+            if report is None:
+                return None, "Chưa cấu hình LLM. Kết quả quét vẫn hiển thị ở trên."
+            review = validate_review(report, context)
         for item in result.get("evidence", []):
             if item["id"] == review.get("supporting_evidence") and "zip_member_index" in item:
                 review["zip_member_index"] = item["zip_member_index"]
                 break
         review.update(model=model, next_step=recommended_action(result, review))
         return review, None
-    except (OSError, RuntimeError, subprocess.SubprocessError, KeyError, IndexError, AttributeError, TypeError, ValueError) as error:
+    except REVIEW_ERRORS as error:
         logger.warning("LLM report unavailable (%s, HTTP status %s)", type(error).__name__, getattr(error, "code", None))
         if not api_key and not ollama_url:
             logger.warning("CPU model details: %s", error)

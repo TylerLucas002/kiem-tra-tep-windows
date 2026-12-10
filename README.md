@@ -64,7 +64,7 @@ Trong **Chi tiết kỹ thuật** của hai tệp Windows, có dòng `analyze_up
 
 Entrypoint là `streamlit_app.py`, repo `TylerLucas002/kiem-tra-tep-windows`, nhánh `main`. Streamlit cài ClamAV và FreshClam từ `packages.txt`. Lượt quét đầu tải dữ liệu nhận diện của ClamAV và lưu vào bộ nhớ đệm. App kiểm tra cập nhật sau mỗi ngày có lượt quét. Linux x86-64 tải Ghidra 12.2 và Temurin 25 từ bản phát hành ghim checksum trong lần phân tích Windows đầu tiên.
 
-Khi có khóa Groq, web dùng model `openai/gpt-oss-20b`. Có thể tạo khóa rồi dán vào **Manage app → Settings → Secrets**. Khi chưa có khóa, Linux x86-64 dùng Qwen2.5-1.5B-Instruct. Lần đầu tải model và trình chạy đã ghim checksum. [API key Groq](https://console.groq.com/keys) · [Streamlit Secrets](https://docs.streamlit.io/deploy/streamlit-community-cloud/deploy-your-app/secrets-management) · [Model Qwen 1.5B](https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF)
+Khi có khóa Groq, web dùng model `openai/gpt-oss-20b`. Có thể tạo khóa rồi dán vào **Manage app → Settings → Secrets**. Khi chưa có khóa, Linux x86-64 dùng Qwen2.5 trên máy chủ. Với ca chỉ có kết quả ClamAV và tối đa ba dấu hiệu tĩnh, bản 0.5B chọn nhận định và mã bằng chứng. Web hiển thị bằng chứng do công cụ quét ghi nhận. Các ca nhiều nguồn dữ liệu hoặc có phản hồi rút gọn không hợp lệ dùng bản 1.5B. Lần đầu tải model và trình chạy đã ghim checksum. [API key Groq](https://console.groq.com/keys) · [Streamlit Secrets](https://docs.streamlit.io/deploy/streamlit-community-cloud/deploy-your-app/secrets-management) · [Model Qwen 0.5B](https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF) · [Model Qwen 1.5B](https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF)
 
 ```toml
 GROQ_API_KEY = "DAN_KHOA_CUA_EM_VAO_DAY"

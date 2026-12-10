@@ -1,9 +1,11 @@
 import json
 import unittest
+from unittest.mock import patch
 
 from antivirus import ENGINE_MESSAGES
 from behaviors import FORGE_SOURCE, SECTION_INDICATOR, ghidra_indicators, observations
-from llm_review import evidence_context, make_review_request, validate_review
+from llm_review import evidence_context, make_compact_review_request, make_review_request, validate_review
+from scan_service import generate_report
 from signatures import TROJAN_DEMO_LABEL
 
 
@@ -109,6 +111,39 @@ class TestReviewGrounding(unittest.TestCase):
         assessment = validate_review(proposed_review("suspicious", "FLAG1"), context)
         self.assertIn("bị khóa bằng mật khẩu", assessment["missing_information"])
         self.assertEqual(assessment["evidence_ids"], ["AV", "FLAG1"])
+
+    def test_compact_cpu_review_uses_evidence_and_retries_invalid_model_output(self):
+        result = {
+            "antivirus": {"status": "partial", "reason": "encrypted", "signature": "Heuristics.Encrypted.Zip"},
+            "signature": None, "indicators": [],
+            "evidence": [{"id": "AV", "detail": ENGINE_MESSAGES["partial"]},
+                         {"id": "FLAG1", "label": FORGE_SOURCE, "detail": "Khớp quy tắc thử EICAR."}],
+        }
+        context = evidence_context(result)
+        _, schema = make_compact_review_request(context)
+        self.assertEqual(schema["required"], ["verdict", "supporting_evidence"])
+        with patch("scan_service.request_review_model", return_value=(
+            {"verdict": "suspicious", "supporting_evidence": "FLAG1"}, "compact-test",
+        )) as model:
+            review, notice = generate_report(result, "")
+        self.assertIsNone(notice)
+        self.assertTrue(model.call_args.kwargs["compact"])
+        self.assertEqual(review["evidence_ids"], ["AV", "FLAG1"])
+        self.assertEqual(review["malware_type"], "unknown")
+        self.assertIn("Khớp quy tắc thử EICAR", review["assessment"])
+        self.assertIn("bị khóa", review["missing_information"])
+
+        with patch("scan_service.request_review_model", side_effect=[
+            ({"verdict": "suspicious", "supporting_evidence": "FLAG99"}, "compact-test"),
+            (proposed_review("suspicious", "FLAG1"), "main-test"),
+        ]) as model:
+            review, notice = generate_report(result, "")
+        self.assertIsNone(notice)
+        self.assertEqual(model.call_count, 2)
+        self.assertEqual(review["model"], "main-test")
+
+        result["evidence"].append({"id": "GHIDRA", "detail": "Ghidra đã đọc tệp Windows bên trong ZIP."})
+        self.assertIsNone(make_compact_review_request(evidence_context(result)))
 
     def test_public_hash_category_requires_sha_evidence(self):
         signature = {"simulated": False, "type": "Ransomware", "description": "Đối chiếu mẫu đã công bố."}

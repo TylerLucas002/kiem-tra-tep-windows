@@ -20,10 +20,10 @@ class SampleReviewTests(TestCase):
             sample_review.prepare_demo_runtime(use_cpu_model=True)
         start_clamav.assert_called_once_with(sample_review.runtime_executor)
         start_forge.assert_called_once_with(sample_review.runtime_executor)
-        self.assertEqual(
-            [(call.args[1], call.kwargs) for call in submit.call_args_list],
-            [("Ghidra", {}), ("Qwen", {"narrative": True})],
-        )
+        self.assertEqual([call.args for call in submit.call_args_list], [
+            (sample_review.prepare_asset, "Ghidra", sample_review.find_runtime),
+            (sample_review.prepare_cpu_models,),
+        ])
 
     def test_demo_bypasses_publisher_lookup_and_still_runs_scan_tools(self):
         antivirus = {"status": "clear", "signature": None}

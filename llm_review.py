@@ -295,6 +295,29 @@ def make_apk_release_request(summary):
     }
 
 
+def make_compact_review_request(context):
+    sources = sorted(context.finding_sources)
+    if (
+        context.verdicts != ["suspicious", "inconclusive"] or context.type_sources or context.capabilities
+        or not 1 <= len(sources) <= 3 or not all(code.startswith("FLAG") for code in sources)
+        or context.facts.keys() - context.finding_sources != {"AV"}
+    ):
+        return None
+    messages = [
+        {"role": "system", "content": (
+            "Chọn mức cảnh báo từ dữ liệu tĩnh. Nếu FLAG ghi nhận một dấu hiệu hoặc một quy tắc đã khớp, "
+            "chọn suspicious kể cả khi ClamAV mới quét một phần. Chỉ chọn inconclusive nếu FLAG không đủ rõ. "
+            "Chọn mã FLAG làm căn cứ chính. Trả JSON."
+        )},
+        {"role": "user", "content": json.dumps(context.facts, ensure_ascii=False, separators=(",", ":"))},
+    ]
+    properties = {
+        "verdict": {"type": "string", "enum": context.verdicts},
+        "supporting_evidence": {"type": "string", "enum": sources},
+    }
+    return messages, {"type": "object", "properties": properties, "required": list(properties), "additionalProperties": False}
+
+
 def make_review_request(context):
     if context.apk_release_summary:
         return make_apk_release_request(context.apk_release_summary)

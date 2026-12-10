@@ -31,6 +31,8 @@ def prepare_model(*, narrative=False):
     engine = root / "llama-b12927"
     release = REVIEW_MODEL_RELEASE if narrative else MODEL_RELEASE
     model = root / release[0].rsplit("/", 1)[-1]
+    if engine.is_dir() and model.is_file():
+        return engine, model
     with asset_lock:
         install_runtime(engine, LLAMA_RELEASE, zipped=False)
         if not model.is_file():

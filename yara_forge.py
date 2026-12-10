@@ -81,6 +81,8 @@ class ForgeScan:
             self.members_checked += 1
         for match in matches:
             finding = {"rule": match.rule, "detail": f"Khớp quy tắc {match.rule} trong YARA Forge Core."}
+            if match.rule == "ELCEEF_EICAR_Encrypted_ZIP":
+                finding["detail"] += " Thông tin ở phần đầu ZIP trùng dấu hiệu của mẫu kiểm thử EICAR."
             if member_index is not None:
                 finding["zip_member_index"] = member_index
             self.matches.setdefault(match.rule, finding)

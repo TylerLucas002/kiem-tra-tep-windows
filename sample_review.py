@@ -57,8 +57,13 @@ def prepare_demo_runtime(*, use_cpu_model):
             start_clamav_preload(runtime_executor)
             runtime_executor.submit(prepare_asset, "Ghidra", find_runtime)
             if use_cpu_model:
-                runtime_executor.submit(prepare_asset, "Qwen", prepare_model, narrative=True)
+                runtime_executor.submit(prepare_cpu_models)
         runtime_preparation_started = True
+
+
+def prepare_cpu_models():
+    prepare_asset("Qwen 0.5B", prepare_model)
+    prepare_asset("Qwen 1.5B", prepare_model, narrative=True)
 
 
 def prepare_asset(name, prepare, **options):
