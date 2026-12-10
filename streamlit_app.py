@@ -149,9 +149,9 @@ def run_scan(data, filename, visitor):
     with st.spinner("Đang quét tệp…", show_time=True):
         options = scan_options()
         if isinstance(data, UploadParts):
-            result = scan_staged_file(data.path, data.size, data.digest.hexdigest(), data.looks_like_pe, **options)
+            result = scan_staged_file(data.path, data.size, data.digest.hexdigest(), data.looks_like_pe, filename=filename, **options)
         else:
-            result = check_upload(data, **options)
+            result = check_upload(data, filename=filename, **options)
     remember_scan(filename, result, visitor)
 
 
@@ -218,7 +218,7 @@ def render_explanation(result):
         member = result["zip_members"][index - 1]
         st.text(f"Tệp AI đề nghị kiểm tra — {member['name']} (tệp thứ {index} trong ZIP)")
     st.markdown("**Tệp có thể làm gì?**")
-    capability = report.get("capability") or apk.get("capability") or occt_purpose(result)
+    capability = report.get("capability") or apk.get("capability") or (result.get("python") or {}).get("capability") or occt_purpose(result)
     if capability is None:
         capability = "Chưa xác định được chức năng từ phần tệp đã đọc."
     st.text(plain_text(capability))
@@ -235,12 +235,16 @@ def render_explanation(result):
 
 def render_details(filename, result):
     render_check_table(result)
+    if calls := (result.get("python") or {}).get("observations"):
+        st.markdown("**Lời gọi tìm thấy trong mã Python**")
+        for call in calls:
+            st.text(f"Dòng {call['line']} · {call['api']} · Có thể {call['description']}.")
     if timings := result.get("timing_seconds"):
         parallel_apk = result.get("apk_startup_parallel")
         parallel_exe = result.get("exe_demo_parallel")
         labels = {
             "clamav": "ClamAV", "yara_sha256": "YARA và SHA-256 trong ZIP", "android": "Đọc APK",
-            "ghidra": "Ghidra qua MCP", "llm": "AI", "total": "Tổng",
+            "ghidra": "Ghidra qua MCP", "python": "Đọc mã Python", "llm": "AI", "total": "Tổng",
         }
         antivirus = result.get("antivirus") or {}
         if antivirus.get("cached"):

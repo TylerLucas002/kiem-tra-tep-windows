@@ -5,6 +5,7 @@ from behaviors import (
     DEBUG_NETWORK_LAUNCH_INDICATOR, DOWNLOAD_LAUNCH_INDICATOR, FORGE_SOURCE, PROCESS_INDICATOR,
     SECTION_INDICATOR, YARA_SOURCE, zip_ghidra_warnings, zip_known_signature,
 )
+from python_scan import PYTHON_SOURCE
 from release_provenance import occt_purpose
 from scan_limits import MAX_CLAMAV_FILES, MAX_CLAMAV_SCAN_MB, MAX_PE_ANALYSIS_MB, MAX_UPLOAD_MB
 from signatures import ZIP_BOMB_TYPE
@@ -43,6 +44,7 @@ SHORT_FINDINGS = {
 EVIDENCE_LABELS = {
     "SHA": "Dấu vân tay tệp", "GHIDRA": "Ghidra qua MCP", "PE": "Cấu trúc tệp",
     "CERT": "Chữ ký số", "WINGET": "Nguồn WinGet", "ZIP_SHA": "Chữ ký SHA-256 trong ZIP", "ANDROID": APK_SOURCE,
+    "PYTHON": PYTHON_SOURCE,
 }
 AV_FINDINGS = {
     "clear": "Đã quét và chưa phát hiện mã độc.",
@@ -125,6 +127,8 @@ def scan_summary(result):
     apk = result.get("apk") or {}
     if apk.get("warnings"):
         return "warning", "Cần kiểm tra thêm", apk["warnings"][0], "Khoan cài. Hãy kiểm tra nguồn tải."
+    if python_warnings := (result.get("python") or {}).get("warnings"):
+        return "warning", "Cần kiểm tra thêm", python_warnings[0], "Khoan chạy. Hãy kiểm tra nguồn tải."
     if status != "clear":
         reason = "Bộ quét đã hết thời gian." if antivirus.get("reason") == "timeout" else antivirus_detail(antivirus)
         return "warning", "Chưa đủ dữ liệu", reason, "Thử quét lại trước khi mở."
@@ -148,7 +152,7 @@ def scan_summary(result):
             )
         return (
             "warning", "Cần xác minh tệp",
-            "ClamAV đã quét và chưa phát hiện mã độc. Các bước đã chạy chưa đủ để xác nhận tệp an toàn.",
+            "ClamAV đã quét và chưa phát hiện mã độc. AI chưa có thêm căn cứ để đánh giá tệp.",
             "Nếu chưa rõ nguồn tệp, khoan mở và kiểm tra lại nơi tải.",
         )
     if verdict in {"suspicious", "malware_likely"}:
@@ -185,8 +189,13 @@ def detection_answer(result):
             summary += " Một số bước kiểm tra chưa hoàn tất."
         return "warning", "Có dấu hiệu đáng ngờ", summary.strip()
     if limited:
+        if result.get("source_language"):
+            missing = next(row for row in rows if row["status"] in LIMITED_CHECKS or row.get("incomplete"))
+            return "warning", "Quét chưa đầy đủ", f"{missing['source']} · {missing['detail']}"
         summary = reason or "Chưa phát hiện mã độc trong phần đã quét."
         return "warning", "Chưa đủ dữ liệu", summary + " Một số bước kiểm tra chưa hoàn tất."
+    if result.get("source_language"):
+        return "success", "Chưa phát hiện mã độc", "ClamAV đã quét tệp. " + script_review_limit(result)
     if level == "warning":
         return "warning", "Chưa đủ dữ liệu", reason
     if verified_apk_store(result):
@@ -211,9 +220,9 @@ def review_evidence(result):
     if not cited:
         cited = [
             code for code, item in facts.items()
-            if code in {"ZIP_SHA", "ANDROID"} or (
+            if code in {"ZIP_SHA", "ANDROID", "PYTHON"} or (
                 code.startswith("FLAG") and (
-                    item.get("label") in {YARA_SOURCE, FORGE_SOURCE, APK_SOURCE}
+                    item.get("label") in {YARA_SOURCE, FORGE_SOURCE, APK_SOURCE, PYTHON_SOURCE}
                     or (result.get("ghidra_member") and item.get("label") == "Ghidra qua MCP")
                     or "zip_member_index" in item
                 )
@@ -221,8 +230,8 @@ def review_evidence(result):
         ]
         cited.append("AV")
     primary = report.get("supporting_evidence") or next((code for code in cited if code == "ZIP_SHA" or code.startswith("FLAG")), None)
-    if primary is None and "ANDROID" in cited:
-        primary = "ANDROID"
+    if primary is None:
+        primary = next((code for code in ("ANDROID", "PYTHON") if code in cited), None)
     codes = dict.fromkeys((primary, "AV", *cited))
     rows = []
     for code in codes:
@@ -242,6 +251,8 @@ def review_evidence(result):
                 rows.append((APK_SOURCE, apk["detail"]))
         elif code == "ANDROID_RUN" and (run := result.get("android_run")):
             rows.append((ANDROID_RUN_LABEL, run["environment"]))
+        elif code == "PYTHON" and (python := result.get("python")):
+            rows.append((PYTHON_SOURCE, python["detail"]))
         elif item := facts.get(code):
             detail = item["detail"]
             label = EVIDENCE_LABELS.get(code, "Dữ liệu từ tệp")
@@ -257,6 +268,14 @@ def review_evidence(result):
         if len(rows) == 2:
             break
     return rows
+
+
+def script_review_limit(result):
+    if python := result.get("python"):
+        if python["status"] in LIMITED_CHECKS:
+            return python["detail"]
+        return "Đã kiểm tra cú pháp và lời gọi Python. Chưa quan sát tệp khi chạy."
+    return f"Đã quét theo các quy tắc hiện có. Web chưa có bước đọc sâu mã {result['source_language']}."
 
 
 def review_gap(result):
@@ -283,6 +302,8 @@ def review_gap(result):
         return yara_result["archive_detail"]
     if (forge := yara_result.get("forge")) and forge.get("incomplete"):
         return forge["detail"]
+    if result.get("source_language"):
+        return script_review_limit(result)
     if apk := result.get("apk"):
         if apk.get("incomplete"):
             return f"{apk['detail']} Chưa quan sát ứng dụng khi chạy trên Android."
@@ -436,6 +457,10 @@ def scan_rows(result):
         rows.insert(2, {"source": "Thông tin ZIP", **profile})
     if apk := result.get("apk"):
         rows.append({"source": APK_SOURCE, "status": apk["status"], "detail": apk["detail"], "incomplete": apk.get("incomplete", False)})
+    if python := result.get("python"):
+        rows.append({"source": PYTHON_SOURCE, "status": python["status"], "detail": python["detail"]})
+    elif language := result.get("source_language"):
+        rows.append({"source": f"Đọc mã {language}", "status": "unsupported", "detail": script_review_limit(result)})
     rows[2:2] = provenance_rows(result)
     if yara_result := result.get("yara"):
         detail = " ".join(filter(None, (yara_result["detail"], yara_result.get("archive_detail"))))

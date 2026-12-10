@@ -20,6 +20,8 @@ Trong APK được tải trực tiếp, YARA và bước tính SHA-256 đọc t�
 
 Khi web khởi động, YARA nạp thêm [YARA Forge Core 20261206](https://github.com/YARAHQ/yara-forge/releases/tag/20261206) gồm 5.074 quy tắc bên thứ ba. Web kiểm tra SHA-256 của gói quy tắc chính thức khi tải về và dùng lại dữ liệu đã đọc của từng mục APK hoặc ZIP. Gói này có ngân sách thời gian riêng. Bảng kỹ thuật ghi số mục đã quét, thời gian và nguồn của mỗi cảnh báo. Một quy tắc khớp là căn cứ để xem thêm, và AI có thể dẫn lại mã quy tắc cùng tệp tương ứng.
 
+Với mã Python tải trực tiếp tới 512 KiB, web phân tích cú pháp trong tiến trình riêng, đọc các lời gọi nhận diện được và báo vị trí dòng. Web kiểm tra dấu hiệu mã động lấy dữ liệu từ nguồn ngoài mà không chạy tệp. Trong cùng lượt tải, YARA quét các mẫu script PowerShell, JavaScript và shell đã định nghĩa. Bảng kết quả ghi những bước đã chạy, bước quét chưa hoàn tất và định dạng chưa có bộ đọc sâu riêng.
+
 Với APK phát hành công khai đã có trong danh mục, web có thể dùng lại kết quả ClamAV trong 10 phút khi SHA-256, dữ liệu nhận diện, trình quét và cấu hình trùng khớp. Web chỉ lưu lượt quét hoàn tất, chưa phát hiện mã độc và ghi rõ thời điểm quét gốc khi dùng lại. YARA, SHA-256 bên trong APK, phân tích Android và AI vẫn chạy cho từng lượt tải lên.
 
 Với lời gọi Android đã nhận diện, web lần ngược các bước hẹn giờ, chuyển luồng và đăng ký nút trong cùng DEX. Khi đọc được nút và xác định hộp thoại báo trước việc đặt lại dữ liệu, web giải thích ngữ cảnh đó cho AI. Kết quả chính trả lời **Có / Không** cho việc phát hiện mã độc trong lượt quét. Dấu hiệu cần xác minh, phần quét còn thiếu và mẫu thử vẫn có lời giải thích kèm theo.

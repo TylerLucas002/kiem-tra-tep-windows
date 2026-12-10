@@ -48,3 +48,17 @@ rule Script_PowerShell_Encoded_Command {
     condition:
         text_candidate and $invocation
 }
+
+rule Script_JavaScript_Eval_Decoded_Text {
+    strings:
+        $invocation = /\beval[ \t]{0,12}\([ \t]{0,12}atob[ \t]{0,12}\(/ ascii wide
+    condition:
+        text_candidate and $invocation
+}
+
+rule Script_Shell_Download_To_Interpreter {
+    strings:
+        $invocation = /(^|\n)[ \t]{0,32}(curl|wget)[ \t][^\r\n|]{1,160}\|[ \t]{0,16}(\/bin\/)?(bash|sh)([ \t\r\n]|$)/ ascii
+    condition:
+        text_candidate and $invocation
+}

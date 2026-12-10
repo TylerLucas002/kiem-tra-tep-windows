@@ -4,8 +4,9 @@ import re
 
 from apk_scan import APK_SOURCE
 from behaviors import API_BEHAVIORS, FORGE_SOURCE, PLAIN_INDICATORS, YARA_SOURCE, zip_known_signature
+from python_scan import PYTHON_SOURCE
 from release_provenance import occt_purpose, verified_release
-from scan_outcomes import coverage_notes, verified_apk_store, zip_ghidra_incomplete
+from scan_outcomes import LIMITED_CHECKS, coverage_notes, script_review_limit, verified_apk_store, zip_ghidra_incomplete
 from signatures import TROJAN_DEMO_LABEL, ZIP_BOMB_TYPE
 
 
@@ -79,6 +80,7 @@ class ReviewContext:
             self.trojan_demo or self.known_zip_bomb or self.confirmed_release or self.scan_timed_out or self.encrypted_content
             or "ANDROID" in self.facts
             or "ANDROID_RUN" in self.facts
+            or "PYTHON" in self.facts or "SCRIPT" in self.facts
             or "SANDBOX" in self.finding_sources
             or (self.verdicts == ["suspicious"] and self.finding_sources == {"AV"})
         )
@@ -96,6 +98,7 @@ def is_trojan_demo(result):
 def evidence_context(result):
     antivirus = result["antivirus"]
     apk = result.get("apk") or {}
+    python = result.get("python") or {}
     android_run = result.get("android_run") or {}
     av_status = antivirus["status"]
     scan_timed_out = antivirus.get("reason") == "timeout"
@@ -111,6 +114,8 @@ def evidence_context(result):
         capabilities = {code: f"Tệp có thể {API_BEHAVIORS[code]}." for code in facts if code in API_BEHAVIORS}
         if android_capability := apk.get("capability"):
             capabilities["ANDROID_CODE"] = android_capability
+        if python_capability := python.get("capability"):
+            capabilities["PYTHON_CODE"] = python_capability
     coverage = coverage_notes(result) if "pe_state" in result else []
     sandbox = result.get("sandbox") or {}
     demo_kind = sandbox.get("kind")
@@ -124,7 +129,7 @@ def evidence_context(result):
         if source in {YARA_SOURCE, FORGE_SOURCE}:
             facts[code] = detail if source == FORGE_SOURCE else f"Quy tắc YARA khớp dấu hiệu sau. {detail}"
             continue
-        if source == APK_SOURCE:
+        if source in {APK_SOURCE, PYTHON_SOURCE}:
             continue
         intro = "Ghidra qua MCP cho thấy" if source == "Ghidra qua MCP" else "Khi đọc cấu trúc tệp, web thấy"
         facts[code] = f"{intro} {detail[0].lower()}{detail[1:]}"
@@ -218,6 +223,8 @@ def evidence_context(result):
             limit = "Chưa xác minh nội dung và tổng dung lượng sau khi giải nén các lớp ZIP."
         elif APK_SOURCE in flags.values():
             limit = "Bằng chứng hiện có đến từ việc đọc quyền, mã hoặc cấu trúc tệp. Chưa quan sát thao tác khi ứng dụng chạy trên Android."
+        elif result.get("source_language"):
+            limit = script_review_limit(result)
         else:
             limit = "Chưa biết tệp có thực sự dùng dấu hiệu này khi chạy, nên chưa đủ căn cứ để xác định loại mã độc."
     elif verified_apk_store(result):
@@ -239,6 +246,10 @@ def evidence_context(result):
         verdicts = ["inconclusive"]
         finding_sources = {"ANDROID"}
         limit = f"{apk['detail']} Chưa quan sát ứng dụng khi chạy trên Android."
+    elif python.get("status") in LIMITED_CHECKS:
+        verdicts = ["inconclusive"]
+        finding_sources = {"PYTHON"}
+        limit = python["detail"]
     elif av_status == "clear" and not result.get("lookup_failed") and (result.get("zip_profile") or {}).get("status") not in {"partial", "failure"}:
         if android_run and "ANDROID_RUN" in facts:
             verdicts = {"confirmed_reset": ["no_signs"], "inconclusive": ["inconclusive"], "unexpected": ["suspicious", "inconclusive"]}[android_run["outcome"]]
@@ -255,6 +266,10 @@ def evidence_context(result):
                 limit = "Đã đọc đường gọi từ nút được bấm. Chưa quan sát ứng dụng khi chạy, nên chưa biết lệnh có thực thi thành công."
             else:
                 limit = "Chưa quan sát ứng dụng khi chạy trên Android. Quyền và tham chiếu chỉ cho biết chức năng có thể có."
+        elif result.get("source_language"):
+            verdicts = ["no_signs"] if not coverage else ["inconclusive"]
+            finding_sources = {"PYTHON"} if python else {"AV"}
+            limit = script_review_limit(result)
         else:
             verdicts = ["no_signs", "inconclusive"]
             finding_sources = {"AV"}
@@ -271,7 +286,7 @@ def evidence_context(result):
 
     # Keep the context compact and describe what Ghidra observed without arbitrary strings from the file.
     for item in result["evidence"]:
-        if item["id"] in facts.keys() - {"AV", "GHIDRA", "PE", "SHA", "ZIP_SHA", "CERT", "WINGET", "SANDBOX", "ANDROID", "ANDROID_RUN"} - flags.keys():
+        if item["id"] in facts.keys() - {"AV", "GHIDRA", "PE", "SHA", "ZIP_SHA", "CERT", "WINGET", "SANDBOX", "ANDROID", "ANDROID_RUN", "PYTHON", "SCRIPT"} - flags.keys():
             facts[item["id"]] += " Nguồn quan sát — " + item["label"].split(" · ", 1)[-1] + "."
     return ReviewContext(
         facts, capabilities, verdicts, finding_sources, type_sources, limit, trojan_demo, verified_origin,

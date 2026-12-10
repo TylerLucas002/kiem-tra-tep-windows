@@ -1,6 +1,7 @@
 import re
 
 from apk_scan import APK_SOURCE
+from python_scan import PYTHON_SOURCE
 
 YARA_SOURCE = "YARA"
 FORGE_SOURCE = "YARA Forge Core"
@@ -101,6 +102,7 @@ def warning_reasons(result):
     indicators.extend(item["detail"] for _, item in yara_findings(result))
     indicators.extend(detail for _, detail in zip_ghidra_warnings(result))
     indicators.extend((result.get("apk") or {}).get("warnings", []))
+    indicators.extend((result.get("python") or {}).get("warnings", []))
     return [PLAIN_INDICATORS.get(indicator, indicator) for indicator in indicators]
 
 
@@ -130,10 +132,16 @@ def zip_known_signature(result):
 def observations(pe, ghidra, signature):
     items = [{"id": "SHA", "label": "Đối chiếu SHA-256", "detail": "Tệp không khớp danh sách chữ ký hiện tại."}]
     apk = pe.get("apk") or {}
+    python = pe.get("python") or {}
     if signature:
         items[0]["detail"] = signature["description"]
     if apk and apk["status"] != "skipped":
         items.append({"id": "ANDROID", "label": APK_SOURCE, "detail": apk.get("fact", apk["detail"])})
+    if python:
+        detail = " ".join(filter(None, (python["detail"], python.get("capability"))))
+        items.append({"id": "PYTHON", "label": PYTHON_SOURCE, "detail": detail})
+    elif language := pe.get("source_language"):
+        items.append({"id": "SCRIPT", "label": "Phạm vi kiểm tra script", "detail": f"Tệp được quét bằng các bộ dò chung. Chưa đọc sâu mã {language}."})
     if inner_signature := zip_known_signature(pe):
         index = next(index for index, member in enumerate(pe["zip_members"], 1) if member.get("signature") == inner_signature)
         items.append({
@@ -194,6 +202,7 @@ def observations(pe, ghidra, signature):
             flag.update(detail=f"Tệp thứ {member_index} trong ZIP. {finding['detail']}", zip_member_index=member_index)
         flags.append(flag)
     flags.extend({"detail": warning, "label": APK_SOURCE} for warning in apk.get("warnings", []))
+    flags.extend({"detail": warning, "label": PYTHON_SOURCE} for warning in python.get("warnings", []))
     for index, flag in enumerate(flags, 1):
         items.append({"id": f"FLAG{index}", **flag})
     for index, (member_index, detail) in enumerate(zip_ghidra_warnings(pe), len(flags) + 1):

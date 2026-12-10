@@ -41,6 +41,8 @@ RULE_DETAILS = {
     "Script_PowerShell_Encoded_Command": (
         "Văn bản có dòng gọi PowerShell với lệnh được viết dưới dạng Base64."
     ),
+    "Script_JavaScript_Eval_Decoded_Text": "Văn bản có mẫu JavaScript đưa chuỗi vừa giải mã vào lệnh đánh giá mã động.",
+    "Script_Shell_Download_To_Interpreter": "Văn bản có mẫu chuyển kết quả từ lệnh tải mạng thẳng vào trình chạy lệnh shell.",
 }
 logger = logging.getLogger(__name__)
 archive_slot = BoundedSemaphore(1)
@@ -69,7 +71,7 @@ def yara_result(findings, *, archive_detail="", incomplete=False):
     elif incomplete:
         result = {"status": "partial", "detail": "YARA chưa kiểm tra hết nội dung ZIP."}
     else:
-        result = {"status": "undetected", "detail": "Tệp chưa khớp quy tắc YARA đang dùng cho Windows, PDF, Office và lệnh PowerShell."}
+        result = {"status": "undetected", "detail": "Tệp chưa khớp quy tắc YARA đang dùng cho chương trình Windows, tài liệu và script."}
     if archive_detail:
         result.update(archive_detail=archive_detail, archive_incomplete=incomplete)
     return result

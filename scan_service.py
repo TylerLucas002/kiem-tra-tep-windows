@@ -29,6 +29,7 @@ from llm_review import (
     evidence_context, make_apk_release_request, make_compact_review_request, make_review_request, read_model_text,
     validate_review,
 )
+from python_scan import MAX_SOURCE_BYTES, source_language
 from release_provenance import lookup_winget_release, verified_release, verify_authenticode
 from sandbox_demo import DEMO_SHA256, run_sandbox_demo
 from scan_limits import (
@@ -322,7 +323,7 @@ def stage_upload(source, sample):
     return size, digest.hexdigest()
 
 
-def check_upload(data, api_key="", ollama_url="", db_path=DB_PATH, progress=None, *, verify_publisher=True):
+def check_upload(data, api_key="", ollama_url="", db_path=DB_PATH, progress=None, *, verify_publisher=True, filename=""):
     source = BytesIO(data) if isinstance(data, bytes) else data
     with tempfile.TemporaryDirectory(prefix="scan-upload-") as directory:
         try:
@@ -338,8 +339,38 @@ def check_upload(data, api_key="", ollama_url="", db_path=DB_PATH, progress=None
             return {"status": "unavailable", "error": "Chưa chuẩn bị được tệp để quét. Hãy thử lại sau."}
         return scan_staged_file(
             sample, size, digest, looks_like_pe, api_key, ollama_url, db_path, progress,
-            verify_publisher=verify_publisher,
+            verify_publisher=verify_publisher, filename=filename,
         )
+
+
+def read_script_source(sample, size, filename, result, progress):
+    language = source_language(filename, b"")
+    try:
+        with sample.open("rb", buffering=0) as source:
+            language = source_language(filename, source.read(256).split(b"\n", 1)[0])
+            if language is None:
+                return
+            result["source_language"] = language
+            if language != "Python":
+                return
+            if size > MAX_SOURCE_BYTES:
+                result["python"] = {"status": "limited", "detail": "Bộ đọc mã Python áp dụng cho tệp tới 512 KiB."}
+                return
+            if progress:
+                progress("Đang đọc cú pháp Python…")
+            source.seek(0)
+            process = subprocess.run(
+                [sys.executable, "-I", str(HERE / "python_scan.py")], stdin=source,
+                capture_output=True, timeout=5, check=True,
+            )
+            result["python"] = json.loads(process.stdout)
+    except subprocess.TimeoutExpired:
+        result["python"] = {"status": "timeout", "detail": "Hết thời gian phân tích cú pháp Python."}
+    except (OSError, subprocess.SubprocessError, ValueError):
+        logger.warning("Script source inspection failed")
+        if language == "Python":
+            result["source_language"] = language
+            result["python"] = {"status": "failure", "detail": "Chưa đọc được mã Python trong lượt này."}
 
 
 def scan_result(size, digest):
@@ -491,7 +522,7 @@ def known_zip_bomb_result(signature, size=None):
 
 def scan_staged_file(
     sample, size, digest, looks_like_pe, api_key="", ollama_url="", db_path=DB_PATH, progress=None,
-    *, verify_publisher=True,
+    *, verify_publisher=True, filename="",
 ):
     started = monotonic()
     if progress:
@@ -597,6 +628,11 @@ def scan_staged_file(
         )
     if early_apk is not None:
         result["apk_startup_parallel"] = True
+    if not looks_like_pe and not result.get("zip_profile") and not av_flagged:
+        source_started = monotonic()
+        read_script_source(sample, size, filename, result, progress)
+        if result.get("python"):
+            timings["python"] = round(monotonic() - source_started, 2)
 
     if verify_publisher and result["bits"] and "authenticode" not in result:
         if progress:
