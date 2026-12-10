@@ -76,7 +76,7 @@ def scan_with_clamav(sample, digest, *, extended=False, detect_pua=False, parall
                 try:
                     antivirus = scan_antivirus(
                         sample, digest, extended=extended, detect_pua=detect_pua,
-                        prefer_resident=digest in APP_STORE_RELEASES,
+                        prefer_resident=platform.system() == "Linux" and not extended,
                     )
                 finally:
                     if not parallel_apk:

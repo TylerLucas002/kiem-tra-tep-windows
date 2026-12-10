@@ -2,6 +2,7 @@ from dataclasses import replace
 from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
+import platform
 import sqlite3
 from tempfile import TemporaryDirectory
 from unittest import TestCase
@@ -104,7 +105,7 @@ class ZipProfileTests(TestCase):
         def track_antivirus(sample, digest, *, extended, detect_pua, prefer_resident):
             self.assertFalse(extended)
             self.assertFalse(detect_pua)
-            self.assertFalse(prefer_resident)
+            self.assertEqual(prefer_resident, platform.system() == "Linux")
             calls.append("av")
             return {"status": "clear", "signature": None}
 

@@ -47,6 +47,7 @@ class ReviewContext:
     scan_timed_out: bool
     coverage: tuple[str, ...]
     apk_release_summary: str = ""
+    encrypted_content: bool = False
 
     @property
     def type_field(self):
@@ -75,7 +76,7 @@ class ReviewContext:
     @property
     def fixed_limit(self):
         return (
-            self.trojan_demo or self.known_zip_bomb or self.confirmed_release or self.scan_timed_out
+            self.trojan_demo or self.known_zip_bomb or self.confirmed_release or self.scan_timed_out or self.encrypted_content
             or "ANDROID" in self.facts
             or "ANDROID_RUN" in self.facts
             or "SANDBOX" in self.finding_sources
@@ -98,6 +99,7 @@ def evidence_context(result):
     android_run = result.get("android_run") or {}
     av_status = antivirus["status"]
     scan_timed_out = antivirus.get("reason") == "timeout"
+    encrypted_content = "encrypted" in (antivirus.get("reason"), antivirus.get("coverage_reason"))
     signature = result["signature"]
     inner_signature = zip_known_signature(result)
     facts = {item["id"]: item["detail"] for item in result["evidence"] if item["id"] not in {"VT", "SANDBOX"}}
@@ -264,6 +266,8 @@ def evidence_context(result):
 
     if scan_timed_out:
         limit += " ClamAV hết thời gian nên tệp chưa được quét đầy đủ."
+    if encrypted_content:
+        limit = "Một phần nội dung bị khóa bằng mật khẩu nên chưa đọc được. " + limit
 
     # Keep the context compact and describe what Ghidra observed without arbitrary strings from the file.
     for item in result["evidence"]:
@@ -271,7 +275,7 @@ def evidence_context(result):
             facts[item["id"]] += " Nguồn quan sát — " + item["label"].split(" · ", 1)[-1] + "."
     return ReviewContext(
         facts, capabilities, verdicts, finding_sources, type_sources, limit, trojan_demo, verified_origin,
-        scan_timed_out, tuple(coverage), apk_release_summary,
+        scan_timed_out, tuple(coverage), apk_release_summary, encrypted_content=encrypted_content,
     )
 
 
@@ -335,10 +339,6 @@ def make_review_request(context):
         "review_limit": context.limit,
         "unavailable_checks": context.coverage,
     }
-    if context.explains_local_scan:
-        data["evidence_for_explanation"] = {
-            code: context.facts[code] for code in sorted(context.finding_sources)
-        }
     if context.capabilities:
         data["possible_capabilities"] = context.capabilities
     type_instruction = "Chọn malware_type theo type_evidence nếu có căn cứ, nếu thiếu chọn unknown. "
@@ -350,7 +350,7 @@ def make_review_request(context):
     )
     explanation_instruction = (
         "explanation là một câu tiếng Việt ngắn, kết thúc bằng dấu chấm. "
-        "Chỉ diễn giải căn cứ chính trong evidence_for_explanation bằng lời dễ hiểu. "
+        "Chỉ diễn giải căn cứ chính đã chọn trong facts bằng lời dễ hiểu. "
         "Không ghi mã như FLAG1 hay GHIDRA, không kể dữ liệu phụ và không suy đoán tệp đã làm gì khi chạy. "
         if context.explains_local_scan else ""
     )
@@ -404,7 +404,7 @@ def make_review_request(context):
             f"{android_instruction}"
             f"{limit_instruction}Không yêu cầu chạy tệp."
         )},
-        {"role": "user", "content": json.dumps(data, ensure_ascii=False)},
+        {"role": "user", "content": json.dumps(data, ensure_ascii=False, separators=(",", ":"))},
     ]
     return messages, schema
 

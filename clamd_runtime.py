@@ -16,7 +16,7 @@ START_TIMEOUT = 45
 IDLE_SECONDS = 120
 
 
-def daemon_config(database, address):
+def daemon_config(database, address, *, detect_pua=False):
     return (
         "Foreground yes\n"
         f"DatabaseDirectory {database}\n"
@@ -25,6 +25,7 @@ def daemon_config(database, address):
         "DisableCache yes\n"
         "ConcurrentDatabaseReload no\n"
         "MaxThreads 1\n"
+        f"DetectPUA {'yes' if detect_pua else 'no'}\n"
         f"MaxFileSize {MAX_UPLOAD_MB}M\n"
         f"MaxScanSize {MAX_CLAMAV_SCAN_MB}M\n"
         f"MaxFiles {MAX_CLAMAV_FILES}\n"
@@ -61,12 +62,12 @@ class ClamdRuntime:
         self.idle_timer = None
         self.idle_deadline = 0
 
-    def _start(self, executable, database, identity):
+    def _start(self, executable, database, identity, *, detect_pua):
         self.directory = TemporaryDirectory(prefix="review-clamd-")
         directory = Path(self.directory.name)
         self.address = directory / "clamd.sock"
         configuration = directory / "clamd.conf"
-        configuration.write_text(daemon_config(database, self.address), encoding="utf-8")
+        configuration.write_text(daemon_config(database, self.address, detect_pua=detect_pua), encoding="utf-8")
         with (directory / "clamd.log").open("wb") as output:
             self.process = subprocess.Popen(
                 [executable, f"--config-file={configuration}"], stdout=output, stderr=output,
@@ -110,11 +111,11 @@ class ClamdRuntime:
             if monotonic() >= self.idle_deadline:
                 self._close()
 
-    def _ensure_running(self, executable, database, identity):
+    def _ensure_running(self, executable, database, identity, *, detect_pua=False):
         if self.identity == identity and self.process is not None and self.process.poll() is None:
             return True
         self._close()
-        self._start(executable, database, identity)
+        self._start(executable, database, identity, detect_pua=detect_pua)
         return False
 
     def _keep_alive(self):
@@ -134,10 +135,10 @@ class ClamdRuntime:
                 raise
             self._keep_alive()
 
-    def scan(self, executable, database, identity, sample):
+    def scan(self, executable, database, identity, sample, *, detect_pua=False):
         with self.lock:
             try:
-                reused = self._ensure_running(executable, database, identity)
+                reused = self._ensure_running(executable, database, identity, detect_pua=detect_pua)
                 path = os.fsencode(sample.resolve())
                 try:
                     response = request(self.address, b"zSCAN " + path, CLAMAV_SCAN_SECONDS + 15)

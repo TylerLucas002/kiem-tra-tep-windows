@@ -101,14 +101,14 @@ def select_database(*, loading_at_startup=False):
     return (system_database, None) if has_database(system_database) else (None, None)
 
 
-def clamd_identity(scanner, database):
+def clamd_identity(scanner, database, *, detect_pua=False):
     def file_identity(path):
         info = path.stat()
         return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
     try:
         definitions = tuple((entry.name, file_identity(entry)) for entry in sorted(database.iterdir()) if entry.is_file())
-        return scanner, file_identity(Path(scanner)), str(database), definitions
+        return scanner, file_identity(Path(scanner)), str(database), definitions, detect_pua
     except OSError:
         return None
 
@@ -148,12 +148,12 @@ def scan_antivirus(sample, sha256, *, extended=False, detect_pua=False, prefer_r
         ]
         result["pua_enabled"] = detect_pua
         process = None
-        use_daemon = prefer_resident and not (extended or detect_pua) and system() == "Linux"
+        use_daemon = prefer_resident and not extended and system() == "Linux"
         if use_daemon and (daemon := shutil.which("clamd")):
-            identity = clamd_identity(daemon, database)
+            identity = clamd_identity(daemon, database, detect_pua=detect_pua)
             if identity is not None:
                 try:
-                    outcome, reused = clamd.scan(daemon, database, identity, sample)
+                    outcome, reused = clamd.scan(daemon, database, identity, sample, detect_pua=detect_pua)
                 except (OSError, UnicodeError) as error:
                     logger.warning("Resident ClamAV unavailable (%s), using clamscan", type(error).__name__)
                 else:

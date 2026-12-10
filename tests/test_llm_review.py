@@ -2,7 +2,7 @@ import json
 import unittest
 
 from antivirus import ENGINE_MESSAGES
-from behaviors import SECTION_INDICATOR, ghidra_indicators, observations
+from behaviors import FORGE_SOURCE, SECTION_INDICATOR, ghidra_indicators, observations
 from llm_review import evidence_context, make_review_request, validate_review
 from signatures import TROJAN_DEMO_LABEL
 
@@ -94,6 +94,21 @@ class TestReviewGrounding(unittest.TestCase):
                 else:
                     with self.assertRaises(ValueError):
                         validate_review(proposal, context)
+
+    def test_locked_archive_prompt_keeps_forge_and_displays_the_measured_limit(self):
+        match = "Khớp quy tắc ELCEEF_EICAR_Encrypted_ZIP trong YARA Forge Core."
+        context = evidence_context({
+            "antivirus": {"status": "partial", "reason": "encrypted", "signature": "Heuristics.Encrypted.Zip"},
+            "signature": None, "indicators": [],
+            "evidence": [{"id": "AV", "detail": ENGINE_MESSAGES["partial"]},
+                         {"id": "FLAG1", "label": FORGE_SOURCE, "detail": match}],
+        })
+        messages, schema = make_review_request(context)
+        self.assertNotIn("missing_information", schema["properties"])
+        self.assertEqual(json.loads(messages[1]["content"])["facts"]["FLAG1"], match)
+        assessment = validate_review(proposed_review("suspicious", "FLAG1"), context)
+        self.assertIn("bị khóa bằng mật khẩu", assessment["missing_information"])
+        self.assertEqual(assessment["evidence_ids"], ["AV", "FLAG1"])
 
     def test_public_hash_category_requires_sha_evidence(self):
         signature = {"simulated": False, "type": "Ransomware", "description": "Đối chiếu mẫu đã công bố."}

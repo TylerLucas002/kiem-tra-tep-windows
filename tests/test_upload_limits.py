@@ -1,6 +1,7 @@
 from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
+import platform
 from subprocess import CompletedProcess
 from tempfile import TemporaryDirectory
 from unittest import TestCase
@@ -34,7 +35,7 @@ class UploadLimitTests(TestCase):
         def inspect_stage(sample, digest, *, extended, detect_pua, prefer_resident):
             self.assertFalse(extended)
             self.assertFalse(detect_pua)
-            self.assertFalse(prefer_resident)
+            self.assertEqual(prefer_resident, platform.system() == "Linux")
             self.assertEqual(sample.stat().st_size, len(data))
             self.assertEqual(digest, sha256(data).hexdigest())
             staged_paths.append(sample)
@@ -146,6 +147,8 @@ class UploadLimitTests(TestCase):
             configuration = daemon_config(database, root / "clamd.sock")
             self.assertIn("DisableCache yes\n", configuration)
             self.assertIn("AlertEncrypted yes\n", configuration)
+            self.assertIn("DetectPUA no\n", configuration)
+            self.assertIn("DetectPUA yes\n", daemon_config(database, root / "clamd.sock", detect_pua=True))
             self.assertIn(f"MaxFiles {MAX_CLAMAV_FILES}\n", configuration)
             with (
                 patch("antivirus.system", return_value="Linux"),
@@ -153,6 +156,7 @@ class UploadLimitTests(TestCase):
                 patch("antivirus.select_database", return_value=(database, None)),
                 patch("antivirus.clamd.scan", side_effect=[
                     ("OK", False), ("OK", True), ("Heuristics.Encrypted.Zip FOUND", True),
+                    ("PUA.Win.Tool.Test FOUND", False),
                 ]) as scans,
                 patch("antivirus.subprocess.run") as cli,
             ):
@@ -160,8 +164,11 @@ class UploadLimitTests(TestCase):
                     scan_antivirus(sample, "digest", prefer_resident=True)
                     for _ in range(3)
                 ]
-            self.assertEqual(scans.call_count, 3)
+                pua_result = scan_antivirus(sample, "digest", detect_pua=True, prefer_resident=True)
+            self.assertEqual(scans.call_count, 4)
             cli.assert_not_called()
+            self.assertNotEqual(scans.call_args_list[0].args[2], scans.call_args_list[3].args[2])
+            self.assertEqual(pua_result["status"], "pua")
             self.assertEqual([result["status"] for result in results], ["clear", "clear", "partial"])
             self.assertEqual([result["engine_reused"] for result in results], [False, True, True])
             self.assertEqual(results[-1]["reason"], "encrypted")
