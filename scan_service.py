@@ -583,14 +583,18 @@ def scan_staged_file(
     elif result["bits"]:
         if progress:
             progress("Đang đọc thêm cấu trúc chương trình Windows…")
+        started_ghidra = monotonic()
         ghidra, ghidra_notice = read_ghidra(sample)
+        timings["ghidra"] = round(monotonic() - started_ghidra, 2)
         ghidra_state = "completed" if ghidra else "failure"
         if ghidra_notice == "Ghidra qua MCP hết thời gian phân tích.":
             ghidra_state = "timeout"
     elif zip_candidates:
         if progress:
             progress("Ghidra đang đọc các tệp Windows bên trong ZIP…")
+        started_ghidra = monotonic()
         result["zip_ghidra"], ghidra_notice = analyze_zip_executables(zip_candidates)
+        timings["ghidra"] = round(monotonic() - started_ghidra, 2)
     status = av_status if av_flagged else "match" if signature or zip_known_signature(result) else "no_match"
     result.update(status=status, signature=signature, ghidra=ghidra, ghidra_notice=ghidra_notice, antivirus=antivirus)
     result.update(pe_state=pe_state, ghidra_state=ghidra_state, lookup_failed=bool(lookup_notice))

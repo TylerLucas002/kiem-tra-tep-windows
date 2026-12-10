@@ -235,7 +235,10 @@ def render_details(filename, result):
     render_check_table(result)
     if timings := result.get("timing_seconds"):
         startup_parallel = result.get("apk_startup_parallel")
-        labels = {"clamav": "ClamAV", "yara_sha256": "YARA và SHA-256 trong ZIP", "android": "Đọc APK", "llm": "AI", "total": "Tổng"}
+        labels = {
+            "clamav": "ClamAV", "yara_sha256": "YARA và SHA-256 trong ZIP", "android": "Đọc APK",
+            "ghidra": "Ghidra qua MCP", "llm": "AI", "total": "Tổng",
+        }
         antivirus = result.get("antivirus") or {}
         if antivirus.get("cached"):
             labels["clamav"] = "Tra kết quả ClamAV"

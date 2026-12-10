@@ -14,6 +14,8 @@ import zipfile
 from behaviors import CALL_SITE_APIS
 
 HERE = Path(__file__).resolve().parent
+SMALL_EXE_JVM_LIMIT = 1024 * 1024
+SMALL_EXE_JVM_OPTIONS = "-XX:TieredStopAtLevel=1 -XX:CICompilerCount=1 -XX:+UseSerialGC"
 GHIDRA_RELEASE = (
     "https://github.com/NationalSecurityAgency/ghidra/releases/download/Ghidra_12.2_build/ghidra_12.2_PUBLIC_20261016.zip",
     "2c2cd776db3c1f6a097ba418922378ac3649cadd5e844a6f5f088ae628a7be67",
@@ -87,6 +89,10 @@ def run_headless(samples, job, report, *, batch=False):
     if not launcher.is_file():
         raise RuntimeError("Ghidra Headless was not found.")
     env = dict(os.environ, GHIDRA_HEADLESS_MAXMEM="512M", GHIDRA_JAVA_OPTIONS="-Djava.awt.headless=true -XX:ActiveProcessorCount=2")
+    if (not batch and len(samples) == 1 and not env.get("GHIDRA_HEADLESS_JAVA_OPTIONS")
+            and samples[0].stat().st_size <= SMALL_EXE_JVM_LIMIT):
+        # Short-lived jobs benefit from less JIT compilation and fewer JVM threads.
+        env["GHIDRA_HEADLESS_JAVA_OPTIONS"] = SMALL_EXE_JVM_OPTIONS
     if java:
         env["JAVA_HOME"] = java
         env["PATH"] = str(Path(java) / "bin") + os.pathsep + env.get("PATH", "")
@@ -95,6 +101,7 @@ def run_headless(samples, job, report, *, batch=False):
     script = "ExportZipEvidence.java" if batch else "ExportHelloEvidence.java"
     command = [
         str(launcher), str(job), "inspection", "-import", *map(str, samples), "-readOnly",
+        *([] if batch else ["-loader", "PeLoader"]),
         "-analysisTimeoutPerFile", "10" if batch else "28", "-max-cpu", "2", "-log", str(job / "ghidra.log"),
         "-scriptPath", str(HERE / "ghidra_scripts"), "-postScript", script, str(report), monitored_imports,
     ]

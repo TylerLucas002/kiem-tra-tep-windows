@@ -53,6 +53,7 @@ class SampleReviewTests(TestCase):
         review.assert_called_once()
         self.assertEqual(result["ghidra_state"], "completed")
         self.assertIs(result["ghidra"], ghidra)
+        self.assertGreaterEqual(result["timing_seconds"]["ghidra"], 0)
 
     def test_concurrent_visits_share_running_review_and_can_run_again(self):
         finish = Event()
