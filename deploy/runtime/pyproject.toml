@@ -1,0 +1,11 @@
+[build-system]
+requires = ["setuptools>=75"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pe-review-runtime"
+version = "12.2.0"
+description = "Headless Ghidra runtime for the file scanner"
+
+[tool.setuptools]
+packages = ["pe_review_runtime"]

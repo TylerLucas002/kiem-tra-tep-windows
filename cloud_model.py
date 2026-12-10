@@ -5,7 +5,7 @@ import subprocess
 import tempfile
 from threading import Lock
 
-from ghidra_runtime import download, install_runtime
+from deploy.runtime.pe_review_runtime.install import download, install_runtime
 
 MODEL_NAME = "Qwen2.5-0.5B-Instruct · CPU Streamlit"
 REVIEW_MODEL_NAME = "Qwen2.5-1.5B-Instruct · CPU Streamlit"

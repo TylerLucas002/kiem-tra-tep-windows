@@ -7,7 +7,7 @@ from zipfile import BadZipFile, ZipFile
 
 import yara
 
-from ghidra_runtime import download
+from deploy.runtime.pe_review_runtime.install import download
 
 
 RELEASE = "20261206"

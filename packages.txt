@@ -4,3 +4,4 @@ clamav-freshclam
 libfontconfig1
 libgomp1
 libssl-dev
+openjdk-25-jdk-headless
