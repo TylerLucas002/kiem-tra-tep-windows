@@ -3,10 +3,16 @@
 import ast
 from io import BytesIO
 import json
-from pathlib import PurePath
+from pathlib import Path, PurePath
 import re
 import sys
 from tokenize import detect_encoding
+
+if __name__ == "__main__" and sys.flags.isolated:
+    # Only load the analysis module from the trusted application directory.
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from python_password_flow import trace_passwords
 
 
 PYTHON_SOURCE = "Đọc mã Python"
@@ -117,12 +123,20 @@ def scan_python(data):
             if len(warnings) == 3:
                 break
 
+    password_trace = trace_passwords(tree)
+    for flow in password_trace.get("flows", []):
+        if flow["scheme"] == "HTTP":
+            warning = f"Dòng {flow['send_line']} có đường gửi mật khẩu qua HTTP không mã hóa."
+            if warning not in warnings:
+                warnings.append(warning)
     detail = "Đã đọc cú pháp và kiểm tra các lời gọi Python nhận diện được."
+    if password_trace.get("flows"):
+        detail += " Có đường truyền dữ liệu mật khẩu tới lời gọi gửi yêu cầu mạng trong mã."
     if not warnings:
         detail += " Chưa khớp quy tắc cảnh báo Python đang dùng."
     capability = "Có thể " + ", ".join(item["description"] for item in observed) + "." if observed else ""
     return {"status": "suspicious" if warnings else "completed", "detail": detail,
-            "observations": observed, "warnings": warnings, "capability": capability}
+            "observations": observed, "warnings": warnings, "capability": capability, "password_trace": password_trace}
 
 
 if __name__ == "__main__":

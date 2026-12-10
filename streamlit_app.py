@@ -15,6 +15,7 @@ import streamlit as st
 from antivirus import fetch_eicar
 from behaviors import CANONICAL_NAMES, PLAIN_INDICATORS, import_call_sites
 from llm_review import MALWARE_TYPE_LABELS, VERDICT_LABELS
+from python_password_flow import password_flow_note
 from release_provenance import OCCT_DOCS, occt_purpose
 from sample_review import SAMPLE_NAME, WAIT_SECONDS, prepare_demo_runtime, start_sample_review
 from sandbox_demo import DEMO_FILE
@@ -222,6 +223,15 @@ def render_explanation(result):
     if capability is None:
         capability = "Chưa xác định được chức năng từ phần tệp đã đọc."
     st.text(plain_text(capability))
+    if trace := (result.get("python") or {}).get("password_trace"):
+        st.markdown("**Mật khẩu có thể được gửi đi đâu?**")
+        if flows := trace["flows"]:
+            for flow in flows:
+                st.text(password_flow_note(flow))
+        else:
+            st.text("Đã thấy chỗ nhập mật khẩu. Chưa lần ra lời gọi gửi mật khẩu trong phần mã nhận diện được.")
+        if trace["limited"]:
+            st.caption("Một số nhánh hoặc lời gọi chưa lần được.")
     st.markdown("**Web đã ghi nhận gì?**")
     rows = review_evidence(result) or [("Lượt kiểm tra", "Chưa có bằng chứng đủ rõ để tóm tắt.")]
     for source, detail in rows:
@@ -239,6 +249,12 @@ def render_details(filename, result):
         st.markdown("**Lời gọi tìm thấy trong mã Python**")
         for call in calls:
             st.text(f"Dòng {call['line']} · {call['api']} · Có thể {call['description']}.")
+    if flows := ((result.get("python") or {}).get("password_trace") or {}).get("flows"):
+        st.markdown("**Đường truyền dữ liệu mật khẩu trong mã**")
+        for flow in flows:
+            st.text(password_flow_note(flow))
+            if flow["request_line"] != flow["send_line"]:
+                st.caption(f"Tạo yêu cầu ở dòng {flow['request_line']}.")
     if timings := result.get("timing_seconds"):
         parallel_apk = result.get("apk_startup_parallel")
         parallel_exe = result.get("exe_demo_parallel")

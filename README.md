@@ -22,6 +22,8 @@ Khi web khởi động, YARA nạp thêm [YARA Forge Core 20261206](https://gith
 
 Với mã Python tải trực tiếp tới 512 KiB, web phân tích cú pháp trong tiến trình riêng, đọc các lời gọi nhận diện được và báo vị trí dòng. Web kiểm tra dấu hiệu mã động lấy dữ liệu từ nguồn ngoài mà không chạy tệp. Trong cùng lượt tải, YARA quét các mẫu script PowerShell, JavaScript và shell đã định nghĩa. Bảng kết quả ghi những bước đã chạy, bước quét chưa hoàn tất và định dạng chưa có bộ đọc sâu riêng.
 
+Với Python, bộ đọc lần từ lời gọi nhập mật khẩu qua các biến và hàm trong cùng tệp tới các thư viện HTTP phổ biến. Kết quả ghi dòng nhập, dòng gửi và tên miền khi xác định được trong mã. Địa chỉ tính khi chạy hoặc lời gọi ngoài phạm vi được ghi là chưa xác định. Web không chạy tệp, gửi mật khẩu hay gọi VirusTotal.
+
 Với APK phát hành công khai đã có trong danh mục, web có thể dùng lại kết quả ClamAV trong 10 phút khi SHA-256, dữ liệu nhận diện, trình quét và cấu hình trùng khớp. Web chỉ lưu lượt quét hoàn tất, chưa phát hiện mã độc và ghi rõ thời điểm quét gốc khi dùng lại. YARA, SHA-256 bên trong APK, phân tích Android và AI vẫn chạy cho từng lượt tải lên.
 
 Với lời gọi Android đã nhận diện, web lần ngược các bước hẹn giờ, chuyển luồng và đăng ký nút trong cùng DEX. Khi đọc được nút và xác định hộp thoại báo trước việc đặt lại dữ liệu, web giải thích ngữ cảnh đó cho AI. Kết quả chính trả lời **Có / Không** cho việc phát hiện mã độc trong lượt quét. Dấu hiệu cần xác minh, phần quét còn thiếu và mẫu thử vẫn có lời giải thích kèm theo.

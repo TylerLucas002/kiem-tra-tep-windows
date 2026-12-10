@@ -4,6 +4,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from llm_review import evidence_context
+from python_password_flow import password_flow_note
 from python_scan import MAX_SOURCE_BYTES, scan_python, source_language
 from scan_outcomes import detection_answer, review_gap
 from scan_service import check_upload
@@ -11,6 +12,66 @@ from yara_scan import match_content
 
 
 class PythonScanTests(TestCase):
+    def test_password_follows_local_methods_into_an_urllib_request(self):
+        data = b"""from getpass import getpass as ask
+from urllib.parse import urlencode
+from urllib.request import Request, build_opener
+BASE = 'http://login.example.invalid'
+class Client:
+    def __init__(self):
+        self.opener = build_opener()
+    def send(self, request):
+        return self.opener.open(request)
+    def login(self, password):
+        payload = urlencode([('pass', password)]).encode()
+        request = Request(f'{BASE}/private', data=payload, method='POST')
+        return self.send(request)
+client = Client()
+if not client.login(ask()):
+    print('could not log in')
+"""
+        result = scan_python(data)
+        self.assertEqual(result["status"], "suspicious")
+        self.assertEqual(result["password_trace"]["flows"], [{
+            "source_line": 15, "request_line": 12, "send_line": 9,
+            "host": "login.example.invalid", "scheme": "HTTP", "method": "POST",
+        }])
+        self.assertNotIn("/private", password_flow_note(result["password_trace"]["flows"][0]))
+
+    def test_requests_tracks_only_transmitted_values(self):
+        data = b"""from requests import post as send
+def authenticate(secret, host):
+    return send(host, json={'password': secret})
+password = input('Password: ')
+authenticate(password, 'https://accounts.example.invalid/path')
+send('https://other.example.invalid', timeout=password)
+"""
+        result = scan_python(data)
+        self.assertEqual(result["status"], "completed")
+        self.assertEqual([flow["host"] for flow in result["password_trace"]["flows"]], ["accounts.example.invalid"])
+
+    def test_reports_unresolved_host_without_inventing_a_destination(self):
+        data = b"""from getpass import getpass
+from os import getenv
+import httpx
+password = getpass()
+httpx.Client().post(getenv('LOGIN_URL'), data={'password': password})
+"""
+        flow, = scan_python(data)["password_trace"]["flows"]
+        self.assertIsNone(flow["host"])
+        self.assertIsNone(flow["scheme"])
+
+    def test_building_a_request_without_sending_does_not_count_as_a_flow(self):
+        data = b"""from getpass import getpass
+from urllib.request import Request
+import requests
+password = getpass()
+body = {'pass': password, 'note': 'hello'}
+Request('https://example.invalid', data=body)
+requests.post('https://example.invalid', data=body['note'])
+"""
+        self.assertEqual(scan_python(data)["password_trace"]["flows"], [])
+
     def test_source_observations_reach_the_review_without_a_malware_warning(self):
         data = b"from getpass import getpass as prompt\nfrom urllib.request import Request\nprompt()\nRequest('https://example.invalid')\n"
         with (
