@@ -127,7 +127,7 @@ class TestReviewGrounding(unittest.TestCase):
         )) as model:
             review, notice = generate_report(result, "")
         self.assertIsNone(notice)
-        self.assertTrue(model.call_args.kwargs["compact"])
+        self.assertTrue(model.call_args.kwargs["small_model"])
         self.assertEqual(review["evidence_ids"], ["AV", "FLAG1"])
         self.assertEqual(review["malware_type"], "unknown")
         self.assertIn("Khớp quy tắc thử EICAR", review["assessment"])
@@ -142,8 +142,32 @@ class TestReviewGrounding(unittest.TestCase):
         self.assertEqual(model.call_count, 2)
         self.assertEqual(review["model"], "main-test")
 
-        result["evidence"].append({"id": "GHIDRA", "detail": "Ghidra đã đọc tệp Windows bên trong ZIP."})
+        result["evidence"].append({"id": "ANDROID", "detail": "Đã đọc quyền Android."})
         self.assertIsNone(make_compact_review_request(evidence_context(result)))
+
+    def test_compact_ghidra_review_keeps_the_pe_warning_and_the_observed_capability(self):
+        pe = {"bits": 64, "api_names": [], "indicators": [SECTION_INDICATOR]}
+        ghidra = {"focus_basis": "main", "calls": ["GetSystemMetrics"], "imports": []}
+        result = {
+            "antivirus": {"status": "clear", "signature": None}, "signature": None, **pe,
+            "evidence": [{"id": "AV", "detail": ENGINE_MESSAGES["clear"]}] + observations(pe, ghidra, None),
+        }
+        response = {
+            "verdict": "suspicious", "supporting_evidence": "FLAG1", "secondary_evidence": "GHIDRA",
+            "capability_evidence": "GetSystemMetrics",
+        }
+        with patch("scan_service.request_review_model", return_value=(response, "main-test")) as model:
+            review, notice = generate_report(result, "")
+        self.assertIsNone(notice)
+        self.assertFalse(model.call_args.kwargs["small_model"])
+        schema = model.call_args.args[1]["properties"]
+        self.assertEqual(schema["secondary_evidence"]["enum"], ["GHIDRA"])
+        self.assertNotIn("explanation", schema)
+        self.assertEqual(review["evidence_ids"], ["AV", "FLAG1", "GHIDRA"])
+        self.assertEqual(review["supporting_evidence"], "FLAG1")
+        self.assertIn("Khi đọc cấu trúc tệp", review["assessment"])
+        self.assertNotIn("GetSystemMetrics", review["assessment"])
+        self.assertIn("đọc kích thước màn hình", review["capability"])
 
     def test_public_hash_category_requires_sha_evidence(self):
         signature = {"simulated": False, "type": "Ransomware", "description": "Đối chiếu mẫu đã công bố."}

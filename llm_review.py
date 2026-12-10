@@ -297,24 +297,34 @@ def make_apk_release_request(summary):
 
 def make_compact_review_request(context):
     sources = sorted(context.finding_sources)
+    with_ghidra = "GHIDRA" in context.facts
+    expected_facts = {"AV", "GHIDRA", *context.capabilities} if with_ghidra else {"AV"}
     if (
-        context.verdicts != ["suspicious", "inconclusive"] or context.type_sources or context.capabilities
+        context.verdicts != ["suspicious", "inconclusive"] or context.type_sources
         or not 1 <= len(sources) <= 3 or not all(code.startswith("FLAG") for code in sources)
-        or context.facts.keys() - context.finding_sources != {"AV"}
+        or (context.capabilities and not with_ghidra)
+        or context.facts.keys() - context.finding_sources != expected_facts
     ):
         return None
-    messages = [
-        {"role": "system", "content": (
-            "Chọn mức cảnh báo từ dữ liệu tĩnh. Nếu FLAG ghi nhận một dấu hiệu hoặc một quy tắc đã khớp, "
-            "chọn suspicious kể cả khi ClamAV mới quét một phần. Chỉ chọn inconclusive nếu FLAG không đủ rõ. "
-            "Chọn mã FLAG làm căn cứ chính. Trả JSON."
-        )},
-        {"role": "user", "content": json.dumps(context.facts, ensure_ascii=False, separators=(",", ":"))},
-    ]
+    instructions = (
+        "Chọn mức cảnh báo từ dữ liệu tĩnh. Nếu FLAG ghi nhận một dấu hiệu hoặc một quy tắc đã khớp, "
+        "chọn suspicious kể cả khi ClamAV mới quét một phần. Chỉ chọn inconclusive nếu FLAG không đủ rõ. "
+        "Chọn mã FLAG làm căn cứ chính. Trả JSON."
+    )
     properties = {
         "verdict": {"type": "string", "enum": context.verdicts},
         "supporting_evidence": {"type": "string", "enum": sources},
     }
+    if with_ghidra:
+        instructions += " Dẫn GHIDRA làm căn cứ phụ. Các hàm đã đọc chỉ cho biết khả năng của tệp."
+        properties["secondary_evidence"] = {"type": "string", "enum": context.secondary_sources}
+        if context.capabilities:
+            instructions += " Chọn một mã hàm đã quan sát để giải thích tệp có thể làm gì."
+            properties["capability_evidence"] = {"type": "string", "enum": list(context.capabilities)}
+    messages = [
+        {"role": "system", "content": instructions},
+        {"role": "user", "content": json.dumps(context.facts, ensure_ascii=False, separators=(",", ":"))},
+    ]
     return messages, {"type": "object", "properties": properties, "required": list(properties), "additionalProperties": False}
 
 

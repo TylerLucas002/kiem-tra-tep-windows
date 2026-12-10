@@ -183,7 +183,7 @@ def recommended_action(result, review=None):
     return "Nếu chưa biết tệp đến từ đâu, hãy hỏi người gửi hoặc kiểm tra lại nơi tải trước khi mở."
 
 
-def request_review_model(messages, schema, api_key, ollama_url, *, max_tokens=None, compact=False):
+def request_review_model(messages, schema, api_key, ollama_url, *, max_tokens=None, small_model=False):
     if api_key or ollama_url:
         return request_provider(messages, schema, api_key, ollama_url)
     if platform.system() != "Linux" or platform.machine() != "x86_64":
@@ -191,7 +191,7 @@ def request_review_model(messages, schema, api_key, ollama_url, *, max_tokens=No
     if not runtime_slot.acquire(timeout=3):
         raise RuntimeError("The CPU is busy processing another Ghidra or LLM request.")
     try:
-        return run_model(messages, schema, narrative=not compact, max_tokens=64 if compact else max_tokens)
+        return run_model(messages, schema, narrative=not small_model, max_tokens=max_tokens)
     finally:
         runtime_slot.release()
 
@@ -216,14 +216,21 @@ def draft_apk_explanation(result, api_key, ollama_url):
 def try_compact_review(context):
     if not (request := make_compact_review_request(context)):
         return None
+    with_ghidra = "GHIDRA" in context.facts
     try:
-        report, model = request_review_model(*request, "", "", compact=True)
+        report, model = request_review_model(*request, "", "", small_model=not with_ghidra,
+                                             max_tokens=96 if with_ghidra else 64)
         if report is not None:
-            review = validate_review({
+            decision = {
                 "verdict": report["verdict"], "supporting_evidence": report["supporting_evidence"],
-                "malware_type": "unknown", "secondary_evidence": "none",
-            }, context)
-            return review, model
+                "malware_type": "unknown", "secondary_evidence": report["secondary_evidence"] if with_ghidra else "none",
+            }
+            if with_ghidra and context.capabilities:
+                capability = report["capability_evidence"]
+                if capability not in context.capabilities:
+                    raise ValueError("Capability was not observed")
+                decision["capability_evidence"] = capability
+            return validate_review(decision, context), model
     except REVIEW_ERRORS as error:
         logger.info("Compact review failed (%s); retrying with the main model", type(error).__name__)
     return None
