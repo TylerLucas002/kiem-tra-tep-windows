@@ -1,5 +1,5 @@
 import asyncio
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, InvalidStateError, ThreadPoolExecutor
 from datetime import timedelta
 import hashlib
 from io import BytesIO
@@ -21,7 +21,7 @@ from mcp.client.stdio import stdio_client
 from mcp.types import TextContent
 
 from android_vm_report import ANDROID_RUN_LABEL, load_android_run
-from antivirus import prepare_clamav, scan_antivirus
+from antivirus import prepare_clamav, scan_antivirus, select_database
 from apk_scan import APK_SCAN_SECONDS, APP_STORE_RELEASES, apk_installation_context
 from behaviors import ghidra_indicators, observations, warning_reasons, zip_known_signature
 from cloud_model import REVIEW_TOKENS, run_model
@@ -36,7 +36,7 @@ from scan_limits import (
     MAX_UPLOAD_BYTES, MAX_UPLOAD_MB, MAX_ZIP_PE_FILES, MIB,
 )
 from scan_outcomes import antivirus_detail, provenance_rows
-from signatures import ZIP_BOMB_TYPE
+from signatures import EXE_REVIEW_DEMO_SHA256, ZIP_BOMB_TYPE
 from storage import DB_PATH, lookup_signature, lookup_signatures, prepare_store, published_zip_bomb
 from windows_vm_report import WINDOWS_DEMO_SHA256, load_windows_demo_report
 from yara_scan import scan_with_yara
@@ -47,43 +47,58 @@ logger = logging.getLogger(__name__)
 runtime_slot = Lock()
 clamav_scan_slot = Lock()
 clamav_preload = None
-startup_scan_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="startup-apk-scan")
+clamav_preload_profile = None
+startup_scan_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="startup-clamav-scan")
 GROQ_MODEL = "openai/gpt-oss-20b"
 REVIEW_ERRORS = (OSError, RuntimeError, subprocess.SubprocessError, KeyError, IndexError, AttributeError, TypeError, ValueError)
 
 
 def start_clamav_preload(executor):
-    global clamav_preload
-    clamav_preload = executor.submit(preload_clamav)
+    global clamav_preload, clamav_preload_profile
+    clamav_preload_profile = Future()
+    clamav_preload = executor.submit(preload_clamav, clamav_preload_profile)
 
 
-def preload_clamav():
+def preload_clamav(profile):
     started = monotonic()
     logger.info("Preparing ClamAV signatures at startup")
     try:
-        if prepare_clamav():
+        database, _ = select_database(loading_at_startup=True)
+        if not database:
+            return
+        # While the first file is being selected, let its scan choose the matching signature profile.
+        try:
+            detect_pua = profile.result(timeout=6)
+        except TimeoutError:
+            detect_pua = False
+        if prepare_clamav(database, detect_pua=detect_pua):
             logger.info("Prepared ClamAV signatures at startup in %.1fs", monotonic() - started)
     except (OSError, subprocess.SubprocessError) as error:
         logger.warning("ClamAV signature preload failed (%s)", type(error).__name__)
 
 
-def scan_with_clamav(sample, digest, *, extended=False, detect_pua=False, parallel_apk=False):
+def scan_with_clamav(sample, digest, *, extended=False, detect_pua=False, overlap_analysis=False):
     started = monotonic()
     wait = 0
     if (preload := clamav_preload) is not None and not preload.done():
+        if (profile := clamav_preload_profile) is not None:
+            try:
+                profile.set_result(detect_pua)
+            except InvalidStateError:
+                pass
         preload.result()
         wait = monotonic() - started
     antivirus = {"engine": "ClamAV", "status": "unavailable", "signature": None, "database_checked_at": None, "reason": "runtime"}
     if clamav_scan_slot.acquire(timeout=12):
         try:
-            if parallel_apk or runtime_slot.acquire(timeout=12):
+            if overlap_analysis or runtime_slot.acquire(timeout=12):
                 try:
                     antivirus = scan_antivirus(
                         sample, digest, extended=extended, detect_pua=detect_pua,
                         prefer_resident=platform.system() == "Linux" and not extended,
                     )
                 finally:
-                    if not parallel_apk:
+                    if not overlap_analysis:
                         runtime_slot.release()
         finally:
             clamav_scan_slot.release()
@@ -501,11 +516,12 @@ def scan_staged_file(
     timings = {}
     early_apk = None
     apk_draft = None
+    early_ghidra = None
     if (digest in APP_STORE_RELEASES and not looks_like_pe and signature is None and not lookup_notice
             and clamav_preload is not None and not clamav_preload.done()):
         # A pinned official APK can be read while ClamAV loads. Its draft only explains the app's purpose.
         early_apk = scan_result(size, digest)
-        startup_scan = startup_scan_executor.submit(scan_with_clamav, sample, digest, parallel_apk=True)
+        startup_scan = startup_scan_executor.submit(scan_with_clamav, sample, digest, overlap_analysis=True)
         try:
             zip_candidates = collect_content_evidence(
                 sample, early_apk, db_path, timings, progress, looks_like_pe=False, av_flagged=False,
@@ -517,6 +533,21 @@ def scan_staged_file(
             # Finish scanning before the caller removes the staged file, even if APK analysis failed.
             antivirus, av_timings = startup_scan.result()
         timings.update(av_timings)
+    elif looks_like_pe and not verify_publisher and digest == EXE_REVIEW_DEMO_SHA256 and signature is None:
+        if progress:
+            progress("ClamAV và Ghidra qua MCP đang kiểm tra tệp mẫu…")
+        # The exact bundled example is benign. Other EXEs still go through ClamAV first.
+        startup_scan = startup_scan_executor.submit(
+            scan_with_clamav, sample, digest, detect_pua=True, overlap_analysis=True,
+        )
+        try:
+            ghidra_started = monotonic()
+            early_ghidra = read_ghidra(sample)
+            timings["ghidra"] = round(monotonic() - ghidra_started, 2)
+        finally:
+            antivirus, av_timings = startup_scan.result()
+        timings.update(av_timings)
+        result["exe_demo_parallel"] = True
     release = None
     if verify_publisher and looks_like_pe and size >= CLAMAV_EXTENDED_MIN_BYTES and signature is None:
         if progress:
@@ -525,12 +556,13 @@ def scan_staged_file(
         if release["status"] == "matched":
             result.update(winget=release, authenticode=verify_authenticode(sample))
     extended_scan = verified_release(result)
-    if progress and early_apk is None:
+    antivirus_started = early_apk is not None or early_ghidra is not None
+    if progress and not antivirus_started:
         if extended_scan:
             progress(f"ClamAV đang quét kỹ bộ cài đã xác minh. Bước quét có tối đa {CLAMAV_EXTENDED_SCAN_SECONDS // 60} phút…")
         else:
             progress("ClamAV đang quét virus. Lần đầu có thể mất thêm thời gian để tải dữ liệu nhận diện…")
-    if early_apk is None:
+    if not antivirus_started:
         antivirus, av_timings = scan_with_clamav(
             sample, digest, extended=extended_scan, detect_pua=looks_like_pe and size <= MAX_PE_ANALYSIS_BYTES,
         )
@@ -581,11 +613,14 @@ def scan_staged_file(
         ghidra_state = "limited"
         ghidra_notice = f"Ghidra và bước đọc các hàm Windows áp dụng cho tệp tối đa {MAX_PE_ANALYSIS_MB} MB."
     elif result["bits"]:
-        if progress:
-            progress("Đang đọc thêm cấu trúc chương trình Windows…")
-        started_ghidra = monotonic()
-        ghidra, ghidra_notice = read_ghidra(sample)
-        timings["ghidra"] = round(monotonic() - started_ghidra, 2)
+        if early_ghidra and early_ghidra[0] is not None:
+            ghidra, ghidra_notice = early_ghidra
+        else:
+            if progress:
+                progress("Đang đọc thêm cấu trúc chương trình Windows…")
+            started_ghidra = monotonic()
+            ghidra, ghidra_notice = read_ghidra(sample)
+            timings["ghidra"] = round(timings.get("ghidra", 0) + monotonic() - started_ghidra, 2)
         ghidra_state = "completed" if ghidra else "failure"
         if ghidra_notice == "Ghidra qua MCP hết thời gian phân tích.":
             ghidra_state = "timeout"

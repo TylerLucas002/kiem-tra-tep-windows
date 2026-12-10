@@ -3,6 +3,7 @@ from dataclasses import dataclass
 
 TROJAN_DEMO_FILE = "demo_trojan.exe"
 TROJAN_DEMO_LABEL = "DEMO-02"
+EXE_REVIEW_DEMO_SHA256 = "9c2dc6ee755ea8bf01029b4d3a226e5dd190f6e099e2800c9441595e2bcd9272"
 ZIP_BOMB_TYPE = "ZipBomb"
 
 

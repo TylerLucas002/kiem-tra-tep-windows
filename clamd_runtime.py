@@ -126,10 +126,10 @@ class ClamdRuntime:
         self.idle_timer.daemon = True
         self.idle_timer.start()
 
-    def prepare(self, executable, database, identity):
+    def prepare(self, executable, database, identity, *, detect_pua=False):
         with self.lock:
             try:
-                self._ensure_running(executable, database, identity)
+                self._ensure_running(executable, database, identity, detect_pua=detect_pua)
             except OSError:
                 self._close()
                 raise

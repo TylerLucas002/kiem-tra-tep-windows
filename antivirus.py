@@ -113,13 +113,12 @@ def clamd_identity(scanner, database, *, detect_pua=False):
         return None
 
 
-def prepare_clamav():
+def prepare_clamav(database, *, detect_pua=False):
     daemon = shutil.which("clamd")
     if not daemon:
         return False
-    database, _ = select_database(loading_at_startup=True)
-    if database and (identity := clamd_identity(daemon, database)) is not None:
-        clamd.prepare(daemon, database, identity)
+    if database and (identity := clamd_identity(daemon, database, detect_pua=detect_pua)) is not None:
+        clamd.prepare(daemon, database, identity, detect_pua=detect_pua)
         return True
     return False
 
