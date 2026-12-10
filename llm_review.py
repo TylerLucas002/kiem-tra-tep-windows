@@ -318,7 +318,7 @@ def make_compact_review_request(context):
     if with_ghidra:
         instructions += " Dẫn GHIDRA làm căn cứ phụ. Các hàm đã đọc chỉ cho biết khả năng của tệp."
         properties["secondary_evidence"] = {"type": "string", "enum": context.secondary_sources}
-        if context.capabilities:
+        if len(context.capabilities) > 1:
             instructions += " Chọn một mã hàm đã quan sát để giải thích tệp có thể làm gì."
             properties["capability_evidence"] = {"type": "string", "enum": list(context.capabilities)}
     messages = [

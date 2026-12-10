@@ -154,7 +154,6 @@ class TestReviewGrounding(unittest.TestCase):
         }
         response = {
             "verdict": "suspicious", "supporting_evidence": "FLAG1", "secondary_evidence": "GHIDRA",
-            "capability_evidence": "GetSystemMetrics",
         }
         with patch("scan_service.request_review_model", return_value=(response, "main-test")) as model:
             review, notice = generate_report(result, "")
@@ -162,6 +161,7 @@ class TestReviewGrounding(unittest.TestCase):
         self.assertFalse(model.call_args.kwargs["small_model"])
         schema = model.call_args.args[1]["properties"]
         self.assertEqual(schema["secondary_evidence"]["enum"], ["GHIDRA"])
+        self.assertNotIn("capability_evidence", schema)
         self.assertNotIn("explanation", schema)
         self.assertEqual(review["evidence_ids"], ["AV", "FLAG1", "GHIDRA"])
         self.assertEqual(review["supporting_evidence"], "FLAG1")

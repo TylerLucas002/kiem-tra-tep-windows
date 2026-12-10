@@ -1,3 +1,4 @@
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
@@ -76,10 +77,17 @@ def find_runtime():
     root = Path(os.environ.get("PE_RUNTIME_ROOT", Path.home() / ".cache/pe-review/runtime"))
     root.mkdir(parents=True, exist_ok=True)
     java, ghidra = root / "temurin-25.0.5.1", root / "ghidra-12.2"
-    with (root / ".install.lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        install_runtime(java, JAVA_RELEASE, zipped=False)
-        install_runtime(ghidra, GHIDRA_RELEASE, zipped=True)
+    if not (java.is_dir() and ghidra.is_dir()):
+        with (root / ".install.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            if not java.is_dir() and not ghidra.is_dir():
+                with ThreadPoolExecutor(max_workers=2, thread_name_prefix="ghidra-install") as executor:
+                    java_install = executor.submit(install_runtime, java, JAVA_RELEASE, zipped=False)
+                    install_runtime(ghidra, GHIDRA_RELEASE, zipped=True)
+                    java_install.result()
+            else:
+                install_runtime(java, JAVA_RELEASE, zipped=False)
+                install_runtime(ghidra, GHIDRA_RELEASE, zipped=True)
     return ghidra, str(java)
 
 

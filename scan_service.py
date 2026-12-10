@@ -68,7 +68,7 @@ def preload_clamav(profile):
             return
         # While the first file is being selected, let its scan choose the matching signature profile.
         try:
-            detect_pua = profile.result(timeout=6)
+            detect_pua = profile.result(timeout=1)
         except TimeoutError:
             detect_pua = False
         if prepare_clamav(database, detect_pua=detect_pua):
@@ -240,7 +240,9 @@ def try_compact_review(context):
                 "verdict": report["verdict"], "supporting_evidence": report["supporting_evidence"],
                 "malware_type": "unknown", "secondary_evidence": report["secondary_evidence"] if with_ghidra else "none",
             }
-            if with_ghidra and context.capabilities:
+            if with_ghidra and len(context.capabilities) == 1:
+                decision["capability_evidence"] = next(iter(context.capabilities))
+            elif with_ghidra and context.capabilities:
                 capability = report["capability_evidence"]
                 if capability not in context.capabilities:
                     raise ValueError("Capability was not observed")
