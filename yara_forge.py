@@ -22,12 +22,15 @@ rules_future = None
 
 
 def prepare_rules():
+    started = monotonic()
     with TemporaryDirectory(prefix="yara-forge-") as directory:
         package = Path(directory) / "core.zip"
         download(package, RELEASE_URL, RELEASE_SHA256)
         with ZipFile(package) as archive:
             rules = archive.read(RULES_MEMBER).decode("utf-8")
-    return yara.compile(source=rules, includes=False)
+    compiled = yara.compile(source=rules, includes=False)
+    logger.info("Loaded YARA Forge Core %s (%s rules) in %.1fs", RELEASE, RULE_COUNT, monotonic() - started)
+    return compiled
 
 
 def start_preload(executor):

@@ -3,3 +3,4 @@ clamav-daemon
 clamav-freshclam
 libfontconfig1
 libgomp1
+libssl-dev

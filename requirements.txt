@@ -4,7 +4,9 @@ mcp==1.30.0
 PyYAML==6.0.3
 signify==0.9.3
 unicorn==2.1.4
-yara-python==4.5.4
+# Compile with libssl-dev on Linux so Forge rules can read PE signatures.
+yara-python @ https://files.pythonhosted.org/packages/51/38/347d1fcde4edabd338d5872ca5759ccfb95ff1cf5207dafded981fd08c4f/yara_python-4.5.4.tar.gz#sha256=4c682170f3d5cb3a73aa1bd0dc9ab1c0957437b937b7a83ff6d7ffd366415b9c ; sys_platform == "linux"
+yara-python==4.5.4 ; sys_platform != "linux"
 apkInspector==1.4.0
 pyelftools==0.33
 # PyPI's oscrypto cannot load recent OpenSSL 3.0.x versions on Streamlit.
