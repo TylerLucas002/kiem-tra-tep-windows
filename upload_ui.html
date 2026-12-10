@@ -8,9 +8,41 @@
     background: radial-gradient(ellipse 47rem 24rem at 50% 0, #e2f1e9, transparent), #f5f9f7;
   }
   [data-testid="stMainBlockContainer"] {
-    max-width: 47rem;
-    padding-top: clamp(3.75rem, 6vw, 4.5rem);
+    max-width: 88rem;
+    padding: clamp(3.75rem, 6vw, 4.5rem) clamp(1rem, 3vw, 2.25rem) 3rem;
   }
+  .st-key-history_page { max-width: 47rem; margin-inline: auto; }
+  [data-testid="stMainBlockContainer"]:has(.st-key-history_page) .st-key-page_intro {
+    max-width: 47rem;
+    margin-inline: auto;
+  }
+  .st-key-scan_layout {
+    display: grid;
+    grid-template: "guide scan recent" / minmax(0, 1fr) minmax(0, 2.5fr) minmax(0, 1fr);
+    align-items: start;
+    gap: clamp(0.85rem, 1.5vw, 1.25rem);
+  }
+  .st-key-scan_layout > * { min-width: 0; }
+  .st-key-scan_layout > :is(.st-key-scan_core, :has(> .st-key-scan_core)) { grid-area: scan; }
+  .st-key-scan_layout > :is(.st-key-scan_guide, :has(> .st-key-scan_guide)) { grid-area: guide; }
+  .st-key-scan_layout > :is(.st-key-scan_recent, :has(> .st-key-scan_recent)) { grid-area: recent; }
+  :is(.st-key-scan_guide, .st-key-scan_recent) h3 {
+    font-size: 1.07rem;
+    line-height: 1.4;
+    padding-block: 0;
+  }
+  .st-key-scan_guide [data-testid="stMarkdownContainer"] p {
+    font-size: .9rem;
+    line-height: 1.5;
+  }
+  .st-key-scan_recent [data-testid="stButton"] button {
+    justify-content: flex-start;
+    min-height: 2.75rem;
+    text-align: left;
+    background: var(--scan-soft);
+  }
+  .st-key-scan_recent [data-testid="stButton"] p { overflow-wrap: anywhere; }
+  .st-key-scan_recent [data-testid="stCaptionContainer"] { margin-top: .3rem; }
   .st-key-app_brand {
     background: linear-gradient(115deg, #143d38, #186252);
     border-radius: 1rem;
@@ -29,12 +61,12 @@
   .st-key-page_intro [role="radiogroup"] { max-width: 21rem; }
   .st-key-page_intro [role="radiogroup"] button { flex: 1; min-height: 2.75rem; min-width: 0; }
 
-  :is(.st-key-scan_core, .st-key-history_page) [data-testid="stCaptionContainer"] {
+  :is(.st-key-scan_core, .st-key-history_page, .st-key-scan_guide, .st-key-scan_recent) [data-testid="stCaptionContainer"] {
     color: #4a6259;
     opacity: 1;
   }
 
-  :is(.st-key-upload_card, .st-key-result_card) {
+  :is(.st-key-upload_card, .st-key-result_card, .st-key-scan_guide, .st-key-scan_recent) {
     background: var(--scan-surface);
     border-color: var(--scan-border);
     border-radius: 1rem;
@@ -109,8 +141,15 @@
     outline-offset: 2px;
   }
 
+  @media (max-width: 58rem) {
+    [data-testid="stMainBlockContainer"] { max-width: 49rem; }
+    .st-key-scan_layout {
+      grid-template: "scan scan" "guide recent" / repeat(2, minmax(0, 1fr));
+    }
+  }
   @media (max-width: 35rem) {
     [data-testid="stMainBlockContainer"] { padding: 3.6rem 0.85rem 3rem; }
+    .st-key-scan_layout { grid-template: "scan" "guide" "recent" / minmax(0, 1fr); }
     .st-key-app_brand h1 { font-size: clamp(1.25rem, 5.8vw, 1.75rem); }
     .st-key-page_intro [role="radiogroup"] { max-width: none; width: 100%; }
     .st-key-upload_card [data-testid="stFileUploaderDropzone"] { align-items: stretch; flex-direction: column; }

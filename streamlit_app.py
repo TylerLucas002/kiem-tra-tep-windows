@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import secrets
 import sqlite3
+import string
 from time import monotonic
 
 import streamlit as st
@@ -17,7 +18,7 @@ from llm_review import MALWARE_TYPE_LABELS, VERDICT_LABELS
 from release_provenance import OCCT_DOCS, occt_purpose
 from sample_review import SAMPLE_NAME, WAIT_SECONDS, prepare_demo_runtime, start_sample_review
 from sandbox_demo import DEMO_FILE
-from scan_limits import MAX_DIRECT_UPLOAD_MB, MAX_UPLOAD_BYTES, MAX_UPLOAD_MB, MAX_ZIP_PE_FILES, UPLOAD_PART_BYTES
+from scan_limits import MAX_DIRECT_UPLOAD_MB, MAX_UPLOAD_BYTES, MAX_UPLOAD_MB, UPLOAD_PART_BYTES
 from scan_outcomes import CHECK_LABELS, LIMITED_CHECKS, detection_answer, review_evidence, review_gap, scan_rows, scan_summary
 from scan_service import check_upload, generate_report, known_zip_bomb_result, scan_staged_file
 from signatures import FAMILY_DEMOS, MALWARE_FAMILIES, TROJAN_DEMO_FILE, ZIP_BOMB_TYPE
@@ -44,6 +45,7 @@ MORE_SAMPLES = {
     },
 }
 LOCAL_TIME = timezone(timedelta(hours=7))
+FILENAME_ESCAPES = str.maketrans({character: f"\\{character}" for character in string.punctuation})
 LARGE_UPLOAD = st.components.v2.component(
     "large_upload",
     html="""<div data-large-upload>
@@ -641,9 +643,6 @@ def render_scan(visitor):
             st.divider()
             st.markdown("**Tìm trong danh sách mã độc đã biết**")
             render_published_lookup()
-    with st.expander("Web kiểm tra như thế nào?"):
-        render_scan_guide()
-
     with results:
         staged = st.session_state.get("large_staging")
         if staged and staged.received == staged.size:
@@ -673,6 +672,8 @@ def render_scan(visitor):
                 st.session_state["sample_view_deadline"] = monotonic() + WAIT_SECONDS
             else:
                 run_scan(data, filename, visitor)
+        if notice := st.session_state.pop("recent_scan_notice", None):
+            st.warning(notice)
         if notice := st.session_state.get("sample_review_notice"):
             st.warning(notice)
             if "sample_review" in st.session_state and st.button("Xem lại trạng thái"):
@@ -691,13 +692,46 @@ def scan_time_label(row):
 
 
 def render_scan_guide():
+    st.subheader("Web quét thế nào?", icon=":material/policy:", anchor=False)
     st.markdown(
-        "- **ClamAV** quét tìm dấu hiệu mã độc.\n"
-        "- **YARA** tìm dấu hiệu trong PDF, tài liệu Office và lệnh PowerShell. Với ZIP, web quét và đối chiếu SHA-256 theo lô 64 tệp.\n"
-        "- **APK Android** được đọc riêng để xem quyền khai báo và các chức năng được tham chiếu trong mã.\n"
-        f"- **Ghidra qua MCP** đọc tối đa {MAX_ZIP_PE_FILES} tệp Windows trong cùng một lượt ZIP.\n"
-        "- **AI** giải thích kết quả dựa trên dữ liệu đã đọc."
+        "**Quét tệp.** ClamAV và YARA tìm dấu hiệu mã độc trong nội dung.\n\n"
+        "**Đọc thêm.** Ghidra xem mã Windows. Web cũng đọc quyền của APK và kiểm tra tệp bên trong ZIP.\n\n"
+        "**Giải thích.** AI tóm tắt những gì tìm thấy và cho biết còn thiếu căn cứ gì."
     )
+    st.caption("Web chỉ đọc tệp khi quét.")
+
+
+def open_recent_scan(scan_id):
+    try:
+        if saved := load_scan(st.session_state["visitor"], scan_id):
+            clear_result()
+            st.session_state["scan_result"] = saved
+            return
+    except (sqlite3.Error, OSError):
+        pass
+    st.session_state["recent_scan_notice"] = "Chưa mở lại được kết quả đã lưu."
+
+
+def render_recent_scans(visitor):
+    st.subheader("Tệp quét gần đây", icon=":material/history:", anchor=False)
+    try:
+        prepare_store()
+        rows = list_scans(visitor)[:3]
+    except (sqlite3.Error, OSError):
+        st.caption("Chưa tải được danh sách. Hãy thử lại sau.")
+        return
+    if not rows:
+        st.caption("Các tệp sẽ hiện ở đây sau lần quét đầu tiên.")
+        return
+
+    for row in rows:
+        filename = " ".join(row["filename"].split()).translate(FILENAME_ESCAPES) or "Tệp chưa đặt tên"
+        with st.container(gap=None):
+            st.button(
+                filename, key=f"recent_scan_{row['id']}", icon=":material/description:",
+                width="stretch", on_click=open_recent_scan, args=(row["id"],),
+            )
+            st.caption(scan_time_label(row))
 
 
 def render_history(visitor):
@@ -756,8 +790,13 @@ with st.container(key="page_intro"):
         default="Kiểm tra tệp", required=True, label_visibility="collapsed", width="stretch",
     )
 if view == "Kiểm tra tệp":
-    with st.container(key="scan_core"):
-        render_scan(visitor)
+    with st.container(key="scan_layout"):
+        with st.container(key="scan_core"):
+            render_scan(visitor)
+        with st.container(border=True, key="scan_guide", gap="small"):
+            render_scan_guide()
+        with st.container(border=True, key="scan_recent", gap="small"):
+            render_recent_scans(visitor)
 else:
     with st.container(key="history_page"):
         render_history(visitor)
