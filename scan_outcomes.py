@@ -3,7 +3,7 @@ from antivirus import CLAMAV_LIMIT_REASONS, ENGINE_MESSAGES
 from apk_scan import APK_SOURCE
 from behaviors import (
     DEBUG_NETWORK_LAUNCH_INDICATOR, DOWNLOAD_LAUNCH_INDICATOR, FORGE_SOURCE, PROCESS_INDICATOR,
-    SECTION_INDICATOR, YARA_SOURCE, focused_ghidra_detail, zip_ghidra_warnings, zip_known_signature,
+    SECTION_INDICATOR, YARA_SOURCE, focused_ghidra_detail, installer_signature_match, zip_ghidra_warnings, zip_known_signature,
 )
 from python_scan import PYTHON_SOURCE
 from release_provenance import occt_purpose
@@ -44,7 +44,7 @@ SHORT_FINDINGS = {
 EVIDENCE_LABELS = {
     "SHA": "Dấu vân tay tệp", "GHIDRA": "Ghidra qua MCP", "PE": "Cấu trúc tệp",
     "CERT": "Chữ ký số", "WINGET": "Nguồn WinGet", "ZIP_SHA": "Chữ ký SHA-256 trong ZIP", "ANDROID": APK_SOURCE,
-    "PYTHON": PYTHON_SOURCE,
+    "PYTHON": PYTHON_SOURCE, "INSTALLER": "Quét tệp trong bộ cài", "INSTALLER_SHA": "SHA-256 trong bộ cài",
 }
 AV_FINDINGS = {
     "clear": "Đã quét và chưa phát hiện mã độc.",
@@ -100,6 +100,10 @@ def scan_summary(result):
             "error", "Phát hiện tệp nguy hiểm trong ZIP",
             f"Một tệp bên trong khớp dấu vân tay mẫu {member_signature['family']} đã biết.", "Đừng mở tệp ZIP.",
         )
+    if match := installer_signature_match(result):
+        index, member_signature = match
+        name = result["installer"]["members"][index - 1]["name"]
+        return "error", "Phát hiện tệp nguy hiểm trong bộ cài", f"{name} khớp mẫu {member_signature['family']} đã biết.", "Đừng mở tệp."
     if status == "pua":
         return "warning", "Ứng dụng cần xem xét", antivirus_detail(antivirus), "Khoan mở. Hãy kiểm tra nguồn tải."
     if signature and signature["simulated"]:
@@ -124,6 +128,10 @@ def scan_summary(result):
         if index := first.get("zip_member_index"):
             detail = f"{result['zip_members'][index - 1]['name']} · {first['detail']}"
         return "warning", "Cần kiểm tra thêm", detail, "Khoan mở. Hãy kiểm tra nguồn gửi."
+    if findings := (result.get("installer") or {}).get("findings"):
+        first = findings[0]
+        name = result["installer"]["members"][first["installer_member_index"] - 1]["name"]
+        return "warning", "Cần kiểm tra thêm", f"{name} · {first['detail']}", "Khoan mở. Hãy kiểm tra nguồn tải."
     apk = result.get("apk") or {}
     if apk.get("warnings"):
         return "warning", "Cần kiểm tra thêm", apk["warnings"][0], "Khoan cài. Hãy kiểm tra nguồn tải."
@@ -221,16 +229,18 @@ def review_evidence(result):
     if not cited:
         cited = [
             code for code, item in facts.items()
-            if code in {"ZIP_SHA", "ANDROID", "PYTHON"} or (
+            if code in {"ZIP_SHA", "INSTALLER_SHA", "INSTALLER", "ANDROID", "PYTHON"} or (
                 code.startswith("FLAG") and (
                     item.get("label") in {YARA_SOURCE, FORGE_SOURCE, APK_SOURCE, PYTHON_SOURCE}
                     or (result.get("ghidra_member") and item.get("label") == "Ghidra qua MCP")
-                    or "zip_member_index" in item
+                    or "zip_member_index" in item or "installer_member_index" in item
                 )
             )
         ]
         cited.append("AV")
-    primary = report.get("supporting_evidence") or next((code for code in cited if code == "ZIP_SHA" or code.startswith("FLAG")), None)
+    primary = report.get("supporting_evidence") or next(
+        (code for code in cited if code in {"ZIP_SHA", "INSTALLER_SHA"} or code.startswith("FLAG")), None,
+    )
     if primary is None:
         primary = next((code for code in ("ANDROID", "PYTHON") if code in cited), None)
     codes = dict.fromkeys((primary, "AV", *cited))
@@ -265,6 +275,11 @@ def review_evidence(result):
                     or (label == APK_SOURCE and summary.startswith("Thư viện .so thứ "))
                 ):
                     summary += " — " + finding.partition(". ")[0]
+            if index := item.get("installer_member_index"):
+                member = result["installer"]["members"][index - 1]
+                summary = f"{member['name']} · {detail.partition('. ')[2] or detail}"
+            elif code == "INSTALLER":
+                summary = detail
             rows.append((label, SHORT_FINDINGS.get(detail, summary)))
         if len(rows) == 2:
             break
@@ -517,6 +532,16 @@ def scan_rows(result):
             detail += " Chưa có dấu vân tay nào khớp."
         rows.insert(3, {
             "source": "Chữ ký SHA-256 trong ZIP", "status": status, "detail": detail, "incomplete": incomplete,
+        })
+    if installer := result.get("installer"):
+        status = "partial" if installer["incomplete"] else "undetected"
+        if installer_signature_match(result):
+            status = "detected"
+        elif installer["findings"]:
+            status = "suspicious"
+        rows.append({
+            "source": "Tệp trong bộ cài", "status": status,
+            "detail": installer["detail"], "incomplete": installer["incomplete"],
         })
     sandbox = result.get("sandbox") or {}
     if sandbox.get("kind") in {"demo", "windows_vm_demo"}:

@@ -271,7 +271,8 @@ def render_details(filename, result):
         parallel_exe = result.get("exe_demo_parallel")
         labels = {
             "clamav": "ClamAV", "yara_sha256": "YARA và Forge Core", "android": "Đọc APK",
-            "ghidra": "Ghidra qua MCP", "python": "Đọc mã Python", "llm": "AI", "total": "Tổng",
+            "installer": "Tệp trong bộ cài", "ghidra": "Ghidra qua MCP", "python": "Đọc mã Python",
+            "llm": "AI", "total": "Tổng",
         }
         if "zip_members" in result:
             labels["yara_sha256"] += " và đối chiếu tệp trong ZIP"
@@ -389,6 +390,19 @@ def render_details(filename, result):
             st.caption(f"Kết quả ClamAV lấy từ lượt quét lúc {scanned:%H:%M:%S %d/%m/%Y} (giờ Việt Nam).")
     if signature := result["signature"]:
         st.text(f"Mã trong danh sách — {signature['label']}")
+    if members := (result.get("installer") or {}).get("members"):
+        st.caption("Tệp bên trong bộ cài")
+        entries = []
+        for member in members:
+            signature = member.get("signature")
+            entries.append({
+                "Tệp": member["name"], "Byte": member["size"],
+                "YARA": ", ".join(member["yara"]) or "Chưa khớp" if "yara" in member else "Chưa quét",
+                "Forge Core": ", ".join(member["forge"]) or "Chưa khớp" if "forge" in member else "Chưa quét",
+                "SHA-256": signature["label"] if signature else "Chưa khớp" if "signature" in member else "Chưa đối chiếu",
+                "Ghi nhận": member.get("note", ""),
+            })
+        st.dataframe(entries, hide_index=True)
     if members := result.get("zip_members"):
         st.caption("Dấu vân tay của từng tệp đọc được trong ZIP")
         batch = {entry["member_index"]: entry for entry in result.get("zip_ghidra", [])}
@@ -441,6 +455,10 @@ def render_details(filename, result):
             st.text(verdict)
         if index := report.get("zip_member_index"):
             st.text(f"Tệp gắn với bằng chứng AI — {result['zip_members'][index - 1]['name']}")
+        cited = set(report["evidence_ids"])
+        for item in result["evidence"]:
+            if item["id"] in cited and (index := item.get("installer_member_index")):
+                st.text(f"Tệp trong bộ cài gắn với bằng chứng AI — {result['installer']['members'][index - 1]['name']}")
         if simulated := report.get("simulated_type"):
             st.text(f"Loại mô phỏng — {MALWARE_TYPE_LABELS[simulated]}")
         elif report.get("malware_type") in MALWARE_TYPE_LABELS and report["malware_type"] != "unknown":

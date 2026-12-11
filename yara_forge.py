@@ -38,11 +38,11 @@ def start_preload(executor):
     rules_future = executor.submit(prepare_rules)
 
 
-def start_scan():
+def start_scan(*, seconds_limit=None):
     if rules_future is None:
         return None
     try:
-        return ForgeScan(rules_future.result(timeout=3))
+        return ForgeScan(rules_future.result(timeout=3), seconds_limit=seconds_limit)
     except TimeoutError:
         return ForgeScan(None, "Gói quy tắc đang được chuẩn bị hoặc đã hết thời gian tải.")
     except (OSError, ValueError, KeyError, BadZipFile, yara.Error):
@@ -51,10 +51,11 @@ def start_scan():
 
 
 class ForgeScan:
-    def __init__(self, rules, notice=""):
+    def __init__(self, rules, notice="", *, seconds_limit=None):
         self.rules = rules
         self.notice = notice
         self.seconds = 0.0
+        self.seconds_limit = seconds_limit
         self.large_root_seconds = 0.0
         self.root_checked = False
         self.members_checked = 0
@@ -63,7 +64,8 @@ class ForgeScan:
     def match(self, *, sample=None, data=None, member_index=None, timeout=2):
         if self.rules is None:
             return
-        if self.seconds - self.large_root_seconds >= SCAN_SECONDS:
+        budget = SCAN_SECONDS if self.seconds_limit is None else self.seconds_limit
+        if self.seconds - self.large_root_seconds >= budget:
             self.notice = "Đã chạm giới hạn thời gian của gói quy tắc mở rộng."
             return
         target = {"filepath": str(sample)} if sample is not None else {"data": data}
@@ -79,10 +81,10 @@ class ForgeScan:
         finally:
             elapsed = monotonic() - started
             self.seconds += elapsed
-            if sample is not None and timeout > 2:
+            if sample is not None and member_index is None and timeout > 2:
                 self.large_root_seconds += elapsed
 
-        if sample is not None:
+        if sample is not None and member_index is None:
             self.root_checked = True
         else:
             self.members_checked += 1
@@ -93,6 +95,7 @@ class ForgeScan:
             if member_index is not None:
                 finding["zip_member_index"] = member_index
             self.matches.setdefault(match.rule, finding)
+        return [match.rule for match in matches[:FINDINGS_LIMIT]]
 
     def result(self, local, *, archive=False):
         members_total = local.get("archive_members_total")

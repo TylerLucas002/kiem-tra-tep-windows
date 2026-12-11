@@ -23,8 +23,9 @@ from mcp.types import TextContent
 from android_vm_report import ANDROID_RUN_LABEL, load_android_run
 from antivirus import prepare_clamav, scan_antivirus, select_database
 from apk_scan import APK_SCAN_SECONDS, APP_STORE_RELEASES, apk_installation_context
-from behaviors import ghidra_indicators, observations, warning_reasons, zip_known_signature
+from behaviors import ghidra_indicators, installer_signature_match, observations, warning_reasons, zip_known_signature
 from cloud_model import REVIEW_TOKENS, run_model
+from installer_scan import scan_installer
 from llm_review import (
     evidence_context, make_apk_release_request, make_compact_review_request, make_review_request, read_model_text,
     validate_review,
@@ -466,6 +467,11 @@ def collect_content_evidence(sample, result, db_path, timings, progress, *, look
             yara_started = monotonic()
             zip_candidates = scan_yara_and_zip_members(sample, result["size"], result, db_path)
             timings["yara_sha256"] = round(monotonic() - yara_started, 2)
+            if looks_like_pe:
+                installer_started = monotonic()
+                if installer := scan_installer(sample, db_path, progress):
+                    result["installer"] = installer
+                    timings["installer"] = round(monotonic() - installer_started, 2)
     if (result.get("zip_profile") or {}).get("android_manifest"):
         if av_flagged:
             result["apk"] = {"status": "skipped", "detail": "Dừng đọc APK sau khi ClamAV đã nhận diện tệp."}
@@ -691,7 +697,8 @@ def scan_staged_file(
         started_ghidra = monotonic()
         result["zip_ghidra"], ghidra_notice = analyze_zip_executables(zip_candidates)
         timings["ghidra"] = round(monotonic() - started_ghidra, 2)
-    status = av_status if av_flagged else "match" if signature or zip_known_signature(result) else "no_match"
+    matched = signature or zip_known_signature(result) or installer_signature_match(result)
+    status = av_status if av_flagged else "match" if matched else "no_match"
     result.update(status=status, signature=signature, ghidra=ghidra, ghidra_notice=ghidra_notice, antivirus=antivirus)
     result.update(pe_state=pe_state, ghidra_state=ghidra_state, lookup_failed=bool(lookup_notice))
     result["ghidra_indicators"] = ghidra_indicators(ghidra)

@@ -3,7 +3,7 @@ import json
 import re
 
 from apk_scan import APK_SOURCE
-from behaviors import API_BEHAVIORS, FORGE_SOURCE, PLAIN_INDICATORS, YARA_SOURCE, zip_known_signature
+from behaviors import API_BEHAVIORS, FORGE_SOURCE, PLAIN_INDICATORS, YARA_SOURCE, installer_signature_match, zip_known_signature
 from python_scan import PYTHON_SOURCE
 from release_provenance import occt_purpose, verified_release
 from scan_outcomes import LIMITED_CHECKS, coverage_notes, script_review_limit, verified_apk_store, zip_ghidra_incomplete
@@ -80,7 +80,7 @@ class ReviewContext:
             self.trojan_demo or self.known_zip_bomb or self.confirmed_release or self.scan_timed_out or self.encrypted_content
             or "ANDROID" in self.facts
             or "ANDROID_RUN" in self.facts
-            or "PYTHON" in self.facts or "SCRIPT" in self.facts
+            or "PYTHON" in self.facts or "SCRIPT" in self.facts or "INSTALLER" in self.facts
             or "SANDBOX" in self.finding_sources
             or (self.verdicts == ["suspicious"] and self.finding_sources == {"AV"})
         )
@@ -105,6 +105,8 @@ def evidence_context(result):
     encrypted_content = "encrypted" in (antivirus.get("reason"), antivirus.get("coverage_reason"))
     signature = result["signature"]
     inner_signature = zip_known_signature(result)
+    installer_match = installer_signature_match(result)
+    installer = result.get("installer") or {}
     facts = {item["id"]: item["detail"] for item in result["evidence"] if item["id"] not in {"VT", "SANDBOX"}}
     if apk.get("reset_from_button") and "ANDROID" in facts:
         facts["ANDROID"] = APK_RESET_FACT
@@ -170,10 +172,11 @@ def evidence_context(result):
         categories = (signature_words & MALWARE_TYPE_LABELS.keys()) - {"unknown"}
         if len(categories) == 1:
             type_sources[categories.pop()] = "AV"
-    elif inner_signature:
-        category = inner_signature["type"].casefold()
+    elif inner_signature or installer_match:
+        matched = inner_signature or installer_match[1]
+        category = matched["type"].casefold()
         if category in MALWARE_TYPE_LABELS and category != "unknown":
-            type_sources[category] = "ZIP_SHA"
+            type_sources[category] = "ZIP_SHA" if inner_signature else "INSTALLER_SHA"
 
     if signature and not signature["simulated"] and signature["type"] == ZIP_BOMB_TYPE and av_status == "skipped":
         verdicts = ["known_zip_bomb"]
@@ -196,10 +199,10 @@ def evidence_context(result):
         verdicts = ["malware_likely", "suspicious"]
         finding_sources = {"AV"}
         limit = "Chưa quan sát chương trình thực sự làm gì khi chạy."
-    elif inner_signature:
+    elif inner_signature or installer_match:
         verdicts = ["malware_likely", "suspicious"]
-        finding_sources = {"ZIP_SHA"}
-        limit = "Dấu vân tay xác định đúng một mục bên trong ZIP. Chưa quan sát hành vi khi mở tệp."
+        finding_sources = {"ZIP_SHA" if inner_signature else "INSTALLER_SHA"}
+        limit = "Dấu vân tay xác định đúng một tệp bên trong gói. Chưa quan sát hành vi khi mở tệp."
     elif av_status == "pua":
         verdicts = ["suspicious"]
         finding_sources = {"AV"}
@@ -225,8 +228,14 @@ def evidence_context(result):
             limit = "Bằng chứng hiện có đến từ việc đọc quyền, mã hoặc cấu trúc tệp. Chưa quan sát thao tác khi ứng dụng chạy trên Android."
         elif result.get("source_language"):
             limit = script_review_limit(result)
+        elif installer.get("findings"):
+            limit = "Quy tắc ghi nhận dấu hiệu trong tệp con. Chưa quan sát thư viện hoặc chương trình đó khi chạy."
         else:
             limit = "Chưa biết tệp có thực sự dùng dấu hiệu này khi chạy, nên chưa đủ căn cứ để xác định loại mã độc."
+    elif installer:
+        verdicts = ["inconclusive"] if installer["incomplete"] or av_status != "clear" else ["no_signs", "inconclusive"]
+        finding_sources = {"INSTALLER"}
+        limit = "Kết quả áp dụng cho các tệp con đã đưa qua bộ quy tắc. Chưa quan sát hành vi khi chạy."
     elif verified_apk_store(result):
         verdicts = ["no_signs"]
         finding_sources = {"ANDROID"}
@@ -286,7 +295,7 @@ def evidence_context(result):
 
     # Keep the context compact and describe what Ghidra observed without arbitrary strings from the file.
     for item in result["evidence"]:
-        if item["id"] in facts.keys() - {"AV", "GHIDRA", "PE", "SHA", "ZIP_SHA", "CERT", "WINGET", "SANDBOX", "ANDROID", "ANDROID_RUN", "PYTHON", "SCRIPT"} - flags.keys():
+        if item["id"] in facts.keys() - {"AV", "GHIDRA", "PE", "SHA", "ZIP_SHA", "INSTALLER", "INSTALLER_SHA", "CERT", "WINGET", "SANDBOX", "ANDROID", "ANDROID_RUN", "PYTHON", "SCRIPT"} - flags.keys():
             facts[item["id"]] += " Nguồn quan sát — " + item["label"].split(" · ", 1)[-1] + "."
     return ReviewContext(
         facts, capabilities, verdicts, finding_sources, type_sources, limit, trojan_demo, verified_origin,

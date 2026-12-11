@@ -101,6 +101,7 @@ def warning_reasons(result):
         return []
     indicators = result["indicators"] + result.get("ghidra_indicators", [])
     indicators.extend(item["detail"] for _, item in yara_findings(result))
+    indicators.extend(item["detail"] for item in (result.get("installer") or {}).get("findings", []))
     indicators.extend(detail for _, detail in zip_ghidra_warnings(result))
     indicators.extend((result.get("apk") or {}).get("warnings", []))
     indicators.extend((result.get("python") or {}).get("warnings", []))
@@ -127,6 +128,14 @@ def zip_known_signature(result):
         signature = member.get("signature")
         if signature and not signature["simulated"]:
             return signature
+    return None
+
+
+def installer_signature_match(result):
+    for index, member in enumerate((result.get("installer") or {}).get("members", []), 1):
+        signature = member.get("signature")
+        if signature and not signature["simulated"]:
+            return index, signature
     return None
 
 
@@ -164,6 +173,15 @@ def observations(pe, ghidra, signature):
             "detail": "Một tệp bên trong ZIP khớp dấu vân tay mẫu đã biết. " + inner_signature["description"],
             "zip_member_index": index,
         })
+    if installer := pe.get("installer"):
+        items.append({"id": "INSTALLER", "label": "Quét tệp trong bộ cài", "detail": installer["detail"]})
+        if match := installer_signature_match(pe):
+            index, inner_signature = match
+            items.append({
+                "id": "INSTALLER_SHA", "label": "SHA-256 trong bộ cài",
+                "detail": f"Tệp thứ {index} trong bộ cài. {inner_signature['description']}",
+                "installer_member_index": index,
+            })
     if ghidra:
         scope = " Ghidra cũng dò các lời gọi thư viện qua một số hàm liên quan." if "external_calls" in ghidra else ""
         if "import_call_sites" in ghidra:
@@ -223,6 +241,7 @@ def observations(pe, ghidra, signature):
         flags.append(flag)
     flags.extend({"detail": warning, "label": APK_SOURCE} for warning in apk.get("warnings", []))
     flags.extend({"detail": warning, "label": PYTHON_SOURCE} for warning in python.get("warnings", []))
+    flags.extend((pe.get("installer") or {}).get("findings", []))
     for index, flag in enumerate(flags, 1):
         items.append({"id": f"FLAG{index}", **flag})
     for index, (member_index, detail) in enumerate(zip_ghidra_warnings(pe), len(flags) + 1):
