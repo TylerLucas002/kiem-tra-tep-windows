@@ -178,22 +178,23 @@ def detection_answer(result):
         return "success", "Không", "Lệnh xóa dữ liệu nằm trong chức năng đặt lại có nút bấm và thông báo trước."
     if level == "info":
         return level, title, reason
-    limited = any(row["status"] in LIMITED_CHECKS or row.get("incomplete") for row in rows)
+    missing = coverage_notes(result, rows=rows)
     warning = next((row for row in rows if row["status"] == "suspicious"), None)
     verdict = (result.get("report") or {}).get("verdict")
     if warning or verdict in {"suspicious", "malware_likely"}:
         summary = reason
         if warning and (level != "warning" or not reason):
             summary = warning["detail"]
-        if limited:
-            summary += " Một số bước kiểm tra chưa hoàn tất."
+        if missing:
+            summary = "\n".join((summary, missing[0]))
         return "warning", "Có dấu hiệu đáng ngờ", summary.strip()
-    if limited:
-        if result.get("source_language"):
-            missing = next(row for row in rows if row["status"] in LIMITED_CHECKS or row.get("incomplete"))
-            return "warning", "Quét chưa đầy đủ", f"{missing['source']} · {missing['detail']}"
-        summary = reason or "Chưa phát hiện mã độc trong phần đã quét."
-        return "warning", "Chưa đủ dữ liệu", summary + " Một số bước kiểm tra chưa hoàn tất."
+    if missing:
+        antivirus = result.get("antivirus") or {}
+        summary = [antivirus_detail(antivirus)] if antivirus.get("status") == "clear" else []
+        summary.extend(missing[:2])
+        if len(missing) > 2:
+            summary.append("Xem các bước còn lại trong Chi tiết kỹ thuật.")
+        return "warning", "Quét chưa đầy đủ", "\n".join(summary)
     if result.get("source_language"):
         return "success", "Chưa phát hiện mã độc", "ClamAV đã quét tệp. " + script_review_limit(result)
     if level == "warning":
@@ -300,6 +301,8 @@ def review_gap(result):
     yara_result = result.get("yara") or {}
     if yara_result.get("archive_incomplete"):
         return yara_result["archive_detail"]
+    if yara_result.get("status") in LIMITED_CHECKS:
+        return f"{YARA_SOURCE} · {yara_result['detail']}"
     if (forge := yara_result.get("forge")) and forge.get("incomplete"):
         return forge["detail"]
     if result.get("source_language"):
@@ -505,8 +508,8 @@ def scan_rows(result):
     return rows
 
 
-def coverage_notes(result):
+def coverage_notes(result, *, rows=None):
     return [
-        f"{row['source']} · {row['detail']}" for row in scan_rows(result)
+        f"{row['source']} · {row['detail']}" for row in (scan_rows(result) if rows is None else rows)
         if row["status"] in LIMITED_CHECKS or row.get("incomplete")
     ]

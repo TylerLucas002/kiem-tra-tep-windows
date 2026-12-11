@@ -182,7 +182,7 @@ def scan_zip_contents(source, findings, on_member, on_batch, forge):
 
 def scan_with_yara(sample, size, *, on_member=None, on_batch=None):
     if size > MAX_YARA_MB * MIB:
-        return {"status": "limited", "detail": f"YARA áp dụng bộ quy tắc này cho tệp tối đa {MAX_YARA_MB} MB."}
+        return {"status": "limited", "detail": f"Tệp vượt giới hạn {MAX_YARA_MB} MB của bộ quy tắc."}
 
     try:
         with sample.open("rb") as file:

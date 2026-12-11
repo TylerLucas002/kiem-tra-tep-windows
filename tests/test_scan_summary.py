@@ -1,7 +1,7 @@
 from unittest import TestCase
 
 from behaviors import DEBUG_NETWORK_LAUNCH_INDICATOR, SECTION_INDICATOR, ghidra_indicators, observations
-from scan_outcomes import detection_answer, review_evidence, scan_rows, scan_summary
+from scan_outcomes import detection_answer, review_evidence, review_gap, scan_rows, scan_summary
 from signatures import ZIP_BOMB_TYPE
 
 
@@ -12,9 +12,21 @@ class ScanSummaryTests(TestCase):
         partial = {**base, "antivirus": {"status": "partial", "reason": "timeout"}}
         detected = {**base, "antivirus": {"status": "detected", "signature": "fixture"}}
         self.assertEqual(detection_answer(clean)[:2], ("success", "Không"))
-        self.assertEqual(detection_answer(partial)[:2], ("warning", "Chưa đủ dữ liệu"))
+        self.assertEqual(detection_answer(partial)[:2], ("warning", "Quét chưa đầy đủ"))
         self.assertIn("hết thời gian", detection_answer(partial)[2])
         self.assertEqual(detection_answer(detected)[:2], ("error", "Có"))
+
+    def test_finished_clamav_and_out_of_scope_yara_are_both_explained(self):
+        result = {
+            "status": "no_match", "pe_state": "unsupported", "antivirus": {"status": "clear"},
+            "yara": {"status": "limited", "detail": "Tệp vượt giới hạn 25 MB của bộ quy tắc."},
+            "report": {"verdict": "inconclusive"},
+        }
+        level, title, detail = detection_answer(result)
+        self.assertEqual((level, title), ("warning", "Quét chưa đầy đủ"))
+        self.assertIn("ClamAV đã quét", detail)
+        self.assertIn("YARA · Tệp vượt giới hạn 25 MB", detail)
+        self.assertEqual(review_gap(result), "YARA · Tệp vượt giới hạn 25 MB của bộ quy tắc.")
 
     def test_unreadable_and_incomplete_scans_have_their_own_result(self):
         unavailable = {"status": "unavailable", "error": "Tệp trống."}
