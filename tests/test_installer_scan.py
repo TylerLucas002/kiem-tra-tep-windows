@@ -4,13 +4,13 @@ from pathlib import Path
 import tarfile
 from tempfile import TemporaryDirectory
 from unittest import TestCase
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pefile
 import yara
 import zstandard
 
-from installer_scan import EPIC_FOOTER, scan_installer
+from installer_scan import EPIC_FOOTER, TarReader, scan_installer, scan_member
 from llm_review import evidence_context
 from scan_outcomes import detection_answer, review_evidence
 from scan_service import HERE, check_upload
@@ -32,6 +32,23 @@ def make_installer(entries):
 
 
 class InstallerScanTests(TestCase):
+    def test_forge_allows_more_time_only_for_large_members_and_respects_the_deadline(self):
+        with (
+            patch("installer_scan.monotonic", return_value=100),
+            patch("installer_scan.LARGE_FILE_SCAN_BYTES", 4),
+            patch("installer_scan.VERY_LARGE_FORGE_MEMBER_BYTES", 8),
+            patch("installer_scan.match_content", return_value=[]),
+        ):
+            for size, remaining, timeout in ((2, 28, 2), (7, 28, 8), (8, 28, 14), (8, 4, 4)):
+                with self.subTest(size=size, remaining=remaining):
+                    data = bytes(size)
+                    reader = TarReader(BytesIO(data), 100 + remaining)
+                    forge = Mock(spec=ForgeScan)
+                    forge.match.return_value = []
+                    result = scan_member(reader, size, None, forge, 1)
+                    forge.match.assert_called_once_with(data=data, member_index=1, timeout=timeout)
+                    self.assertEqual(result["forge"], [])
+
     def test_installer_scan_names_the_child_that_triggered_the_rule(self):
         marker = b"BENIGN_INSTALLER_TEST"
         data = make_installer([("readme.txt", b"Read me"), ("lib/library.dll", marker)])

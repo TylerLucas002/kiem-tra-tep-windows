@@ -15,7 +15,7 @@ from pe_scan import open_exe
 from scan_limits import MIB
 from storage import lookup_signatures, published_zip_bomb
 from yara_forge import start_scan
-from yara_scan import RULE_DETAILS, match_content
+from yara_scan import LARGE_FILE_SCAN_BYTES, RULE_DETAILS, match_content
 
 ZSTD_MAGIC = b"\x28\xb5\x2f\xfd"
 EPIC_FOOTER = b"EPICPAYLOAD\x00"
@@ -25,8 +25,10 @@ MAX_TAR_ENTRIES = 1024
 MAX_WINDOW_BYTES = 8 * MIB
 MEMORY_MEMBER_BYTES = 4 * MIB
 SCAN_SECONDS = 28
-FORGE_SECONDS = 16
+FORGE_SECONDS = 22
 LARGE_FORGE_MEMBER_SECONDS = 8
+VERY_LARGE_FORGE_MEMBER_BYTES = 128 * MIB
+VERY_LARGE_FORGE_MEMBER_SECONDS = 14
 FINDINGS_LIMIT = 6
 BLOCK = tarfile.BLOCKSIZE
 
@@ -161,17 +163,22 @@ def scan_member(reader, size, staged, forge, index):
             prefix = stored.read(1024)
         target = {"sample": staged}
     member = {"sha256": digest}
+    large = size > LARGE_FILE_SCAN_BYTES
     try:
         member["yara"] = [match.rule for match in match_content(
-            prefix, **target, timeout=4 if size > 25 * MIB else 2,
+            prefix, **target, timeout=4 if large else 2,
         )]
     except (OSError, yara.Error):
         logger.info("YARA could not finish reading an installer member")
     if forge:
-        timeout = LARGE_FORGE_MEMBER_SECONDS if size > 25 * MIB else 2
-        rules = forge.match(**target, member_index=index, timeout=timeout)
-        if rules is not None:
-            member["forge"] = rules
+        timeout = LARGE_FORGE_MEMBER_SECONDS if large else 2
+        if size >= VERY_LARGE_FORGE_MEMBER_BYTES:
+            timeout = VERY_LARGE_FORGE_MEMBER_SECONDS
+        timeout = min(timeout, int(reader.deadline - monotonic()))
+        if timeout > 0:
+            rules = forge.match(**target, member_index=index, timeout=timeout)
+            if rules is not None:
+                member["forge"] = rules
     return member
 
 
