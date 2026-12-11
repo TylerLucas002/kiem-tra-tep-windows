@@ -467,6 +467,8 @@ def scan_rows(result):
     rows[2:2] = provenance_rows(result)
     if yara_result := result.get("yara"):
         detail = " ".join(filter(None, (yara_result["detail"], yara_result.get("archive_detail"))))
+        if (elapsed := yara_result.get("root_seconds")) is not None:
+            detail += f" Quét tệp tải lên trong {elapsed:.2f} giây."
         rows.insert(1, {
             "source": YARA_SOURCE, "status": yara_result["status"], "detail": detail,
             "incomplete": yara_result.get("archive_incomplete", False),

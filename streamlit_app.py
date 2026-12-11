@@ -270,9 +270,11 @@ def render_details(filename, result):
         parallel_apk = result.get("apk_startup_parallel")
         parallel_exe = result.get("exe_demo_parallel")
         labels = {
-            "clamav": "ClamAV", "yara_sha256": "YARA và SHA-256 trong ZIP", "android": "Đọc APK",
+            "clamav": "ClamAV", "yara_sha256": "YARA và Forge Core", "android": "Đọc APK",
             "ghidra": "Ghidra qua MCP", "python": "Đọc mã Python", "llm": "AI", "total": "Tổng",
         }
+        if "zip_members" in result:
+            labels["yara_sha256"] += " và đối chiếu tệp trong ZIP"
         antivirus = result.get("antivirus") or {}
         if antivirus.get("cached"):
             labels["clamav"] = "Tra kết quả ClamAV"

@@ -10,12 +10,16 @@ import zlib
 import yara
 
 from apk_scan import DEX_FILENAME, MANIFEST
-from scan_limits import MIB
-from yara_forge import start_scan
+from scan_limits import MAX_UPLOAD_MB, MIB
+from yara_forge import ForgeScan, start_scan
 from zip_profile import BoundedZipReader, ZIP_HEADERS, ZipMetadataLimit
 
 
-MAX_YARA_MB = 25
+MAX_YARA_MB = MAX_UPLOAD_MB
+LARGE_FILE_SCAN_BYTES = 25 * MIB
+LARGE_YARA_SECONDS = 4
+LARGE_FORGE_SECONDS = 12
+MAX_ZIP_COMPRESSED_BYTES = 25 * MIB
 MAX_ZIP_ENTRY_BYTES = 8 * MIB
 MAX_APK_DEX_YARA_BYTES = 10 * MIB
 MAX_ZIP_CONTENT_BYTES = 64 * MIB
@@ -46,6 +50,7 @@ RULE_DETAILS = {
 }
 logger = logging.getLogger(__name__)
 archive_slot = BoundedSemaphore(1)
+large_scan_slot = BoundedSemaphore(1)
 
 
 @lru_cache(maxsize=1)
@@ -56,12 +61,12 @@ def compiled_rules():
     )
 
 
-def match_content(prefix, *, sample=None, data=None):
+def match_content(prefix, *, sample=None, data=None, timeout=2):
     text_candidate = not prefix.startswith((b"MZ", b"%PDF-", *ZIP_HEADERS)) and (
         prefix.startswith((b"\xff\xfe", b"\xfe\xff")) or b"\x00" not in prefix
     )
     target = {"filepath": str(sample)} if sample is not None else {"data": data}
-    return compiled_rules().match(**target, externals={"text_candidate": text_candidate}, timeout=2)
+    return compiled_rules().match(**target, externals={"text_candidate": text_candidate}, timeout=timeout)
 
 
 def yara_result(findings, *, archive_detail="", incomplete=False):
@@ -87,8 +92,9 @@ def scan_zip_contents(source, findings, on_member, on_batch, forge):
     batches = 0
     reasons = set()
     budget = MAX_ZIP_CONTENT_BYTES
-    compressed_budget = MAX_YARA_MB * MIB
+    compressed_budget = MAX_ZIP_COMPRESSED_BYTES
     deadline = monotonic() + ZIP_SCAN_SECONDS
+    forge_started = forge.seconds if forge else 0
     best_by_rule = {item["rule"]: item for item in findings}
     def scan_archive(stream, parents):
         nonlocal opened, total, checked, attempted, batches, budget, compressed_budget
@@ -103,7 +109,7 @@ def scan_zip_contents(source, findings, on_member, on_batch, forge):
                 if attempted >= MAX_ZIP_ENTRIES_PER_SCAN:
                     reasons.add(f"ZIP vượt giới hạn {MAX_ZIP_ENTRIES_PER_SCAN} mục cho một lượt kiểm tra.")
                     break
-                if monotonic() >= deadline + (forge.seconds if forge else 0):
+                if monotonic() >= deadline + (forge.seconds - forge_started if forge else 0):
                     reasons.add("YARA chạm giới hạn thời gian của lượt kiểm tra ZIP.")
                     break
                 if attempted % ZIP_BATCH_SIZE == 0:
@@ -180,25 +186,49 @@ def scan_zip_contents(source, findings, on_member, on_batch, forge):
     return result
 
 
+def match_root(sample, prefix, timeout):
+    try:
+        matches = match_content(prefix, sample=sample, timeout=timeout)
+    except yara.TimeoutError:
+        return {"status": "timeout", "detail": f"YARA dừng vì vượt ngân sách {timeout} giây cho tệp."}
+    except (OSError, yara.Error):
+        logger.warning("YARA root scan failed", exc_info=True)
+        return {"status": "failure", "detail": "YARA chưa đọc được tệp lần này."}
+    return yara_result([{"rule": match.rule, "detail": RULE_DETAILS[match.rule]} for match in matches])
+
+
 def scan_with_yara(sample, size, *, on_member=None, on_batch=None):
     if size > MAX_YARA_MB * MIB:
         return {"status": "limited", "detail": f"Tệp vượt giới hạn {MAX_YARA_MB} MB của bộ quy tắc."}
 
+    large = size > LARGE_FILE_SCAN_BYTES
+    if large and not large_scan_slot.acquire(timeout=3):
+        detail = "Máy chủ đang quét tệp lớn khác. Hãy thử lại sau."
+        return {"status": "partial", "detail": detail, "forge": ForgeScan(None, detail).result({})}
+
+    started = monotonic()
     try:
         with sample.open("rb") as file:
             prefix = file.read(1024)
-            matches = match_content(prefix, sample=sample)
-            findings = [{"rule": match.rule, "detail": RULE_DETAILS[match.rule]} for match in matches]
             archive = prefix[:4] in ZIP_HEADERS
+            root = match_root(sample, prefix, LARGE_YARA_SECONDS if large else 2)
+            root_seconds = monotonic() - started
             forge = start_scan()
             if forge:
-                forge.match(sample=sample)
-            result = scan_zip_contents(file, findings, on_member, on_batch, forge) if archive else yara_result(findings)
+                forge.match(sample=sample, timeout=LARGE_FORGE_SECONDS if large else 2)
+            if archive and root["status"] in {"undetected", "suspicious"}:
+                result = scan_zip_contents(file, root.get("findings", []), on_member, on_batch, forge)
+            else:
+                result = root
+                if archive:
+                    result.update(archive_incomplete=True, archive_detail="Chưa đọc bên trong ZIP sau lỗi khi quét tệp.")
+            result["root_seconds"] = round(root_seconds, 2)
             if forge:
                 result["forge"] = forge.result(result, archive=archive)
             return result
-    except yara.TimeoutError:
-        return {"status": "timeout", "detail": "YARA hết thời gian đọc tệp."}
-    except (OSError, yara.Error):
-        logger.warning("YARA scan failed", exc_info=True)
+    except OSError:
+        logger.warning("Unable to read the file for YARA", exc_info=True)
         return {"status": "failure", "detail": "YARA chưa đọc được tệp lần này."}
+    finally:
+        if large:
+            large_scan_slot.release()

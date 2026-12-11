@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile
 
 import yara
@@ -15,7 +15,7 @@ from scan_outcomes import coverage_notes, review_evidence, scan_rows, scan_summa
 from scan_service import check_upload
 from storage import lookup_signatures
 from yara_forge import ForgeScan
-from yara_scan import MAX_YARA_MB, scan_with_yara
+from yara_scan import LARGE_FILE_SCAN_BYTES, LARGE_FORGE_SECONDS, LARGE_YARA_SECONDS, MAX_YARA_MB, scan_with_yara
 from zip_profile import ZIP_SIZE_WARNING
 
 
@@ -66,6 +66,36 @@ class YaraScanTests(TestCase):
                     sample.write_bytes(data)
                     self.assertEqual(scan_with_yara(sample, len(data))["status"], "undetected")
             self.assertEqual(scan_with_yara(sample, MAX_YARA_MB * MIB + 1)["status"], "limited")
+
+    def test_each_large_file_engine_uses_a_file_path_and_its_own_budget(self):
+        forge = Mock()
+        forge.match.return_value = []
+        with (
+            TemporaryDirectory() as directory,
+            patch("yara_scan.match_content", return_value=[]) as local,
+            patch("yara_scan.start_scan", return_value=ForgeScan(forge)),
+        ):
+            sample = Path(directory) / "sample.bin"
+            sample.write_bytes(b"fixture")
+            result = scan_with_yara(sample, 500 * MIB)
+        local.assert_called_once_with(b"fixture", sample=sample, timeout=LARGE_YARA_SECONDS)
+        forge.match.assert_called_once_with(filepath=str(sample), timeout=LARGE_FORGE_SECONDS)
+        self.assertEqual(result["status"], "undetected")
+        self.assertEqual(result["forge"]["status"], "undetected")
+
+    def test_base_yara_timeout_still_allows_forge_core_to_scan(self):
+        forge = Mock()
+        forge.match.return_value = []
+        with (
+            TemporaryDirectory() as directory,
+            patch("yara_scan.match_content", side_effect=yara.TimeoutError),
+            patch("yara_scan.start_scan", return_value=ForgeScan(forge)),
+        ):
+            sample = Path(directory) / "sample.bin"
+            sample.write_bytes(b"fixture")
+            result = scan_with_yara(sample, LARGE_FILE_SCAN_BYTES + 1)
+        self.assertEqual(result["status"], "timeout")
+        self.assertEqual(result["forge"]["status"], "undetected")
 
     def test_yara_finding_reaches_ui_and_llm_when_clamav_reports_clear(self):
         antivirus = {"engine": "ClamAV", "status": "clear", "signature": None, "database_checked_at": None}

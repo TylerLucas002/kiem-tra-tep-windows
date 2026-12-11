@@ -55,25 +55,32 @@ class ForgeScan:
         self.rules = rules
         self.notice = notice
         self.seconds = 0.0
+        self.large_root_seconds = 0.0
         self.root_checked = False
         self.members_checked = 0
         self.matches = {}
 
-    def match(self, *, sample=None, data=None, member_index=None):
+    def match(self, *, sample=None, data=None, member_index=None, timeout=2):
         if self.rules is None:
             return
-        if self.seconds >= SCAN_SECONDS:
+        if self.seconds - self.large_root_seconds >= SCAN_SECONDS:
             self.notice = "Đã chạm giới hạn thời gian của gói quy tắc mở rộng."
             return
         target = {"filepath": str(sample)} if sample is not None else {"data": data}
         started = monotonic()
         try:
-            matches = self.rules.match(**target, timeout=2)
+            matches = self.rules.match(**target, timeout=timeout)
+        except yara.TimeoutError:
+            self.notice = f"Forge Core dừng vì vượt ngân sách {timeout} giây cho một tệp."
+            return
         except (OSError, yara.Error):
             self.notice = "Có nội dung gói quy tắc chưa đọc được trong giới hạn quét."
             return
         finally:
-            self.seconds += monotonic() - started
+            elapsed = monotonic() - started
+            self.seconds += elapsed
+            if sample is not None and timeout > 2:
+                self.large_root_seconds += elapsed
 
         if sample is not None:
             self.root_checked = True
@@ -102,7 +109,7 @@ class ForgeScan:
             parts.append(f"Đã kiểm tra {self.members_checked}/{members_total} tệp bên trong gói.")
         if self.notice:
             parts.append(self.notice)
-        if self.root_checked or self.members_checked:
+        if self.seconds:
             parts.append(f"Đọc quy tắc trong {self.seconds:.2f} giây.")
         status = "suspicious" if self.matches else "partial" if incomplete else "undetected"
         findings = list(self.matches.values())[:FINDINGS_LIMIT]
