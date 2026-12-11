@@ -24,8 +24,11 @@ function draw(state) {
   const progress = root.querySelector('progress');
   const status = root.querySelector('[role="status"]');
   const active = phase === 'sending' || phase === 'paused';
-  root.querySelector('[data-select]').disabled = active || phase === 'scanning';
+  const select = root.querySelector('[data-select]');
+  select.disabled = active || phase === 'scanning';
+  select.textContent = phase === 'done' ? 'Đổi tệp' : 'Chọn tệp';
   root.querySelector('[data-cancel]').hidden = !active;
+  root.querySelector('[data-clear]').hidden = phase !== 'done';
   root.querySelector('[data-retry]').hidden = phase !== 'paused';
   progress.hidden = !active && phase !== 'scanning';
   progress.max = size || 1;
@@ -34,7 +37,7 @@ function draw(state) {
   if (phase === 'sending') status.textContent = `Đang tải ${name} · ${amount}`;
   else if (phase === 'paused') status.textContent = `Chờ kết nối để tải tiếp ${name} · ${amount}`;
   else if (phase === 'scanning') status.textContent = `Đã tải đủ ${amount}. Đang quét ${name}…`;
-  else if (phase === 'done') status.textContent = `Đã tải đủ ${(size / megabyte).toFixed(1)} MB · Xem kết quả bên dưới.`;
+  else if (phase === 'done') status.textContent = `Đã tải ${name} · ${(size / megabyte).toFixed(1)} MB`;
   else status.textContent = state.message || '';
 }
 
@@ -84,32 +87,58 @@ export default function ({ key, parentElement, data, setTriggerValue }) {
   const root = parentElement.querySelector('[data-large-upload]');
   if (!root) return;
   const state = sessions.get(key) || { phase: 'idle', offset: 0, size: 0 };
+  const reconnected = state.root && state.root !== root && !state.root.isConnected;
   sessions.set(key, state);
   Object.assign(state, { root, trigger: setTriggerValue, partSize: data.partSize });
   const input = root.querySelector('input');
   root.querySelector('[data-select]').onclick = () => input.click();
   root.querySelector('[data-retry]').onclick = () => { state.attempts = 0; send(state); };
-  root.querySelector('[data-cancel]').onclick = () => {
+  function stopUpload(message) {
     const { id } = state;
     state.id = null;
     state.trigger('cancel', id);
-    finish(state, 'idle', 'Đã hủy tải tệp.');
-  };
-  input.onchange = () => {
-    const [file] = input.files;
-    input.value = '';
-    if (!file) return;
+    finish(state, 'idle', message);
+  }
+  root.querySelector('[data-cancel]').onclick = () => stopUpload('Đã hủy tải tệp.');
+  root.querySelector('[data-clear]').onclick = () => stopUpload('');
+  function choose(file) {
+    if (!file || root.querySelector('[data-select]').disabled) return;
     if (file.size === 0 || file.size > data.maxSize) {
       finish(state, 'error', `Hãy chọn tệp có nội dung và không vượt quá ${data.maxSize / megabyte} MB.`);
       return;
     }
-    const id = crypto.randomUUID().replaceAll('-', '');
+    const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
     Object.assign(state, { file, id, offset: 0, size: file.size, name: file.name, phase: 'sending' });
     draw(state);
     void sendNext(state);
+  }
+  input.onchange = () => {
+    const [file] = input.files;
+    input.value = '';
+    choose(file);
+  };
+  root.ondragover = event => {
+    if (!event.dataTransfer.types.includes('Files')) return;
+    event.preventDefault();
+    const busy = root.querySelector('[data-select]').disabled;
+    event.dataTransfer.dropEffect = busy ? 'none' : 'copy';
+    root.toggleAttribute('data-dragging', !busy);
+  };
+  root.ondragleave = event => {
+    if (!root.contains(event.relatedTarget)) root.removeAttribute('data-dragging');
+  };
+  root.ondrop = event => {
+    if (!event.dataTransfer.types.includes('Files')) return;
+    event.preventDefault();
+    root.removeAttribute('data-dragging');
+    const files = event.dataTransfer.files;
+    if (root.querySelector('[data-select]').disabled) return;
+    if (files.length === 1) choose(files[0]);
+    else finish(state, 'error', 'Chỉ chọn một tệp mỗi lượt quét.');
   };
 
   const receipt = data.receipt;
+  let acknowledged = false;
   if (receipt?.id && receipt.id === state.id) {
     if (receipt.phase === 'error') finish(state, 'error', receipt.message);
     else if (receipt.phase === 'scanning' || receipt.phase === 'done') {
@@ -120,8 +149,10 @@ export default function ({ key, parentElement, data, setTriggerValue }) {
       state.packet = null;
       state.offset = receipt.received;
       state.phase = 'sending';
+      acknowledged = true;
       void sendNext(state);
     }
   }
+  if (reconnected && !acknowledged && state.phase === 'sending' && state.packet) send(state);
   draw(state);
 }

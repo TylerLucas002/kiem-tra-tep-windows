@@ -1,6 +1,6 @@
 # Kiểm tra tệp virus
 
-Chọn tệp để web tự quét. Ô tải trực tiếp nhận tối đa 200 MB. Mở **Tệp lớn hơn 200 MB** để gửi tệp đến 500 MB theo từng phần. Mở **Xem AI và bằng chứng** để đọc nhận định ngắn và **Chi tiết kỹ thuật** để xem kết quả từng bước.
+Chọn hoặc kéo thả một tệp tối đa 500 MB vào ô **Chọn tệp**. Web tự quét khi tải xong. Mở **Xem AI và bằng chứng** để đọc nhận định ngắn và **Chi tiết kỹ thuật** để xem kết quả từng bước.
 
 ## Luồng phân tích
 

@@ -1,6 +1,5 @@
 <style>
   [data-testid="stMain"] {
-    --scan-accent: #126b5b;
     --scan-surface: #fff;
     --scan-soft: #edf7f2;
     --scan-border: #cfdfd8;
@@ -106,41 +105,6 @@
     font-family: inherit;
     line-height: 1.6;
   }
-  .st-key-upload_card [data-testid="stFileUploaderDropzone"] {
-    background: var(--scan-soft);
-    border: 1px dashed #86b5a3;
-    padding: 1rem;
-  }
-  .st-key-upload_card [data-testid="stFileUploaderDropzone"] button {
-    background: var(--scan-accent);
-    border-color: var(--scan-accent);
-    color: #fff;
-    min-height: 3rem;
-    padding-inline: 1.1rem;
-  }
-  .st-key-upload_card [data-testid="stFileUploaderDropzone"] button:hover:not(:disabled) {
-    background: #0d5649;
-  }
-  .st-key-upload_card [data-testid="stFileUploaderDropzone"] button p { font-weight: 650; }
-  .st-key-upload_card [data-testid="stFileUploaderDropzone"] button[aria-label="Đổi tệp"] {
-    display: inline-flex;
-    flex-shrink: 0;
-    align-items: center;
-    justify-content: center;
-    gap: 0.4rem;
-    min-width: max-content;
-    padding-inline: 0.75rem;
-  }
-  .st-key-upload_card [data-testid="stFileUploaderDropzone"] button[aria-label="Đổi tệp"]::after {
-    content: "Đổi tệp";
-    font-weight: 650;
-    white-space: nowrap;
-  }
-  .st-key-upload_card [data-testid="stFileUploaderDropzone"] button:focus-visible {
-    outline: 2px solid var(--scan-accent);
-    outline-offset: 2px;
-  }
-
   @media (max-width: 58rem) {
     [data-testid="stMainBlockContainer"] { max-width: 49rem; }
     .st-key-scan_layout {
@@ -152,77 +116,29 @@
     .st-key-scan_layout { grid-template: "scan" "guide" "recent" / minmax(0, 1fr); }
     .st-key-app_brand h1 { font-size: clamp(1.25rem, 5.8vw, 1.75rem); }
     .st-key-page_intro [role="radiogroup"] { max-width: none; width: 100%; }
-    .st-key-upload_card [data-testid="stFileUploaderDropzone"] { align-items: stretch; flex-direction: column; }
-    .st-key-upload_card [data-testid="stFileUploaderDropzone"] button { width: 100%; }
-    .st-key-upload_card [data-testid="stFileUploaderDropzoneInstructions"] { align-self: center; }
     :is(.st-key-scan_core, .st-key-history_page) :is(
       [data-testid="stButton"] button, [data-testid="stDownloadButton"] button,
       [data-testid="stExpander"] summary, [data-testid="stLinkButton"] a
     ) { min-height: 2.75rem; }
-    .st-key-upload_card [data-testid="stFileUploader"] button[aria-label^="Bỏ tệp "] { min-width: 2.75rem; min-height: 2.75rem; }
     .st-key-scan_core [data-testid="stExpander"] [data-testid="stHorizontalBlock"] { gap: 0.6rem; }
   }
 </style>
 <script>
-  // Streamlit's native uploader has no option to translate its built-in labels.
+  // Translate built-in selectbox controls and reveal new scan results.
   (() => {
     document.documentElement.lang = "vi";
     if (document.documentElement.dataset.uploadLabelsVi) return;
     document.documentElement.dataset.uploadLabelsVi = "true";
 
     const labels = new Map([
-      ["Upload", "Chọn tệp"],
-      ["Drag and drop a file here", "Thả tệp vào đây"],
-      ["per file", "mỗi tệp"],
       ["Open", "Mở danh sách"],
       ["Clear value", "Bỏ lựa chọn"],
-      ["file upload", "Chọn tệp"],
-      ["Add files", "Đổi tệp"],
     ]);
-
-    function translateText(root, translate) {
-      const textNodes = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-      while (textNodes.nextNode()) {
-        const node = textNodes.currentNode;
-        const translation = translate(node.nodeValue);
-        if (translation) node.nodeValue = translation;
-      }
-    }
 
     function translateControls() {
       for (const control of document.querySelectorAll("[data-testid='stSelectbox'] [aria-label]")) {
         const translated = labels.get(control.getAttribute("aria-label"));
         if (translated) control.setAttribute("aria-label", translated);
-      }
-
-      const uploader = document.querySelector(".st-key-upload_card [data-testid='stFileUploader']");
-      if (!uploader) return;
-
-      const dropzone = uploader.querySelector("[data-testid='stFileUploaderDropzone']");
-      if (dropzone) {
-        translateText(dropzone, text => {
-          const limit = /^(\d+(?:\.\d+)?)\s*(MB|GB) per file$/i.exec(text);
-          return limit ? `Tối đa ${limit[1]} ${limit[2].toUpperCase()}` : labels.get(text);
-        });
-      }
-      for (const control of uploader.querySelectorAll("[aria-label]")) {
-        const translated = labels.get(control.getAttribute("aria-label"));
-        if (translated) control.setAttribute("aria-label", translated);
-      }
-      for (const alert of uploader.querySelectorAll("[role='alert']")) {
-        translateText(alert, text => {
-          if (text.endsWith("files are not allowed.")) return "Web chưa nhận được loại tệp này.";
-          if (text.startsWith("File must be ") || text.startsWith("File exceeds ")) return "Tệp quá lớn cho ô này. Dùng mục Tệp lớn cho tệp đến 500 MB.";
-          if (text === "Error: ") return "Lỗi · ";
-        });
-        if (alert.getAttribute("aria-label") === "Error") {
-          alert.setAttribute("aria-label", "Lỗi chọn tệp");
-        }
-      }
-
-      for (const button of uploader.querySelectorAll("button[aria-label^='Remove ']")) {
-        const filename = button.getAttribute("aria-label").slice("Remove ".length);
-        button.setAttribute("aria-label", "Bỏ tệp " + filename);
       }
     }
 

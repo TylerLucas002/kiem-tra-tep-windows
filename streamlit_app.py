@@ -19,7 +19,7 @@ from python_password_flow import password_flow_note
 from release_provenance import OCCT_DOCS, occt_purpose
 from sample_review import SAMPLE_NAME, WAIT_SECONDS, prepare_demo_runtime, start_sample_review
 from sandbox_demo import DEMO_FILE
-from scan_limits import MAX_DIRECT_UPLOAD_MB, MAX_UPLOAD_BYTES, MAX_UPLOAD_MB, UPLOAD_PART_BYTES
+from scan_limits import MAX_UPLOAD_BYTES, MAX_UPLOAD_MB, UPLOAD_PART_BYTES
 from scan_outcomes import CHECK_LABELS, LIMITED_CHECKS, detection_answer, review_evidence, review_gap, scan_rows, scan_summary
 from scan_service import check_upload, generate_report, known_zip_bomb_result, scan_staged_file
 from signatures import FAMILY_DEMOS, MALWARE_FAMILIES, TROJAN_DEMO_FILE, ZIP_BOMB_TYPE
@@ -47,26 +47,39 @@ MORE_SAMPLES = {
 }
 LOCAL_TIME = timezone(timedelta(hours=7))
 FILENAME_ESCAPES = str.maketrans({character: f"\\{character}" for character in string.punctuation})
-LARGE_UPLOAD = st.components.v2.component(
+UPLOAD = st.components.v2.component(
     "large_upload",
-    html="""<div data-large-upload>
+    html=f"""<div data-large-upload role="group" aria-label="Tải tệp để quét">
         <input type="file" hidden>
         <div class="buttons">
-            <button type="button" data-select>Chọn tệp lớn</button>
-            <button type="button" data-retry hidden>Thử lại phần đang tải</button>
+            <button type="button" data-select>Chọn tệp</button>
+            <button type="button" data-retry hidden>Tải tiếp</button>
             <button type="button" data-cancel hidden>Hủy tải</button>
+            <button type="button" data-clear hidden>Bỏ tệp</button>
         </div>
+        <p class="limit">Kéo thả một tệp vào đây · Tối đa {MAX_UPLOAD_MB} MB</p>
         <progress aria-label="Tiến độ tải tệp" hidden></progress>
         <p role="status"></p>
     </div>""",
-    css="""[data-large-upload] { font: inherit; }
-        .buttons { display: flex; flex-wrap: wrap; gap: .5rem; }
-        button { padding: .5rem .75rem; border: 1px solid var(--st-primary-color, #07865f);
-            border-radius: .5rem; font: inherit; cursor: pointer; }
-        [data-select] { background: var(--st-primary-color, #07865f); color: white; }
+    css="""[data-large-upload] {
+            --upload-accent: var(--st-primary-color, #126b5b);
+            min-width: 0; padding: 1rem; border: 1px dashed #86b5a3;
+            border-radius: .85rem; background: #edf7f2; color: #1a3029; font: inherit;
+        }
+        [data-dragging] { border-color: var(--upload-accent); background: #dff1e9; }
+        .buttons { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
+        button {
+            min-height: 2.75rem; padding: .5rem .95rem; border: 1px solid var(--upload-accent);
+            border-radius: .65rem; background: #fff; color: #174a3e;
+            font: inherit; font-weight: 650; cursor: pointer;
+        }
+        [data-select] { background: var(--upload-accent); color: white; }
+        [data-select]:hover:not(:disabled) { background: #0d5649; }
+        button:focus-visible { outline: 2px solid var(--upload-accent); outline-offset: 2px; }
         button:disabled { opacity: .65; cursor: default; }
-        progress { width: 100%; margin-top: .5rem; accent-color: var(--st-primary-color, #07865f); }
-        p { margin: .25rem 0 0; font-size: .85rem; overflow-wrap: anywhere; }
+        progress { width: 100%; margin-top: .6rem; accent-color: var(--upload-accent); }
+        p { margin: .55rem 0 0; font-size: .875rem; overflow-wrap: anywhere; }
+        .limit { color: #4a6259; }
         p:empty { display: none; }
         [hidden] { display: none !important; }""",
     js=(HERE / "large_upload.js").read_text(encoding="utf-8"),
@@ -87,11 +100,6 @@ def clear_result():
     st.session_state.pop("scan_result", None)
     st.session_state.pop("sample_review", None)
     st.session_state.pop("sample_review_notice", None)
-
-
-def upload_changed():
-    clear_result()
-    st.session_state.pop("scanned_upload_id", None)
 
 
 def receive_large_part():
@@ -132,8 +140,11 @@ def cancel_large_upload():
         return
     receipt = st.session_state.get("large_receipt", {})
     staged = st.session_state.get("large_staging")
-    if receipt.get("id") == upload_id and receipt.get("phase") in {"scanning", "done"}:
+    if receipt.get("id") == upload_id and receipt.get("phase") == "scanning":
         return
+    if receipt.get("id") == upload_id and receipt.get("phase") == "done":
+        if (saved := st.session_state.get("scan_result")) and saved[1].get("sha256") == receipt.get("sha256"):
+            clear_result()
     if staged is not None:
         if staged.id != upload_id:
             return
@@ -630,20 +641,13 @@ def render_published_lookup():
 
 
 def render_scan(visitor):
-    upload_limit = min(MAX_DIRECT_UPLOAD_MB, st.get_option("server.maxUploadSize"))
     with st.container(border=True, key="upload_card", gap="small"):
         st.write("Chọn tệp để quét tự động.")
-        upload = st.file_uploader(
-            "Chọn tệp để kiểm tra", max_upload_size=upload_limit,
-            on_change=upload_changed, label_visibility="collapsed",
+        UPLOAD(
+            key="large_uploader",
+            data={"maxSize": MAX_UPLOAD_BYTES, "partSize": UPLOAD_PART_BYTES, "receipt": st.session_state.get("large_receipt")},
+            on_part_change=receive_large_part, on_cancel_change=cancel_large_upload,
         )
-        with st.expander(f"Tệp lớn hơn {upload_limit} MB"):
-            st.caption(f"Tối đa {MAX_UPLOAD_MB} MB. Giữ tab này mở khi tải.")
-            LARGE_UPLOAD(
-                key="large_uploader",
-                data={"maxSize": MAX_UPLOAD_BYTES, "partSize": UPLOAD_PART_BYTES, "receipt": st.session_state.get("large_receipt")},
-                on_part_change=receive_large_part, on_cancel_change=cancel_large_upload,
-            )
 
     results = st.container()
     with st.expander("Thử bằng tệp có sẵn", icon=":material/science:"):
@@ -671,11 +675,10 @@ def render_scan(visitor):
                 run_scan(staged, staged.name, visitor)
             finally:
                 staged.close()
-                st.session_state["large_receipt"] = {"id": staged.id, "received": staged.size, "phase": "done"}
+                st.session_state["large_receipt"] = {
+                    "id": staged.id, "received": staged.size, "phase": "done", "sha256": staged.digest.hexdigest(),
+                }
             st.rerun()
-        elif upload is not None and st.session_state.get("scanned_upload_id") != upload.file_id:
-            run_scan(upload, upload.name, visitor)
-            st.session_state["scanned_upload_id"] = upload.file_id
         elif eicar_scan:
             clear_result()
             try:
