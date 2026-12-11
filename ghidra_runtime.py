@@ -13,11 +13,17 @@ import tempfile
 
 from behaviors import CALL_SITE_APIS
 from deploy.runtime.pe_review_runtime.install import GHIDRA_DIRECTORY, JAVA_RELEASE, install_headless_ghidra, install_runtime
+from pe_scan import open_exe
+from scan_limits import MAX_GHIDRA_IMAGE_BYTES, MAX_PE_ANALYSIS_BYTES, MAX_PE_HEADER_BYTES, MIB
 
 HERE = Path(__file__).resolve().parent
 logger = logging.getLogger(__name__)
 SMALL_EXE_JVM_LIMIT = 1024 * 1024
 SMALL_EXE_JVM_OPTIONS = "-XX:TieredStopAtLevel=1 -XX:CICompilerCount=1 -XX:+UseSerialGC"
+
+
+class GhidraImageLimit(ValueError):
+    pass
 
 
 def preinstalled_java():
@@ -68,14 +74,47 @@ def find_runtime():
     return ghidra, str(java)
 
 
-def run_headless(samples, job, report, *, batch=False):
+def stage_pe_image(sample, destination, size):
+    # Copy only the headers and file-backed PE sections for the disassembler.
+    # Authenticity checks and antivirus continue to use the original upload.
+    with open_exe(filename=str(sample)) as executable:
+        header_end = executable.OPTIONAL_HEADER.SizeOfHeaders
+        if not 0 < header_end <= min(size, MAX_PE_HEADER_BYTES):
+            raise ValueError("The PE header size is outside the expected bounds.")
+        declared = executable.FILE_HEADER.NumberOfSections
+        if not 0 < declared <= 96 or declared != len(executable.sections):
+            raise ValueError("The PE section table is incomplete.")
+        end = header_end
+        for section in executable.sections:
+            if not section.SizeOfRawData:
+                continue
+            start = section.PointerToRawData
+            if start < header_end or start + section.SizeOfRawData > size:
+                raise ValueError("A PE section refers to data outside the file.")
+            end = max(end, start + section.SizeOfRawData)
+        if max(end, executable.OPTIONAL_HEADER.SizeOfImage) > MAX_GHIDRA_IMAGE_BYTES:
+            raise GhidraImageLimit("The mapped PE image exceeds the analysis budget.")
+    if end == size:
+        return sample, end
+    with sample.open("rb") as source, destination.open("wb") as target:
+        remaining = end
+        while remaining:
+            chunk = source.read(min(MIB, remaining))
+            if not chunk:
+                raise OSError("The staged upload ended before the last PE section.")
+            target.write(chunk)
+            remaining -= len(chunk)
+    return destination, end
+
+
+def run_headless(samples, job, report, *, batch=False, focused=False):
     ghidra, java = find_runtime()
     launcher = ghidra / "support" / ("analyzeHeadless.bat" if os.name == "nt" else "analyzeHeadless")
     if not launcher.is_file():
         raise RuntimeError("Ghidra Headless was not found.")
     env = dict(os.environ, GHIDRA_HEADLESS_MAXMEM="512M", GHIDRA_JAVA_OPTIONS="-Djava.awt.headless=true -XX:ActiveProcessorCount=2")
     if (not batch and len(samples) == 1 and not env.get("GHIDRA_HEADLESS_JAVA_OPTIONS")
-            and samples[0].stat().st_size <= SMALL_EXE_JVM_LIMIT):
+            and (focused or samples[0].stat().st_size <= SMALL_EXE_JVM_LIMIT)):
         # Short-lived jobs benefit from less JIT compilation and fewer JVM threads.
         env["GHIDRA_HEADLESS_JAVA_OPTIONS"] = SMALL_EXE_JVM_OPTIONS
     if java:
@@ -87,8 +126,11 @@ def run_headless(samples, job, report, *, batch=False):
     command = [
         str(launcher), str(job), "inspection", "-import", *map(str, samples), "-readOnly",
         *([] if batch else ["-loader", "PeLoader"]),
-        "-analysisTimeoutPerFile", "10" if batch else "28", "-max-cpu", "2", "-log", str(job / "ghidra.log"),
+        *(["-noanalysis", "-loader-loadLibraries", "false", "-loader-libraryLoadDepth", "0"] if focused
+          else ["-analysisTimeoutPerFile", "10" if batch else "28"]),
+        "-max-cpu", "1" if focused else "2", "-log", str(job / "ghidra.log"),
         "-scriptPath", str(HERE / "ghidra_scripts"), "-postScript", script, str(report), monitored_imports,
+        *(["focused"] if focused else []),
     ]
     with (job / "console.log").open("wb") as log:
         process = subprocess.Popen(
@@ -96,7 +138,7 @@ def run_headless(samples, job, report, *, batch=False):
             stderr=subprocess.STDOUT, start_new_session=os.name != "nt",
         )
         try:
-            return process.wait(timeout=50)
+            return process.wait(timeout=40 if focused else 50)
         except subprocess.TimeoutExpired:
             if os.name == "nt":
                 subprocess.run(["taskkill", "/PID", str(process.pid), "/T", "/F"], capture_output=True, check=False)
@@ -122,12 +164,18 @@ def analyze_pe(sample):
     with tempfile.TemporaryDirectory(prefix="ghidra-job-") as temporary:
         job = Path(temporary)
         report = job / "evidence.json"
-        exit_code = run_headless([sample], job, report)
+        size = sample.stat().st_size
+        focused = size > MAX_PE_ANALYSIS_BYTES
+        image, image_bytes = stage_pe_image(sample, job / "mapped-image.exe", size) if focused else (sample, size)
+        exit_code = run_headless([image], job, report, focused=focused)
         if exit_code is None:
-            raise RuntimeError("Ghidra exceeded its analysis timeout.")
+            raise TimeoutError("Ghidra exceeded its analysis timeout.")
         if exit_code:
             raise RuntimeError("Ghidra did not produce evidence for this PE file.")
-        return read_report(report)
+        evidence = read_report(report)
+        if focused:
+            evidence.update(image_bytes=image_bytes, overlay_bytes=size - image_bytes)
+        return evidence
 
 
 def analyze_pe_batch(samples):

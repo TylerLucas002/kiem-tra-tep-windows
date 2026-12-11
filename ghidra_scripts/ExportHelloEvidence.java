@@ -2,7 +2,8 @@
 // @category Windows File Review
 
 import com.google.gson.GsonBuilder;
-import ghidra.app.script.GhidraScript;
+import ghidra.app.cmd.disassemble.DisassembleCommand;
+import ghidra.app.util.headless.HeadlessScript;
 import ghidra.app.util.bin.FileBytesProvider;
 import ghidra.app.util.bin.format.pe.DataDirectory;
 import ghidra.app.util.bin.format.pe.ImportDataDirectory;
@@ -12,9 +13,11 @@ import ghidra.app.util.bin.format.pe.OptionalHeader;
 import ghidra.app.util.bin.format.pe.PortableExecutable;
 import ghidra.program.database.mem.FileBytes;
 import ghidra.program.model.address.Address;
+import ghidra.program.model.address.AddressSet;
 import ghidra.program.model.listing.Data;
 import ghidra.program.model.listing.Function;
 import ghidra.program.model.listing.Instruction;
+import ghidra.program.model.mem.MemoryBlock;
 import ghidra.program.model.symbol.Reference;
 import ghidra.program.model.symbol.ReferenceIterator;
 
@@ -31,23 +34,27 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
 
-public class ExportHelloEvidence extends GhidraScript {
+public class ExportHelloEvidence extends HeadlessScript {
     private static final int MAX_ITEMS = 160;
     private static final int MAX_CALL_DEPTH = 4;
     private static final int MAX_FUNCTIONS = 24;
     private static final int MAX_REFS_PER_TARGET = 96;
     private static final long IMPORT_SEARCH_BUDGET = 1_500_000_000L;
+    private static final long FOCUSED_BUDGET = 4_000_000_000L;
+    private static final int CODE_WINDOW_BYTES = 4096;
     private record PeImport(String library, String name) {}
     private record CallNode(Function function, int depth) {}
+    private record CodeNode(Address address, int depth) {}
     private record ImportCall(String api, String caller, String address) {}
     private record ImportCallSearch(Set<ImportCall> sites, boolean limited) {}
 
     @Override
     protected void run() throws Exception {
         String[] arguments = getScriptArgs();
-        if (arguments.length < 1 || arguments.length > 2) {
+        if (arguments.length < 1 || arguments.length > 3) {
             throw new IllegalArgumentException("Provide an output JSON path and optional monitored imports.");
         }
+        boolean focused = arguments.length == 3 && "focused".equals(arguments[2]);
 
         // Read the Windows PE headers and import table from the original file bytes.
         List<FileBytes> originalFiles = currentProgram.getMemory().getAllFileBytes();
@@ -69,6 +76,7 @@ public class ExportHelloEvidence extends GhidraScript {
         }
 
         Address entryAddress = entryRva == 0 ? null : currentProgram.getImageBase().addNoWrap(entryRva);
+        int focusedFunctions = focused && entryAddress != null ? analyzeFromEntry(entryAddress) : 0;
         Function entryFunction = entryAddress == null ? null : getFunctionContaining(entryAddress);
         Map<String, Object> entryPoint = null;
         if (entryAddress != null) {
@@ -89,10 +97,15 @@ public class ExportHelloEvidence extends GhidraScript {
         evidence.put("function", focus == null ? null : focus.getName());
         evidence.put("address", focus == null ? null : "0x" + focus.getEntryPoint());
         evidence.put("calls", focus == null ? List.of() : readCalls(focus));
+        if (focused) {
+            evidence.put("focused_functions", focusedFunctions);
+        } else {
+            evidence.put("analysis_timed_out", analysisTimeoutOccurred());
+        }
         if (focus != null) {
             evidence.put("external_calls", readExternalCalls(focus));
         }
-        if (arguments.length == 2) {
+        if (arguments.length >= 2) {
             Set<String> monitored = new HashSet<>(List.of(arguments[1].split(":")));
             ImportCallSearch search = readImportCallSites(monitored);
             evidence.put("import_call_sites", search.sites());
@@ -103,6 +116,52 @@ public class ExportHelloEvidence extends GhidraScript {
         String json = new GsonBuilder().setPrettyPrinting().serializeNulls().create().toJson(evidence);
         Files.writeString(output, json + System.lineSeparator());
         println("Wrote evidence to " + output);
+    }
+
+    private int analyzeFromEntry(Address entry) throws Exception {
+        ArrayDeque<CodeNode> pending = new ArrayDeque<>();
+        Set<Address> scheduled = new HashSet<>();
+        pending.add(new CodeNode(entry, 1));
+        scheduled.add(entry);
+        long deadline = System.nanoTime() + FOCUSED_BUDGET;
+        int analyzed = 0;
+        while (!pending.isEmpty() && System.nanoTime() < deadline) {
+            monitor.checkCancelled();
+            CodeNode node = pending.remove();
+            Address start = node.address();
+            MemoryBlock block = currentProgram.getMemory().getBlock(start);
+            if (block == null || !block.isExecute() || !block.isInitialized()) {
+                continue;
+            }
+            Address end = start.addNoWrap(Math.min(CODE_WINDOW_BYTES - 1, block.getEnd().subtract(start)));
+            AddressSet window = new AddressSet(start, end);
+            new DisassembleCommand(start, window, true).applyTo(currentProgram, monitor);
+            Function function = getFunctionAt(start);
+            if (function == null && getInstructionAt(start) != null && getFunctionContaining(start) == null) {
+                function = createFunction(start, null);
+            }
+            if (function == null) {
+                continue;
+            }
+            analyzed++;
+            if (node.depth() >= MAX_CALL_DEPTH) {
+                continue;
+            }
+            var instructions = currentProgram.getListing().getInstructions(function.getBody().intersect(window), true);
+            while (instructions.hasNext() && scheduled.size() < MAX_FUNCTIONS && System.nanoTime() < deadline) {
+                Instruction instruction = instructions.next();
+                if (!instruction.getFlowType().isCall() && !instruction.getFlowType().isJump()) {
+                    continue;
+                }
+                for (Address destination : instruction.getFlows()) {
+                    if (scheduled.size() < MAX_FUNCTIONS && !function.getBody().contains(destination)
+                            && scheduled.add(destination)) {
+                        pending.add(new CodeNode(destination, node.depth() + 1));
+                    }
+                }
+            }
+        }
+        return analyzed;
     }
 
     private List<PeImport> readImports(OptionalHeader header) throws Exception {

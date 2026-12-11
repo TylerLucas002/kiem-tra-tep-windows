@@ -5,8 +5,8 @@ import sys
 
 from mcp.server.fastmcp import FastMCP
 
-from ghidra_runtime import analyze_pe, analyze_pe_batch
-from scan_limits import MAX_PE_ANALYSIS_BYTES, MAX_ZIP_PE_FILES
+from ghidra_runtime import GhidraImageLimit, analyze_pe, analyze_pe_batch
+from scan_limits import MAX_PE_ANALYSIS_BYTES, MAX_UPLOAD_BYTES, MAX_ZIP_PE_FILES
 
 server = FastMCP("Ghidra PE Evidence")
 
@@ -15,10 +15,14 @@ server = FastMCP("Ghidra PE Evidence")
 def analyze_uploaded_pe() -> dict:
     """Read the PE entry point, imports, and bounded static call sites for selected Windows APIs."""
     sample = Path(os.environ["PE_MCP_INPUT"])
-    if not sample.is_file() or sample.stat().st_size > MAX_PE_ANALYSIS_BYTES:
+    if not sample.is_file() or sample.stat().st_size > MAX_UPLOAD_BYTES:
         raise ValueError("The selected upload is unavailable or too large.")
     try:
         return analyze_pe(sample)
+    except GhidraImageLimit:
+        return {"status": "limited"}
+    except TimeoutError:
+        return {"status": "timeout"}
     except (OSError, RuntimeError, ValueError) as error:
         print(f"Ghidra evidence unavailable: {type(error).__name__}: {error}", file=sys.stderr)
         raise ValueError("Ghidra did not return evidence for this file.") from None

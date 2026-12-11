@@ -3,7 +3,7 @@ from antivirus import CLAMAV_LIMIT_REASONS, ENGINE_MESSAGES
 from apk_scan import APK_SOURCE
 from behaviors import (
     DEBUG_NETWORK_LAUNCH_INDICATOR, DOWNLOAD_LAUNCH_INDICATOR, FORGE_SOURCE, PROCESS_INDICATOR,
-    SECTION_INDICATOR, YARA_SOURCE, zip_ghidra_warnings, zip_known_signature,
+    SECTION_INDICATOR, YARA_SOURCE, focused_ghidra_detail, zip_ghidra_warnings, zip_known_signature,
 )
 from python_scan import PYTHON_SOURCE
 from release_provenance import occt_purpose
@@ -320,6 +320,11 @@ def review_gap(result):
         return "Ghidra đã đọc mã của một tệp Windows trong ZIP. Chưa quan sát hành vi khi chạy."
     if yara_result.get("status") == "suspicious" or (forge and forge.get("status") == "suspicious"):
         return "Kết quả dựa trên phần đã đọc. Chưa quan sát hành vi khi mở tệp."
+    ghidra = result.get("ghidra") or {}
+    if "focused_functions" in ghidra:
+        if ghidra["focused_functions"]:
+            return "Ghidra đọc mã quanh điểm vào. Chưa xem hết các nhánh mã hoặc quan sát tệp khi chạy."
+        return "Ghidra đã đọc bảng hàm nhập. Chưa đọc được mã từ điểm vào hoặc quan sát tệp khi chạy."
     if result.get("bits"):
         if result.get("pe_state") == "headers":
             return "Bước đọc cấu trúc chỉ xem phần đầu. Chưa quan sát tệp khi chạy."
@@ -419,12 +424,17 @@ def scan_rows(result):
             "failure": ("failure", "Bộ đọc PE chưa phân tích được cấu trúc tệp."),
         }.get(result.get("pe_state"), ("unknown", "Chưa có dữ liệu về bước đọc cấu trúc tệp."))
 
+    ghidra_data = result.get("ghidra") or {}
     if result.get("ghidra_indicators"):
         ghidra = ("suspicious", result["ghidra_indicators"][0])
-    elif result.get("ghidra"):
+    elif "focused_functions" in ghidra_data:
+        ghidra = ("partial", focused_ghidra_detail(ghidra_data))
+    elif ghidra_data.get("analysis_timed_out"):
+        ghidra = ("partial", "Ghidra hết thời gian. Bảng hàm nhập và mã đã đọc vẫn có trong kết quả.")
+    elif ghidra_data:
         ghidra = ("completed", "Ghidra qua MCP đã trả dữ liệu về mã và lời gọi hàm.")
     elif result.get("ghidra_state") == "limited":
-        ghidra = ("limited", f"Ghidra qua MCP áp dụng cho tệp Windows tối đa {MAX_PE_ANALYSIS_MB} MB.")
+        ghidra = ("limited", result.get("ghidra_notice") or f"Ghidra qua MCP nhận tệp Windows tới {MAX_UPLOAD_MB} MB.")
     elif result.get("ghidra_state") == "timeout":
         ghidra = ("timeout", "Ghidra qua MCP hết thời gian phân tích.")
     elif result.get("ghidra_state") == "failure" or result.get("bits"):
@@ -437,6 +447,12 @@ def scan_rows(result):
         {"source": name, "status": value[0], "detail": value[1]}
         for name, value in (("ClamAV", (av_label, av_detail)), ("Chữ ký SHA-256", sha), ("Đọc cấu trúc PE", pe), ("Ghidra qua MCP", ghidra))
     ]
+    if ghidra[0] == "suspicious" and result.get("ghidra_state") == "partial":
+        rows[-1]["incomplete"] = True
+        if "focused_functions" in ghidra_data:
+            rows[-1]["detail"] += " " + focused_ghidra_detail(ghidra_data)
+        elif ghidra_data.get("analysis_timed_out"):
+            rows[-1]["detail"] += " Ghidra hết thời gian phân tích."
     if result.get("ghidra_member"):
         candidate_count = result["zip_pe_count"]
         scope = f"Ghidra được gọi cho 1/{candidate_count} tệp Windows đủ điều kiện trong ZIP."

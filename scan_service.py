@@ -33,7 +33,7 @@ from python_scan import MAX_SOURCE_BYTES, source_language
 from release_provenance import lookup_winget_release, verified_release, verify_authenticode
 from sandbox_demo import DEMO_SHA256, run_sandbox_demo
 from scan_limits import (
-    CLAMAV_EXTENDED_MIN_BYTES, CLAMAV_EXTENDED_SCAN_SECONDS, MAX_PE_ANALYSIS_BYTES, MAX_PE_ANALYSIS_MB,
+    CLAMAV_EXTENDED_MIN_BYTES, CLAMAV_EXTENDED_SCAN_SECONDS, MAX_GHIDRA_IMAGE_MB, MAX_PE_ANALYSIS_BYTES,
     MAX_UPLOAD_BYTES, MAX_UPLOAD_MB, MAX_ZIP_PE_FILES, MIB,
 )
 from scan_outcomes import antivirus_detail, provenance_rows
@@ -52,6 +52,8 @@ clamav_preload_profile = None
 startup_scan_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="startup-clamav-scan")
 GROQ_MODEL = "openai/gpt-oss-20b"
 REVIEW_ERRORS = (OSError, RuntimeError, subprocess.SubprocessError, KeyError, IndexError, AttributeError, TypeError, ValueError)
+GHIDRA_TIMEOUT_NOTICE = "Ghidra qua MCP hết thời gian phân tích."
+GHIDRA_IMAGE_NOTICE = f"Vùng chương trình được nạp vượt giới hạn phân tích sâu {MAX_GHIDRA_IMAGE_MB} MB."
 
 
 def start_clamav_preload(executor):
@@ -113,6 +115,11 @@ def inspect_file(sample, *, headers_only=False):
     command = [sys.executable, str(HERE / "pe_scan.py")]
     if headers_only:
         command.append("--headers-only")
+    elif sample.stat().st_size > MAX_PE_ANALYSIS_BYTES:
+        process = subprocess.run(
+            [*command, "--file", str(sample)], stdin=subprocess.DEVNULL, capture_output=True, timeout=10, check=True,
+        )
+        return json.loads(process.stdout)
     with sample.open("rb") as source:
         process = subprocess.run(command, stdin=source, capture_output=True, timeout=10, check=True)
     return json.loads(process.stdout)
@@ -153,6 +160,8 @@ async def call_ghidra_mcp(sample, *, batch=False):
                 result = json.loads(response.content[0].text)
             else:
                 raise RuntimeError("MCP returned an unexpected evidence format.")
+            if not batch and isinstance(result, dict) and result.get("status") in {"limited", "timeout"}:
+                return result
             required = {"files"} if batch else {"focus_basis", "calls", "imports"}
             if not isinstance(result, dict) or not required <= result.keys():
                 raise RuntimeError("Ghidra evidence was incomplete.")
@@ -163,9 +172,15 @@ def read_ghidra(sample, *, batch=False):
     if not runtime_slot.acquire(timeout=3):
         return None, "Ghidra đang xử lý một lượt khác. Có thể thử lại sau."
     try:
-        return asyncio.run(call_ghidra_mcp(sample, batch=batch)), None
+        result = asyncio.run(call_ghidra_mcp(sample, batch=batch))
+        if not batch:
+            if result.get("status") == "limited":
+                return None, GHIDRA_IMAGE_NOTICE
+            if result.get("status") == "timeout":
+                return None, GHIDRA_TIMEOUT_NOTICE
+        return result, None
     except TimeoutError:
-        return None, "Ghidra qua MCP hết thời gian phân tích."
+        return None, GHIDRA_TIMEOUT_NOTICE
     except Exception:
         logger.exception("Ghidra MCP analysis failed")
         return None, "Ghidra qua MCP chưa trả dữ liệu. Báo cáo dựa trên các kết quả đã có."
@@ -609,17 +624,24 @@ def scan_staged_file(
     if looks_like_pe and av_flagged:
         pe_state = "skipped"
     elif looks_like_pe:
-        headers_only = size > MAX_PE_ANALYSIS_BYTES
         pe_state = "failure"
         try:
-            pe = inspect_file(sample, headers_only=headers_only)
+            pe = inspect_file(sample)
             if "error" not in pe:
                 result.update(pe)
-                pe_state = "headers" if headers_only else "completed"
+                pe_state = "completed"
         except subprocess.TimeoutExpired:
             pe_state = "timeout"
         except (OSError, subprocess.SubprocessError, ValueError):
             logger.warning("Additional PE inspection failed")
+        if pe_state != "completed" and size > MAX_PE_ANALYSIS_BYTES:
+            try:
+                header = inspect_file(sample, headers_only=True)
+                if "error" not in header:
+                    result.update(header)
+                    pe_state = "headers"
+            except (OSError, subprocess.SubprocessError, ValueError):
+                logger.warning("Fallback PE header inspection failed")
     if early_apk is not None and not av_flagged:
         result.update(early_apk)
     else:
@@ -647,10 +669,7 @@ def scan_staged_file(
         result["sandbox"] = load_windows_demo_report(digest)
     ghidra = ghidra_notice = None
     ghidra_state = None
-    if looks_like_pe and size > MAX_PE_ANALYSIS_BYTES and not av_flagged:
-        ghidra_state = "limited"
-        ghidra_notice = f"Ghidra và bước đọc các hàm Windows áp dụng cho tệp tối đa {MAX_PE_ANALYSIS_MB} MB."
-    elif result["bits"]:
+    if result["bits"]:
         if early_ghidra and early_ghidra[0] is not None:
             ghidra, ghidra_notice = early_ghidra
         else:
@@ -660,8 +679,12 @@ def scan_staged_file(
             ghidra, ghidra_notice = read_ghidra(sample)
             timings["ghidra"] = round(timings.get("ghidra", 0) + monotonic() - started_ghidra, 2)
         ghidra_state = "completed" if ghidra else "failure"
-        if ghidra_notice == "Ghidra qua MCP hết thời gian phân tích.":
+        if ghidra and ("focused_functions" in ghidra or ghidra.get("analysis_timed_out")):
+            ghidra_state = "partial"
+        elif ghidra_notice == GHIDRA_TIMEOUT_NOTICE:
             ghidra_state = "timeout"
+        elif ghidra_notice == GHIDRA_IMAGE_NOTICE:
+            ghidra_state = "limited"
     elif zip_candidates:
         if progress:
             progress("Ghidra đang đọc các tệp Windows bên trong ZIP…")

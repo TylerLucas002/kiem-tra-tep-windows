@@ -7,8 +7,11 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
 
+import pefile
+
 from antivirus import scan_antivirus, select_database
 from clamd_runtime import daemon_config
+from ghidra_runtime import GhidraImageLimit, stage_pe_image
 from scan_limits import (
     CLAMAV_EXTENDED_FILES, CLAMAV_EXTENDED_SCAN_MB, CLAMAV_EXTENDED_SCAN_SECONDS,
     MAX_CLAMAV_FILES, MAX_CLAMAV_SCAN_MB, MAX_PE_ANALYSIS_BYTES, MAX_UPLOAD_MB,
@@ -27,8 +30,9 @@ class UploadLimitTests(TestCase):
             with self.assertRaisesRegex(ValueError, "vượt quá"):
                 stage_upload(BytesIO(data + b"0"), sample)
 
-    def test_large_pe_header_still_reaches_clamav_and_skips_deep_analysis(self):
-        data = (HERE / "samples" / "hello.exe").read_bytes() + bytes(MAX_PE_ANALYSIS_BYTES)
+    def test_large_pe_reaches_clamav_and_gets_focused_ghidra_evidence(self):
+        original = (HERE / "samples" / "hello.exe").read_bytes()
+        data = original + bytes(MAX_PE_ANALYSIS_BYTES)
         engine = {"engine": "ClamAV", "status": "clear", "signature": None}
         staged_paths = []
 
@@ -41,22 +45,46 @@ class UploadLimitTests(TestCase):
             staged_paths.append(sample)
             return engine
 
+        def inspect_ghidra(sample):
+            self.assertEqual(sample, staged_paths[0])
+            return {
+                "focus_basis": "entry_point", "calls": [], "imports": [],
+                "focused_functions": 1, "image_bytes": len(original), "overlay_bytes": len(data) - len(original),
+            }, None
+
         with TemporaryDirectory() as directory, patch("scan_service.scan_antivirus", side_effect=inspect_stage), \
-            patch("scan_service.read_ghidra") as ghidra, \
+            patch("scan_service.read_ghidra", side_effect=inspect_ghidra) as ghidra, \
             patch("scan_service.verify_authenticode", return_value={"status": "unsigned"}), \
             patch("scan_service.lookup_winget_release", return_value={"status": "no_match", "package": "OCBase.OCCT.Personal"}), \
             patch("scan_service.generate_report", return_value=(None, None)):
             result = check_upload(BytesIO(data), db_path=Path(directory) / "scans.sqlite3")
-        ghidra.assert_not_called()
+        ghidra.assert_called_once()
         self.assertEqual(result["antivirus"]["status"], "clear")
-        self.assertEqual(result["pe_state"], "headers")
+        self.assertEqual(result["pe_state"], "completed")
         self.assertEqual(result["bits"], 64)
+        self.assertGreater(result["import_count"], 0)
         self.assertEqual(result["sha256"], sha256(data).hexdigest())
-        rows = {item["source"]: item["status"] for item in scan_rows(result)}
-        self.assertEqual(rows["Đọc cấu trúc PE"], "partial")
-        self.assertEqual(rows["Ghidra qua MCP"], "limited")
-        self.assertIn("10 MB", result["ghidra_notice"])
+        rows = {item["source"]: item for item in scan_rows(result)}
+        self.assertEqual(rows["Đọc cấu trúc PE"]["status"], "completed")
+        self.assertEqual(rows["Ghidra qua MCP"]["status"], "partial")
+        self.assertIn("Đọc 1 hàm tại điểm vào", rows["Ghidra qua MCP"]["detail"])
         self.assertFalse(staged_paths[0].exists())
+
+    def test_ghidra_stages_only_the_file_backed_pe_and_enforces_image_budget(self):
+        original = (HERE / "samples" / "hello.exe").read_bytes()
+        with pefile.PE(data=original, fast_load=True) as executable:
+            end = max(section.PointerToRawData + section.SizeOfRawData for section in executable.sections)
+        with TemporaryDirectory() as directory:
+            sample = Path(directory) / "sample.exe"
+            staged = Path(directory) / "mapped.exe"
+            sample.write_bytes(original + b"overlay")
+            size = sample.stat().st_size
+            self.assertEqual(stage_pe_image(sample, staged, size), (staged, end))
+            self.assertEqual(staged.read_bytes(), original[:end])
+            self.assertEqual(sample.stat().st_size, size)
+            with patch("ghidra_runtime.MAX_GHIDRA_IMAGE_BYTES", end - 1):
+                with self.assertRaises(GhidraImageLimit):
+                    stage_pe_image(sample, staged, size)
 
     def test_clamav_needs_a_scanned_file_to_report_no_detection(self):
         with patch("antivirus.shutil.which", return_value="clamscan"), \

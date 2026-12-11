@@ -2,6 +2,7 @@ import re
 
 from apk_scan import APK_SOURCE
 from python_scan import PYTHON_SOURCE
+from scan_limits import MIB
 
 YARA_SOURCE = "YARA"
 FORGE_SOURCE = "YARA Forge Core"
@@ -129,6 +130,20 @@ def zip_known_signature(result):
     return None
 
 
+def focused_ghidra_detail(ghidra):
+    count = ghidra["focused_functions"]
+    context = f"Nạp {ghidra['image_bytes'] / MIB:.1f} MB vùng PE."
+    if count == 1:
+        context += " Đọc 1 hàm tại điểm vào."
+    elif count:
+        context += f" Đọc {count} hàm từ điểm vào và các lời gọi liên quan."
+    else:
+        context += " Đọc bảng hàm nhập, chưa đọc được mã từ điểm vào."
+    if extra := ghidra["overlay_bytes"]:
+        context += f" Có {extra / MIB:.1f} MB phần đuôi ngoài vùng PE."
+    return context
+
+
 def observations(pe, ghidra, signature):
     items = [{"id": "SHA", "label": "Đối chiếu SHA-256", "detail": "Tệp không khớp danh sách chữ ký hiện tại."}]
     apk = pe.get("apk") or {}
@@ -156,9 +171,14 @@ def observations(pe, ghidra, signature):
         if ghidra.get("import_call_search_limited"):
             scope += " Việc tra vị trí gọi chỉ hoàn tất một phần."
         location = "Đã phân tích tệp Windows bên trong ZIP. " if pe.get("ghidra_member") else ""
+        detail = f"{location}Đã đọc bảng import và lời gọi trực tiếp trong hàm được chọn ({ghidra['focus_basis'] or 'không xác định'}).{scope}"
+        if "focused_functions" in ghidra:
+            detail = focused_ghidra_detail(ghidra) + scope
+        elif ghidra.get("analysis_timed_out"):
+            detail += " Tự động phân tích đã hết thời gian."
         items.append({
             "id": "GHIDRA", "label": "Dữ liệu từ Ghidra qua MCP",
-            "detail": f"{location}Đã đọc bảng import và lời gọi trực tiếp trong hàm được chọn ({ghidra['focus_basis'] or 'không xác định'}).{scope}",
+            "detail": detail,
         })
     elif pe.get("bits"):
         detail = "Đã đọc điểm vào và quyền vùng PE. Chưa đọc bảng hàm." if pe.get("pe_state") == "headers" else "Đã đọc PE. Chưa có dữ liệu lời gọi từ Ghidra."
