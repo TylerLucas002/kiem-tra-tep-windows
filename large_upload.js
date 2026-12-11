@@ -1,6 +1,12 @@
 const sessions = new Map();
 const megabyte = 1024 * 1024;
 
+function formatSize(bytes) {
+  if (bytes < 1024) return `${bytes} byte`;
+  if (bytes < megabyte) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / megabyte).toFixed(1)} MB`;
+}
+
 function base64(blob) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -33,11 +39,11 @@ function draw(state) {
   progress.hidden = !active && phase !== 'scanning';
   progress.max = size || 1;
   progress.value = offset;
-  const amount = `${(offset / megabyte).toFixed(1)} / ${(size / megabyte).toFixed(1)} MB`;
+  const amount = `${formatSize(offset)} / ${formatSize(size)}`;
   if (phase === 'sending') status.textContent = `Đang tải ${name} · ${amount}`;
   else if (phase === 'paused') status.textContent = `Chờ kết nối để tải tiếp ${name} · ${amount}`;
   else if (phase === 'scanning') status.textContent = `Đã tải đủ ${amount}. Đang quét ${name}…`;
-  else if (phase === 'done') status.textContent = `Đã tải ${name} · ${(size / megabyte).toFixed(1)} MB`;
+  else if (phase === 'done') status.textContent = `Đã tải ${name} · ${formatSize(size)}`;
   else status.textContent = state.message || '';
 }
 
