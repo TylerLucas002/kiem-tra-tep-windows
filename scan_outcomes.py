@@ -88,13 +88,13 @@ def scan_summary(result):
     status = antivirus.get("status")
     verdict = (result.get("report") or {}).get("verdict")
     if status == "test":
-        return "info", "Đã nhận ra tệp thử", "EICAR là mẫu lành dùng để thử bộ quét.", ""
+        return "info", "Đã phát hiện mẫu thử EICAR", "ClamAV đã nhận ra chữ ký của mẫu thử lành EICAR.", ""
     if signature and not signature["simulated"]:
         if signature["type"] == ZIP_BOMB_TYPE:
             return "error", "Tệp nén nguy hiểm", "Tệp trùng mẫu nén có thể làm máy quá tải.", "Đừng giải nén tệp."
         return "error", "Phát hiện tệp nguy hiểm", f"Tệp trùng mẫu {signature['family']} đã biết.", "Đừng mở tệp."
     if status == "detected":
-        return "error", "Bộ quét đã báo mã độc", "", "Đừng mở tệp."
+        return "error", "Phát hiện mã độc", antivirus_detail(antivirus), "Đừng mở tệp."
     if member_signature := zip_known_signature(result):
         return (
             "error", "Phát hiện tệp nguy hiểm trong ZIP",
@@ -151,18 +151,6 @@ def scan_summary(result):
         return "warning", "Chưa có đủ kết quả cho tệp ZIP", "Một bước kiểm tra tệp bên trong chưa hoàn tất.", "Thử quét lại trước khi mở."
     if apk.get("incomplete"):
         return "warning", "Chưa kiểm tra hết APK", apk["detail"], "Khoan cài nếu chưa rõ nguồn tải."
-    if verdict == "inconclusive":
-        if apk.get("status") == "completed":
-            return (
-                "warning", "Cần xác minh tệp",
-                "ClamAV chưa phát hiện mã độc. Phân tích quyền và mã Android chưa khớp quy tắc cảnh báo APK.",
-                "Nếu chưa rõ nguồn tệp, khoan cài và kiểm tra lại nơi tải.",
-            )
-        return (
-            "warning", "Cần xác minh tệp",
-            "ClamAV đã quét và chưa phát hiện mã độc. AI chưa có thêm căn cứ để đánh giá tệp.",
-            "Nếu chưa rõ nguồn tệp, khoan mở và kiểm tra lại nơi tải.",
-        )
     if verdict in {"suspicious", "malware_likely"}:
         return "warning", "Cần kiểm tra thêm", "AI thấy có dấu hiệu cần xác minh.", "Khoan mở. Hãy kiểm tra nguồn gửi."
     if verdict == "test_sample":
@@ -178,7 +166,7 @@ def detection_answer(result):
         return level, title, reason
     rows = scan_rows(result)
     if any(row["status"] == "detected" for row in rows):
-        return "error", "Có", reason or title + "."
+        return "error", title if level == "error" else "Phát hiện mã độc", reason or title + "."
     if (run := result.get("android_run")) and level == "success" and run["outcome"] == "confirmed_reset":
         return "success", "Không", "Máy ảo ghi nhận ứng dụng đặt lại dữ liệu sau khi bấm INJECTOR."
     apk = result.get("apk") or {}
@@ -207,9 +195,7 @@ def detection_answer(result):
         return "success", "Chưa phát hiện mã độc", "ClamAV đã quét tệp. " + script_review_limit(result)
     if level == "warning":
         return "warning", "Chưa đủ dữ liệu", reason
-    if verified_apk_store(result):
-        return "success", "Không", reason
-    return "success", "Không", "Chưa phát hiện mã độc trong lượt quét này."
+    return "success", "Chưa phát hiện mã độc", reason or "Các bước đã chạy chưa ghi nhận cảnh báo trong lượt quét này."
 
 
 def review_evidence(result):
@@ -348,7 +334,7 @@ def review_gap(result):
         if (result.get("report") or {}).get("verdict") == "inconclusive":
             return "Kết quả chỉ dựa trên phần mã đã đọc. Chưa quan sát tệp thực sự làm gì khi chạy."
         return "Chưa quan sát tệp khi chạy."
-    return "Nhận định dựa trên phần dữ liệu đã kiểm tra."
+    return "Bộ quét có thể bỏ sót mã độc chưa nhận diện được."
 
 
 def antivirus_detail(antivirus):

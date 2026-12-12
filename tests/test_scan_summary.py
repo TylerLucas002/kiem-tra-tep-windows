@@ -11,10 +11,10 @@ class ScanSummaryTests(TestCase):
         clean = {**base, "antivirus": {"status": "clear"}}
         partial = {**base, "antivirus": {"status": "partial", "reason": "timeout"}}
         detected = {**base, "antivirus": {"status": "detected", "signature": "fixture"}}
-        self.assertEqual(detection_answer(clean)[:2], ("success", "Không"))
+        self.assertEqual(detection_answer(clean)[:2], ("success", "Chưa phát hiện mã độc"))
         self.assertEqual(detection_answer(partial)[:2], ("warning", "Quét chưa đầy đủ"))
         self.assertIn("hết thời gian", detection_answer(partial)[2])
-        self.assertEqual(detection_answer(detected)[:2], ("error", "Có"))
+        self.assertEqual(detection_answer(detected)[:2], ("error", "Phát hiện mã độc"))
 
     def test_finished_clamav_and_out_of_scope_yara_are_both_explained(self):
         result = {
@@ -47,11 +47,16 @@ class ScanSummaryTests(TestCase):
         self.assertEqual(detection_answer({**warning, "bits": 64})[:2], ("warning", "Có dấu hiệu đáng ngờ"))
 
     def test_finished_scan_and_inconclusive_ai_explain_the_difference(self):
-        result = {"status": "no_match", "antivirus": {"status": "clear"}, "report": {"verdict": "inconclusive"}}
-        level, title, detail, advice = scan_summary(result)
-        self.assertEqual((level, title), ("warning", "Cần xác minh tệp"))
-        self.assertIn("ClamAV đã quét", detail)
-        self.assertIn("nguồn tệp", advice)
+        result = {
+            "status": "no_match", "pe_state": "unsupported", "antivirus": {"status": "clear"},
+            "yara": {"status": "undetected", "detail": "Không khớp YARA.", "forge": {
+                "status": "undetected", "detail": "Không khớp Forge Core.", "incomplete": False,
+            }},
+            "report": {"verdict": "inconclusive"},
+        }
+        self.assertEqual(detection_answer(result)[:2], ("success", "Chưa phát hiện mã độc"))
+        result["yara"]["forge"].update(status="partial", detail="Forge Core hết thời gian.", incomplete=True)
+        self.assertEqual(detection_answer(result)[:2], ("warning", "Quét chưa đầy đủ"))
 
     def test_genuine_static_calls_are_required_to_flag_combined_capabilities(self):
         apis = ["IsDebuggerPresent", "WinHttpSendRequest", "CreateProcessW"]

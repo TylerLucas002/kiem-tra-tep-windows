@@ -215,25 +215,26 @@ def plain_text(text):
     return text
 
 
-def render_explanation(result):
+def render_explanation(result, *, scan_level=None):
     report = result.get("report") or {}
     apk = result.get("apk") or {}
     if not report:
         st.caption(result.get("report_notice") or "Chưa có nhận định từ AI cho lần kiểm tra này.")
     elif report.get("verdict") in VERDICT_LABELS:
         verdict = report["verdict"]
-        label = "Chưa đủ căn cứ để kết luận tệp có mã độc" if verdict == "inconclusive" else VERDICT_LABELS[verdict]
+        label = VERDICT_LABELS[verdict]
+        if verdict == "inconclusive" and scan_level == "success":
+            label = "Chưa có dấu hiệu bổ sung ngoài kết quả bộ quét."
         st.text(f"AI nhận định — {label}")
         if verdict == "no_signs" and (apk.get("installation") or {}).get("source") and (explanation := report.get("explanation")):
             st.text(plain_text(explanation))
     if index := report.get("zip_member_index"):
         member = result["zip_members"][index - 1]
         st.text(f"Tệp AI đề nghị kiểm tra — {member['name']} (tệp thứ {index} trong ZIP)")
-    st.markdown("**Tệp có thể làm gì?**")
     capability = report.get("capability") or apk.get("capability") or (result.get("python") or {}).get("capability") or occt_purpose(result)
-    if capability is None:
-        capability = "Chưa xác định được chức năng từ phần tệp đã đọc."
-    st.text(plain_text(capability))
+    if capability:
+        st.markdown("**Tệp có thể làm gì?**")
+        st.text(plain_text(capability))
     if trace := (result.get("python") or {}).get("password_trace"):
         st.markdown("**Mật khẩu có thể được gửi đi đâu?**")
         if flows := trace["flows"]:
@@ -247,13 +248,16 @@ def render_explanation(result):
     rows = review_evidence(result) or [("Lượt kiểm tra", "Chưa có bằng chứng đủ rõ để tóm tắt.")]
     for source, detail in rows:
         st.text(f"{source} — {plain_text(detail)}")
+    yara = result.get("yara") or {}
+    if scan_level == "success" and yara.get("status") == (yara.get("forge") or {}).get("status") == "undetected":
+        st.text("YARA và Forge Core — Đã quét và chưa khớp quy tắc nào.")
     if installer_context := report.get("installer_context"):
         st.markdown("**Vì sao có cảnh báo?**")
         st.text(plain_text(installer_context))
     if run := result.get("android_run"):
         st.text(f"Lúc mới mở — {run['startup']}")
         st.text(f"Lúc bấm INJECTOR — {run['injector']}")
-    st.markdown("**Còn thiếu gì?**")
+    st.markdown("**Giới hạn của lượt quét**" if scan_level == "success" else "**Còn thiếu gì?**")
     st.text(review_gap(result))
 
 
@@ -532,13 +536,13 @@ def render_result(filename, result):
         with st.container(key="result_summary", gap="small"):
             alerts = {"success": st.success, "info": st.info, "warning": st.warning, "error": st.error}
             if result["status"] != "unavailable":
-                st.caption("Phát hiện mã độc trong lượt quét này?" if title in {"Có", "Không"} else "Kết quả kiểm tra")
+                st.caption("Phát hiện mã độc trong lượt quét này?" if title == "Không" else "Kết quả kiểm tra")
             alerts[level](title)
             if reason:
                 st.text(plain_text(reason))
         if result["status"] != "unavailable":
             with st.expander("Xem AI và bằng chứng"), st.container(key="explanation_card", gap="small"):
-                render_explanation(result)
+                render_explanation(result, scan_level=level)
             with st.expander("Chi tiết kỹ thuật"):
                 if (signature := result["signature"]) and not signature["simulated"] and signature["source"]:
                     st.link_button("Đọc cảnh báo gốc", signature["source"])

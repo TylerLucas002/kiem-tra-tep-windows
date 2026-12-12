@@ -160,7 +160,7 @@ class ApkScanTests(TestCase):
         self.assertEqual(events[-1], "review")
         self.assertLess(events.index("preload"), events.index("scan"))
         self.assertEqual(result["report"]["verdict"], "malware_likely")
-        self.assertEqual(detection_answer(result)[:2], ("error", "Có"))
+        self.assertEqual(detection_answer(result)[:2], ("error", "Phát hiện mã độc"))
 
     def test_native_elf_indicators_come_from_structures_and_keep_the_member_index(self):
         single = elf_with_imports(["ptrace"])
