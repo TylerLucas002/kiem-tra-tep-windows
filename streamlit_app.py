@@ -458,8 +458,6 @@ def render_details(filename, result):
         st.caption(result["ghidra_notice"])
     if report := result["report"]:
         st.caption(f"Mô hình AI · {report['model']}")
-        if verdict := VERDICT_LABELS.get(report.get("verdict")):
-            st.text(verdict)
         if index := report.get("zip_member_index"):
             st.text(f"Tệp gắn với bằng chứng AI — {result['zip_members'][index - 1]['name']}")
         cited = set(report["evidence_ids"])
