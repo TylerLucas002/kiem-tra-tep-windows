@@ -8,10 +8,13 @@ from tempfile import TemporaryDirectory
 from threading import BoundedSemaphore
 from time import monotonic
 
+import pefile
 import yara
 import zstandard
 
+from behaviors import KEYBOARD_HTTP_RULE
 from pe_scan import open_exe
+from release_provenance import verify_authenticode
 from scan_limits import MIB
 from storage import lookup_signatures, published_zip_bomb
 from yara_forge import start_scan
@@ -31,6 +34,7 @@ VERY_LARGE_FORGE_MEMBER_BYTES = 128 * MIB
 VERY_LARGE_FORGE_MEMBER_SECONDS = 14
 FINDINGS_LIMIT = 6
 BLOCK = tarfile.BLOCKSIZE
+CEF_EXPORTS = {b"cef_initialize", b"cef_browser_host_create_browser", b"cef_version_info"}
 
 logger = logging.getLogger(__name__)
 installer_slot = BoundedSemaphore(1)
@@ -147,7 +151,35 @@ def tar_contents(sample, span, deadline):
             raise ValueError("Còn dữ liệu nén chưa đọc hết trong bộ cài.")
 
 
-def scan_member(reader, size, staged, forge, index):
+def inspect_member_context(target, staged, deadline):
+    try:
+        with pefile.PE(name=target.get("sample"), data=target.get("data"),
+                        fast_load=True, max_symbol_exports=4096) as pe:
+            if not pe.is_dll():
+                return None
+            security = pe.OPTIONAL_HEADER.DATA_DIRECTORY[pefile.DIRECTORY_ENTRY["IMAGE_DIRECTORY_ENTRY_SECURITY"]]
+            embedded_signature = bool(security.VirtualAddress or security.Size)
+            pe.parse_data_directories([pefile.DIRECTORY_ENTRY["IMAGE_DIRECTORY_ENTRY_EXPORT"]])
+            exports = getattr(pe, "DIRECTORY_ENTRY_EXPORT", None)
+            names = {symbol.name for symbol in exports.symbols} if exports else set()
+    except (OSError, IndexError, pefile.PEFormatError, ValueError):
+        return None
+
+    context = {"authenticode": {"status": "unsigned"}}
+    if CEF_EXPORTS <= names:
+        context["role"] = "cef"
+        context["exports"] = sorted(name.decode("ascii") for name in CEF_EXPORTS)
+    if embedded_signature:
+        timeout = min(2, int(deadline - monotonic()))
+        context["authenticode"] = {"status": "timeout"}
+        if timeout > 0:
+            if "sample" not in target:
+                staged.write_bytes(target["data"])
+            context["authenticode"] = verify_authenticode(staged, timeout=timeout)
+    return context
+
+
+def scan_member(reader, size, staged, forge, index, *, inspect_context=True):
     if size <= MEMORY_MEMBER_BYTES:
         data = reader.require(size)
         digest = hashlib.sha256(data).hexdigest()
@@ -179,6 +211,9 @@ def scan_member(reader, size, staged, forge, index):
             rules = forge.match(**target, member_index=index, timeout=timeout)
             if rules is not None:
                 member["forge"] = rules
+    if inspect_context and KEYBOARD_HTTP_RULE in member.get("yara", []) and monotonic() < reader.deadline:
+        if context := inspect_member_context(target, staged, reader.deadline):
+            member["pe_context"] = context
     return member
 
 
@@ -190,6 +225,7 @@ def scan_payload(sample, span, db_path, progress):
     deadline = monotonic() + SCAN_SECONDS
     if progress:
         progress("Đang quét từng tệp bên trong bộ cài…")
+    contexts_left = 2
     try:
         with TemporaryDirectory(prefix="installer-scan-") as temporary, tar_contents(sample, span, deadline) as reader:
             staged = Path(temporary) / "member.bin"
@@ -200,7 +236,9 @@ def scan_payload(sample, span, db_path, progress):
                 member = {"name": name, "size": entry.size}
                 members.append(member)
                 if entry.isreg() and entry.size <= MAX_MEMBER_BYTES:
-                    member.update(scan_member(reader, entry.size, staged, forge, len(members)))
+                    member.update(scan_member(reader, entry.size, staged, forge, len(members), inspect_context=contexts_left > 0))
+                    if "pe_context" in member:
+                        contexts_left -= 1
                 else:
                     member["note"] = "Mục là liên kết." if not entry.isreg() else "Mục vượt giới hạn 256 MB."
                     for _ in reader.chunks(entry.size):
@@ -239,7 +277,7 @@ def summarize_members(members, complete, notes):
         detail += " " + " ".join(sorted(notes))
     findings = [
         {
-            "label": label, "installer_member_index": index,
+            "label": label, "installer_member_index": index, "rule": rule,
             "detail": f"Tệp thứ {index} trong bộ cài khớp quy tắc {rule}."
             + (" " + RULE_DETAILS[rule] if rule in RULE_DETAILS else ""),
         }

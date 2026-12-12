@@ -10,6 +10,7 @@ import pefile
 import yara
 import zstandard
 
+from behaviors import KEYBOARD_HTTP_RULE, YARA_SOURCE, installer_finding_context
 from installer_scan import EPIC_FOOTER, TarReader, scan_installer, scan_member
 from llm_review import evidence_context
 from scan_outcomes import detection_answer, review_evidence
@@ -32,6 +33,31 @@ def make_installer(entries):
 
 
 class InstallerScanTests(TestCase):
+    def test_possible_false_positive_requires_checked_forge_and_observed_library_role(self):
+        member = {
+            "name": "libcef.dll", "yara": [KEYBOARD_HTTP_RULE], "forge": [], "signature": None,
+            "pe_context": {"role": "cef", "authenticode": {"status": "unsigned"}},
+        }
+        finding = {"rule": KEYBOARD_HTTP_RULE, "label": YARA_SOURCE, "installer_member_index": 1}
+        result = {
+            "installer": {"members": [member]}, "antivirus": {"status": "clear"},
+            "authenticode": {"status": "valid", "publisher": "Example Publisher"},
+        }
+        detail = installer_finding_context(result, finding)
+        self.assertIn("Forge Core dùng bộ quy tắc khác", detail)
+        self.assertIn("Example Publisher", detail)
+        self.assertIn("DLL không có chữ ký nhúng riêng", detail)
+        self.assertIn("có thể là báo nhầm", detail)
+
+        del member["forge"]
+        detail = installer_finding_context(result, finding)
+        self.assertIn("Chưa có kết quả Forge Core đầy đủ", detail)
+        self.assertNotIn("báo nhầm", detail)
+
+        member["forge"] = []
+        del member["pe_context"]["role"]
+        self.assertNotIn("báo nhầm", installer_finding_context(result, finding))
+
     def test_forge_allows_more_time_only_for_large_members_and_respects_the_deadline(self):
         with (
             patch("installer_scan.monotonic", return_value=100),

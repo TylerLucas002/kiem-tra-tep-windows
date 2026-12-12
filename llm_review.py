@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import json
 import re
 
@@ -49,6 +49,7 @@ class ReviewContext:
     coverage: tuple[str, ...]
     apk_release_summary: str = ""
     encrypted_content: bool = False
+    installer_contexts: dict[str, str] = field(default_factory=dict)
 
     @property
     def type_field(self):
@@ -125,10 +126,15 @@ def evidence_context(result):
     if sandbox_demo:
         facts["SANDBOX"] = sandbox["detail"] + " Dữ liệu hành vi chỉ phản ánh các lần chạy đã được quan sát."
     flags = {item["id"]: item["label"] for item in result["evidence"] if item["id"].startswith("FLAG")}
+    installer_contexts = {
+        item["id"]: item["installer_context"] for item in result["evidence"] if item.get("installer_context")
+    }
     apk_release_summary = ""
     for code, source in flags.items():
         detail = PLAIN_INDICATORS.get(facts[code], facts[code])
         if source in {YARA_SOURCE, FORGE_SOURCE}:
+            if installer_context := installer_contexts.get(code):
+                detail += " " + installer_context
             facts[code] = detail if source == FORGE_SOURCE else f"Quy tắc YARA khớp dấu hiệu sau. {detail}"
             continue
         if source in {APK_SOURCE, PYTHON_SOURCE}:
@@ -300,6 +306,7 @@ def evidence_context(result):
     return ReviewContext(
         facts, capabilities, verdicts, finding_sources, type_sources, limit, trojan_demo, verified_origin,
         scan_timed_out, tuple(coverage), apk_release_summary, encrypted_content=encrypted_content,
+        installer_contexts=installer_contexts,
     )
 
 
@@ -411,6 +418,12 @@ def make_review_request(context):
         "Không ghi mã như FLAG1 hay GHIDRA, không kể dữ liệu phụ và không suy đoán tệp đã làm gì khi chạy. "
         if context.explains_local_scan else ""
     )
+    if context.installer_contexts:
+        explanation_instruction += (
+            "Khi căn cứ chính là cảnh báo trong bộ cài, giải thích vì sao các quy tắc cho kết quả khác nhau. "
+            "Dùng chức năng thư viện và phạm vi chữ ký đã xác minh trong căn cứ. "
+            "Chỉ nêu khả năng báo nhầm nếu căn cứ có nêu, và giữ mức cảnh báo khi hành vi chưa được quan sát. "
+        )
     if context.trojan_demo:
         type_instruction = (
             "Đây là bài thử phân loại nhãn mô phỏng. simulated_type ghi loại được gắn trong type_evidence, "
@@ -509,6 +522,9 @@ def validate_review(report, context):
     if "SANDBOX" in context.facts and not context.known_zip_bomb:
         cited.append("SANDBOX")
     assessment_sources = ("CERT", "WINGET", "AV", *cited) if context.confirmed_release else tuple(cited)
+    installer_context = context.installer_contexts.get(supporting)
+    if installer_context and "CERT" in context.facts:
+        cited.append("CERT")
     if secondary != "none":
         cited.append(secondary)
     if (category != "unknown" or context.known_zip_bomb) and context.type_sources.get(category) not in cited:
@@ -528,6 +544,8 @@ def validate_review(report, context):
         "evidence_ids": list(dict.fromkeys(cited)),
         "supporting_evidence": supporting,
     }
+    if installer_context:
+        review["installer_context"] = installer_context
     capability = report.get("capability_evidence")
     if isinstance(capability, str) and capability in context.capabilities:
         review["capability_evidence"] = capability

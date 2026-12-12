@@ -45,11 +45,11 @@ WINGET_PACKAGES = (
 )
 
 
-def verify_authenticode(sample):
+def verify_authenticode(sample, *, timeout=25):
     try:
         check = subprocess.run(
             [sys.executable, str(Path(__file__).resolve()), str(sample)],
-            capture_output=True, timeout=25, check=True,
+            capture_output=True, timeout=timeout, check=True,
         )
         return json.loads(check.stdout)
     except subprocess.TimeoutExpired:

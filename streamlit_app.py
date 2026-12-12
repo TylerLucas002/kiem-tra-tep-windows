@@ -247,6 +247,9 @@ def render_explanation(result):
     rows = review_evidence(result) or [("Lượt kiểm tra", "Chưa có bằng chứng đủ rõ để tóm tắt.")]
     for source, detail in rows:
         st.text(f"{source} — {plain_text(detail)}")
+    if installer_context := report.get("installer_context"):
+        st.markdown("**Vì sao có cảnh báo?**")
+        st.text(plain_text(installer_context))
     if run := result.get("android_run"):
         st.text(f"Lúc mới mở — {run['startup']}")
         st.text(f"Lúc bấm INJECTOR — {run['injector']}")

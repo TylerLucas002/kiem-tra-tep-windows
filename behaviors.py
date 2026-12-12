@@ -6,6 +6,7 @@ from scan_limits import MIB
 
 YARA_SOURCE = "YARA"
 FORGE_SOURCE = "YARA Forge Core"
+KEYBOARD_HTTP_RULE = "PE_Keyboard_Hook_And_HTTP"
 
 
 API_BEHAVIORS = {
@@ -139,6 +140,45 @@ def installer_signature_match(result):
     return None
 
 
+def installer_finding_context(result, finding):
+    if finding.get("rule") != KEYBOARD_HTTP_RULE or finding["label"] != YARA_SOURCE:
+        return ""
+    member = result["installer"]["members"][finding["installer_member_index"] - 1]
+    context = member.get("pe_context") or {}
+    forge = member.get("forge")
+    parts = ["YARA cảnh báo khi cùng thấy các hàm xử lý đầu vào và gửi yêu cầu web."]
+    if forge == []:
+        parts.append("Forge Core dùng bộ quy tắc khác, đã quét xong chính DLL này và chưa có quy tắc khớp.")
+    elif forge is None:
+        parts.append("Chưa có kết quả Forge Core đầy đủ cho DLL này.")
+    else:
+        parts.append("Forge Core cũng có quy tắc khớp với DLL này.")
+    cef = context.get("role") == "cef"
+    if cef:
+        parts.append("Các hàm khởi tạo và tạo trình duyệt phù hợp với thư viện Chromium Embedded Framework. Nhập liệu và tải trang là chức năng thông thường của thành phần này.")
+    package = result.get("authenticode") or {}
+    if package.get("status") == "valid":
+        publisher = package.get("publisher", "").rstrip(".") or "nhà phát hành"
+        parts.append(f"Chữ ký của bộ cài do {publisher} ký đã được xác minh.")
+    child = context.get("authenticode") or {}
+    if child.get("status") == "unsigned":
+        parts.append("DLL không có chữ ký nhúng riêng.")
+    elif child.get("status") == "valid":
+        publisher = child.get("publisher", "").rstrip(".") or "nhà phát hành"
+        parts.append(f"Đã xác minh chữ ký riêng của DLL do {publisher} ký.")
+    elif child.get("status") == "bad_digest":
+        parts.append("Dữ liệu DLL không khớp chữ ký riêng.")
+    elif child:
+        parts.append("Chưa xác minh được chữ ký riêng của DLL.")
+    if (cef and forge == [] and member.get("yara") == [KEYBOARD_HTTP_RULE]
+            and "signature" in member and member["signature"] is None
+            and child.get("status") != "bad_digest"
+            and (package.get("status") == "valid" or child.get("status") == "valid")
+            and (result.get("antivirus") or {}).get("status") == "clear"):
+        parts.append("Với các bằng chứng này, cảnh báo YARA có thể là báo nhầm.")
+    return " ".join(parts)
+
+
 def focused_ghidra_detail(ghidra):
     count = ghidra["focused_functions"]
     context = f"Nạp {ghidra['image_bytes'] / MIB:.1f} MB vùng PE."
@@ -241,7 +281,9 @@ def observations(pe, ghidra, signature):
         flags.append(flag)
     flags.extend({"detail": warning, "label": APK_SOURCE} for warning in apk.get("warnings", []))
     flags.extend({"detail": warning, "label": PYTHON_SOURCE} for warning in python.get("warnings", []))
-    flags.extend((pe.get("installer") or {}).get("findings", []))
+    for finding in (pe.get("installer") or {}).get("findings", []):
+        detail = installer_finding_context(pe, finding)
+        flags.append({**finding, "installer_context": detail} if detail else finding)
     for index, flag in enumerate(flags, 1):
         items.append({"id": f"FLAG{index}", **flag})
     for index, (member_index, detail) in enumerate(zip_ghidra_warnings(pe), len(flags) + 1):

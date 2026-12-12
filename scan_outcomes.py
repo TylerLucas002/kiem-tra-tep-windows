@@ -297,6 +297,8 @@ def script_review_limit(result):
 def review_gap(result):
     antivirus = result.get("antivirus") or {}
     signature = result.get("signature") or {}
+    if (result.get("report") or {}).get("installer_context"):
+        return "Chưa quan sát DLL khi chạy để xác minh dữ liệu bàn phím có được thu thập và gửi đi hay không."
     if antivirus.get("status") == "test" or signature.get("simulated"):
         return "Mẫu lành này chỉ minh họa cách kiểm tra."
     if (result.get("sandbox") or {}).get("status") == "completed":
