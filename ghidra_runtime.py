@@ -130,7 +130,9 @@ def run_headless(samples, job, report, *, batch=False, focused=False):
         *(["-noanalysis", "-loader-loadLibraries", "false", "-loader-libraryLoadDepth", "0"] if focused
           else ["-analysisTimeoutPerFile", str(per_file_seconds)]),
         "-max-cpu", "1" if focused else "2", "-log", str(job / "ghidra.log"),
-        "-scriptPath", str(HERE / "ghidra_scripts"), "-postScript", script, str(report), monitored_imports,
+        "-scriptPath", str(HERE / "ghidra_scripts"),
+        *(["-preScript", script, "configure-call-analysis"] if batch else []),
+        "-postScript", script, str(report), monitored_imports,
         *(["focused"] if focused else []),
     ]
     with (job / "console.log").open("wb") as log:

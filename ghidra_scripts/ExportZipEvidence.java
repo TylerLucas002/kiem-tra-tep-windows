@@ -10,6 +10,17 @@ public class ExportZipEvidence extends HeadlessScript {
     @Override
     protected void run() throws Exception {
         String[] args = getScriptArgs();
+        if (args.length == 1 && "configure-call-analysis".equals(args[0])) {
+            // This report uses import names, disassembly, and call references.
+            // Recovered parameter types and references into PE resources are not exported.
+            var options = getCurrentAnalysisOptionsAndValues(currentProgram);
+            for (String analyzer : new String[] {"Decompiler Parameter ID", "WindowsResourceReference"}) {
+                if (options.containsKey(analyzer)) {
+                    setAnalysisOption(currentProgram, analyzer, "false");
+                }
+            }
+            return;
+        }
         if (args.length != 2) {
             throw new IllegalArgumentException("Provide a report directory and monitored imports.");
         }
