@@ -256,7 +256,7 @@ def observations(pe, ghidra, signature):
         if checked:
             items.append({
                 "id": "GHIDRA", "label": "Dữ liệu từ Ghidra qua MCP",
-                "detail": f"Đã đọc mã của {checked}/{pe['zip_pe_count']} tệp Windows bên trong ZIP. Mỗi nhận xét gắn với số thứ tự của tệp đã đọc.",
+                "detail": f"Có dữ liệu mã từ Ghidra cho {checked}/{pe['zip_pe_count']} tệp Windows bên trong ZIP. Mỗi nhận xét gắn với số thứ tự của tệp tương ứng.",
             })
 
     calls = {name.casefold() for name in (ghidra or {}).get("calls", []) if isinstance(name, str)}

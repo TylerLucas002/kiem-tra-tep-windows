@@ -432,8 +432,8 @@ def scan_result(size, digest):
 def scan_yara_and_zip_members(sample, size, result, db_path):
     members = []
     pending = []
-    candidates = []
-    priority_candidates = []
+    candidates = {}
+    priority_candidates = {}
     apk_candidates = []
     apk_bytes_left = MAX_ZIP_APK_CANDIDATE_BYTES
     executable_count = 0
@@ -457,12 +457,14 @@ def scan_yara_and_zip_members(sample, size, result, db_path):
                 member["windows_pe"] = True
                 executable_count += 1
                 if len(candidates) < MAX_ZIP_PE_FILES:
-                    candidates.append((len(members), data))
+                    candidates.setdefault(digest, (len(members), data))
         return len(members), False
 
     def prioritize_executable(index, data):
-        if members[index - 1].get("windows_pe") and len(priority_candidates) < MAX_ZIP_PE_FILES:
-            priority_candidates.append((index, data))
+        member = members[index - 1]
+        if member.get("windows_pe") and len(priority_candidates) < MAX_ZIP_PE_FILES:
+            digest = member["sha256"]
+            priority_candidates.setdefault(digest, candidates.get(digest, (index, data)))
 
     def collect_apk(index, data):
         nonlocal apk_count, apk_bytes_left
@@ -500,13 +502,12 @@ def scan_yara_and_zip_members(sample, size, result, db_path):
         result["zip_pe_count"] = executable_count
     if apk_count:
         result["zip_apk"] = {"total": apk_count, "files": []}
-    # Preserve the number of Ghidra slots and fill them with matching PEs first.
-    selected = dict(priority_candidates)
-    for index, data in candidates:
-        if len(selected) >= MAX_ZIP_PE_FILES:
+    # Each Ghidra slot covers one distinct binary. Rule matches still go first.
+    for digest, candidate in candidates.items():
+        if len(priority_candidates) >= MAX_ZIP_PE_FILES:
             break
-        selected.setdefault(index, data)
-    return list(selected.items()), apk_candidates
+        priority_candidates.setdefault(digest, candidate)
+    return list(priority_candidates.values()), apk_candidates
 
 
 def collect_content_evidence(sample, result, db_path, timings, progress, *, looks_like_pe, av_flagged):
@@ -559,7 +560,7 @@ def collect_content_evidence(sample, result, db_path, timings, progress, *, look
     return zip_candidates
 
 
-def analyze_zip_executables(candidates):
+def analyze_zip_executables(candidates, members):
     response = None
     notice = None
     # The MCP tool reads staged filenames in order, regardless of ZIP member indexes.
@@ -577,21 +578,34 @@ def analyze_zip_executables(candidates):
     files = (response or {}).get("files")
     if not isinstance(files, dict):
         files = {}
-    findings = []
+    findings_by_digest = {}
     for index, filename, _ in staged:
         item = files.get(filename)
         if not isinstance(item, dict):
             item = {}
         evidence = item.get("evidence")
         if item.get("status") == "completed" and isinstance(evidence, dict) and {"focus_basis", "calls", "imports"} <= evidence.keys():
-            findings.append({
+            finding = {
                 "member_index": index, "status": "completed", "evidence": evidence,
                 "indicators": ghidra_indicators(evidence),
-            })
+            }
         else:
             status = "timeout" if item.get("status") == "timeout" else "failure"
-            findings.append({"member_index": index, "status": status})
-    return sorted(findings, key=lambda entry: entry["member_index"]), notice
+            finding = {"member_index": index, "status": status}
+        findings_by_digest[members[index - 1]["sha256"]] = finding
+
+    findings = []
+    for index, member in enumerate(members, 1):
+        if not member.get("windows_pe") or not (finding := findings_by_digest.get(member["sha256"])):
+            continue
+        if index == finding["member_index"]:
+            findings.append(finding)
+        else:
+            alias = {"member_index": index, "status": finding["status"]}
+            if finding["status"] == "completed":
+                alias["reused_from_member_index"] = finding["member_index"]
+            findings.append(alias)
+    return findings, notice
 
 
 def known_zip_bomb_result(signature, size=None):
@@ -764,7 +778,7 @@ def scan_staged_file(
         if progress:
             progress("Ghidra đang đọc các tệp Windows bên trong ZIP…")
         started_ghidra = monotonic()
-        result["zip_ghidra"], ghidra_notice = analyze_zip_executables(zip_candidates)
+        result["zip_ghidra"], ghidra_notice = analyze_zip_executables(zip_candidates, result["zip_members"])
         timings["ghidra"] = round(monotonic() - started_ghidra, 2)
     matched = signature or zip_known_signature(result) or installer_signature_match(result)
     status = av_status if av_flagged else "match" if matched else "no_match"

@@ -429,7 +429,9 @@ def render_details(filename, result):
             row = {"Tệp": member["name"], "SHA-256": member["sha256"], "Đối chiếu": match}
             if batch:
                 analysis = batch.get(index)
-                if analysis:
+                if analysis and analysis.get("reused_from_member_index"):
+                    row["Ghidra"] = "Dùng kết quả của tệp trùng nội dung"
+                elif analysis:
                     row["Ghidra"] = "Có dấu hiệu" if analysis.get("indicators") else CHECK_LABELS[analysis["status"]]
                 else:
                     row["Ghidra"] = "Chưa tới lượt" if member.get("windows_pe") else "Không áp dụng"
@@ -444,7 +446,10 @@ def render_details(filename, result):
             st.caption("Ghidra được gọi qua MCP bằng `analyze_uploaded_zip_pe`.")
             for index, entry in batch.items():
                 member = members[index - 1]
-                state = "Có dấu hiệu đáng ngờ" if entry.get("indicators") else CHECK_LABELS[entry["status"]]
+                if source := entry.get("reused_from_member_index"):
+                    state = f"Dùng kết quả của {members[source - 1]['name']} vì trùng SHA-256"
+                else:
+                    state = "Có dấu hiệu đáng ngờ" if entry.get("indicators") else CHECK_LABELS[entry["status"]]
                 st.text(f"Tệp thứ {index} · {member['name']} — {state}")
         for index, analysis in apk_files.items():
             st.text(f"{members[index - 1]['name']} — {analysis['detail']}")

@@ -491,7 +491,10 @@ def scan_rows(result):
         rows[-1]["incomplete"] = candidate_count > 1
     if batch := result.get("zip_ghidra"):
         checked, total = zip_ghidra_counts(result)
-        detail = f"Ghidra đã đọc mã của {checked}/{total} tệp Windows trong ZIP trong cùng một lượt."
+        detail = f"Có kết quả Ghidra cho {checked}/{total} tệp Windows trong ZIP."
+        reused = sum("reused_from_member_index" in entry for entry in batch)
+        if reused:
+            detail += f" {reused} tệp trùng SHA-256 dùng chung kết quả trong lượt này."
         if total > len(batch):
             detail += f" Còn {total - len(batch)} tệp vượt giới hạn của lượt này."
         state = "completed" if checked == total else "partial"

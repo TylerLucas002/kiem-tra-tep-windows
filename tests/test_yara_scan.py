@@ -391,9 +391,10 @@ class YaraScanTests(TestCase):
     def test_zip_members_get_hashes_and_ai_warning_names_the_second_pe(self):
         samples = Path(__file__).resolve().parents[1] / "samples"
         exe = (samples / "hello.exe").read_bytes()
+        second = exe + b"Distinct benign fixture"
         simulated = (samples / "demo_trojan.exe").read_bytes()
         data = zip_contents(
-            {"../first.exe": exe, "second.exe": exe, "sample.exe": simulated}, compression=ZIP_DEFLATED,
+            {"../first.exe": exe, "second.exe": second, "sample.exe": simulated}, compression=ZIP_DEFLATED,
         )
         av = {"engine": "ClamAV", "status": "clear", "signature": None, "database_checked_at": None}
         staged = []
@@ -404,7 +405,7 @@ class YaraScanTests(TestCase):
             self.assertEqual(sorted(path.name for path in folder.iterdir()), [
                 "member-0001.exe", "member-0002.exe", "member-0003.exe",
             ])
-            self.assertEqual((folder / "member-0002.exe").read_bytes(), exe)
+            self.assertEqual((folder / "member-0002.exe").read_bytes(), second)
             evidence = {"focus_basis": "main", "calls": [], "imports": []}
             return {"files": {
                 "member-0001.exe": {"status": "completed", "evidence": evidence},
@@ -430,7 +431,7 @@ class YaraScanTests(TestCase):
             patch("scan_service.request_provider", side_effect=model),
         ):
             result = check_upload(data, api_key="fixture-key", db_path=Path(directory) / "scan.sqlite", verify_publisher=False)
-        self.assertEqual([row["sha256"] for row in result["zip_members"]], [sha256(exe).hexdigest()] * 2 + [sha256(simulated).hexdigest()])
+        self.assertEqual([row["sha256"] for row in result["zip_members"]], [sha256(payload).hexdigest() for payload in (exe, second, simulated)])
         self.assertEqual(result["zip_members"][2]["signature"]["label"], "DEMO-02")
         self.assertIsNone(result["signature"])
         self.assertEqual(len(staged), 1)
@@ -448,7 +449,7 @@ class YaraScanTests(TestCase):
 
     def test_zip_batch_limit_and_separate_call_sets(self):
         exe = (Path(__file__).resolve().parents[1] / "samples" / "hello.exe").read_bytes()
-        data = zip_contents({f"sample-{index}.exe": exe for index in range(MAX_ZIP_PE_FILES + 1)})
+        data = zip_contents({f"sample-{index}.exe": exe + bytes([index]) for index in range(MAX_ZIP_PE_FILES + 1)})
         av = {"engine": "ClamAV", "status": "clear", "signature": None, "database_checked_at": None}
 
         def analyze(folder, *, batch):
@@ -477,7 +478,7 @@ class YaraScanTests(TestCase):
     def test_zip_reserves_a_ghidra_slot_for_a_later_forge_hit(self):
         exe = (Path(__file__).resolve().parents[1] / "samples" / "hello.exe").read_bytes()
         marker = b"Scanner scheduling fixture"
-        members = {f"clean-{index}.exe": exe for index in range(MAX_ZIP_PE_FILES)}
+        members = {f"clean-{index}.exe": exe + bytes([index]) for index in range(MAX_ZIP_PE_FILES)}
         members["later.exe"] = exe + marker
         av = {"engine": "ClamAV", "status": "clear", "signature": None, "database_checked_at": None}
         forge = yara.compile(source='rule Fixture { strings: $s = "Scanner scheduling fixture" condition: $s }')
@@ -501,6 +502,40 @@ class YaraScanTests(TestCase):
             result = check_upload(data, db_path=Path(directory) / "scan.sqlite", verify_publisher=False)
         self.assertEqual(result["zip_ghidra"][-1]["member_index"], MAX_ZIP_PE_FILES + 1)
         self.assertIn("later.exe", scan_summary(result)[2])
+
+    def test_zip_checks_all_copies_with_one_ghidra_scan_per_distinct_binary(self):
+        exe = (Path(__file__).resolve().parents[1] / "samples" / "hello.exe").read_bytes()
+        members = {f"copy-{index}.exe": exe for index in range(4)}
+        members["distinct.exe"] = exe + b"Distinct benign fixture"
+        data = zip_contents(members, compression=ZIP_DEFLATED)
+        av = {"engine": "ClamAV", "status": "clear", "signature": None, "database_checked_at": None}
+        evidence = {"focus_basis": "main", "calls": [], "imports": []}
+
+        for status in ("completed", "timeout"):
+            with (
+                self.subTest(status=status), TemporaryDirectory() as directory,
+                patch("scan_service.scan_antivirus", return_value=av),
+                patch("scan_service.generate_report", return_value=(None, None)),
+                patch("scan_service.read_ghidra") as ghidra,
+            ):
+                def analyze(folder, *, batch):
+                    self.assertTrue(batch)
+                    self.assertEqual([path.read_bytes() for path in sorted(folder.iterdir())], [exe, members["distinct.exe"]])
+                    return {"files": {
+                        "member-0001.exe": {"status": status, "evidence": evidence},
+                        "member-0002.exe": {"status": "completed", "evidence": evidence},
+                    }}, None
+
+                ghidra.side_effect = analyze
+                result = check_upload(data, db_path=Path(directory) / "scan.sqlite", verify_publisher=False)
+                ghidra.assert_called_once()
+                reports = result["zip_ghidra"]
+                self.assertEqual([entry["member_index"] for entry in reports], [1, 2, 3, 4, 5])
+                self.assertEqual([entry["status"] for entry in reports], [status] * 4 + ["completed"])
+                aliases = [entry["reused_from_member_index"] for entry in reports if "reused_from_member_index" in entry]
+                self.assertEqual(aliases, [1, 1, 1] if status == "completed" else [])
+                ghidra_row = next(row for row in scan_rows(result) if row["source"] == "Ghidra qua MCP")
+                self.assertIn("5/5" if status == "completed" else "1/5", ghidra_row["detail"])
 
     def test_a_published_member_hash_is_distinct_from_an_outer_hash_match(self):
         payload = b"benign fixture for a mocked published hash"
