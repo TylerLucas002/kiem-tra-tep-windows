@@ -133,6 +133,21 @@ def zip_apk_warnings(result):
     ]
 
 
+def zip_member_location(result, index):
+    members = result.get("zip_members", [])
+    if 0 < index <= len(members) and members[index - 1].get("android_apk"):
+        apk_number = sum(member.get("android_apk", False) for member in members[:index])
+        return f"APK thứ {apk_number} trong ZIP"
+    return f"Tệp thứ {index} trong ZIP"
+
+
+def format_zip_member_detail(result, index, detail):
+    if index:
+        # Saved reports can still contain the original index across all archive entries.
+        return detail.replace(f"Tệp thứ {index} trong ZIP", zip_member_location(result, index))
+    return detail
+
+
 def zip_known_signature(result):
     for member in result.get("zip_members", []):
         signature = member.get("signature")
@@ -286,10 +301,11 @@ def observations(pe, ghidra, signature):
     for source, finding in yara_findings(pe):
         flag = {"detail": finding["detail"], "label": source}
         if member_index := finding.get("zip_member_index"):
-            flag.update(detail=f"Tệp thứ {member_index} trong ZIP. {finding['detail']}", zip_member_index=member_index)
+            location = zip_member_location(pe, member_index)
+            flag.update(detail=f"{location}. {finding['detail']}", zip_member_index=member_index)
         flags.append(flag)
     flags.extend({"detail": warning, "label": APK_SOURCE} for warning in apk.get("warnings", []))
-    flags.extend({"detail": f"Tệp thứ {index} trong ZIP. {warning}", "label": APK_SOURCE, "zip_member_index": index}
+    flags.extend({"detail": f"{zip_member_location(pe, index)}. {warning}", "label": APK_SOURCE, "zip_member_index": index}
                  for index, warning in zip_apk_warnings(pe))
     flags.extend({"detail": warning, "label": PYTHON_SOURCE} for warning in python.get("warnings", []))
     for finding in (pe.get("installer") or {}).get("findings", []):

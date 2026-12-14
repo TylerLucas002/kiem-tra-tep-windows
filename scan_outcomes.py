@@ -3,8 +3,8 @@ from antivirus import CLAMAV_LIMIT_REASONS, ENGINE_MESSAGES
 from apk_scan import APK_SOURCE
 from behaviors import (
     DEBUG_NETWORK_LAUNCH_INDICATOR, DOWNLOAD_LAUNCH_INDICATOR, FORGE_SOURCE, PROCESS_INDICATOR,
-    SECTION_INDICATOR, YARA_SOURCE, focused_ghidra_detail, installer_signature_match, zip_apk_warnings,
-    zip_ghidra_warnings, zip_known_signature,
+    SECTION_INDICATOR, YARA_SOURCE, focused_ghidra_detail, format_zip_member_detail,
+    installer_signature_match, zip_apk_warnings, zip_ghidra_warnings, zip_known_signature,
 )
 from python_scan import PYTHON_SOURCE
 from release_provenance import occt_purpose
@@ -274,7 +274,7 @@ def review_evidence(result):
         elif code == "PYTHON" and (python := result.get("python")):
             rows.append((PYTHON_SOURCE, python["detail"]))
         elif item := facts.get(code):
-            detail = item["detail"]
+            detail = format_zip_member_detail(result, item.get("zip_member_index"), item["detail"])
             label = EVIDENCE_LABELS.get(code, "Dữ liệu từ tệp")
             summary, separator, finding = detail.partition(". ")
             if code.startswith("FLAG"):

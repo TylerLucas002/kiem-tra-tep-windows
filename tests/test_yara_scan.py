@@ -32,20 +32,27 @@ def zip_contents(members, *, compression=ZIP_STORED):
 
 class YaraScanTests(TestCase):
     def test_apk_inside_nested_zip_reaches_the_same_android_reader_and_ai(self):
+        clean_apk = zip_contents({"AndroidManifest.xml": b"test manifest", "classes.dex": b"clean DEX"})
         apk = zip_contents({"AndroidManifest.xml": b"test manifest", "classes.dex": b"test DEX"})
-        data = zip_contents({"notes.txt": b"control", "bundle.zip": zip_contents({"decoy.apk": b"text", "nested.bin": apk})})
+        data = zip_contents({
+            "notes.txt": b"control", "clean.apk": clean_apk,
+            "bundle.zip": zip_contents({"decoy.apk": b"text", "nested.bin": apk}),
+        })
         av = {"engine": "ClamAV", "status": "clear", "signature": None, "database_checked_at": None}
         android = {"status": "suspicious", "incomplete": False, "detail": "Đã đọc quyền và mã DEX.",
                    "warnings": ["Có quyền gửi SMS và lời gọi gửi SMS trong DEX."]}
 
         def read(sample, *, deadline):
             self.assertGreater(deadline, 0)
-            self.assertEqual(sample.read_bytes(), apk)
+            contents = sample.read_bytes()
+            if contents == clean_apk:
+                return {"status": "completed", "incomplete": False, "detail": "Đã đọc quyền và mã DEX."}
+            self.assertEqual(contents, apk)
             return android
 
         def model(messages, schema, api_key, ollama_url):
             facts = json.loads(messages[1]["content"])["facts"]
-            self.assertIn("Tệp thứ 4 trong ZIP", facts["FLAG1"])
+            self.assertIn("APK thứ 2 trong ZIP", facts["FLAG1"])
             self.assertNotIn("nested.bin", str(messages))
             return {"verdict": "suspicious", "malware_type": "unknown", "supporting_evidence": "FLAG1",
                     "secondary_evidence": "none", "missing_information": "Chưa quan sát APK khi chạy."}, "test-model"
@@ -57,12 +64,18 @@ class YaraScanTests(TestCase):
             patch("scan_service.request_provider", side_effect=model),
         ):
             result = check_upload(data, api_key="fixture", db_path=Path(directory) / "scan.sqlite", verify_publisher=False)
-        scan.assert_called_once()
+        self.assertEqual(scan.call_count, 2)
         self.assertNotIn("apk", result)
+        apk_row = next(row for row in scan_rows(result) if row["source"] == "Phân tích APK trong ZIP")
+        self.assertIn("2/2 APK", apk_row["detail"])
         self.assertEqual(detection_answer(result)[1], "Có dấu hiệu đáng ngờ")
         self.assertIn("bundle.zip › nested.bin", detection_answer(result)[2])
-        self.assertEqual(result["report"]["zip_member_index"], 4)
+        self.assertEqual(result["report"]["zip_member_index"], 7)
         self.assertEqual(result["report"]["supporting_evidence"], "FLAG1")
+        self.assertIn("APK thứ 2 trong ZIP", review_evidence(result)[0][1])
+        flag = next(item for item in result["evidence"] if item["id"] == "FLAG1")
+        with patch.dict(flag, detail=flag["detail"].replace("APK thứ 2", "Tệp thứ 7")):
+            self.assertIn("APK thứ 2 trong ZIP", review_evidence(result)[0][1])
         self.assertFalse(scan.call_args.args[0].exists())
 
     def test_zip_apk_limit_is_reported_as_incomplete(self):

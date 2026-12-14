@@ -13,7 +13,7 @@ from time import monotonic
 import streamlit as st
 
 from antivirus import fetch_eicar
-from behaviors import CANONICAL_NAMES, PLAIN_INDICATORS, import_call_sites
+from behaviors import CANONICAL_NAMES, PLAIN_INDICATORS, format_zip_member_detail, import_call_sites, zip_member_location
 from llm_review import MALWARE_TYPE_LABELS, VERDICT_LABELS
 from python_password_flow import password_flow_note
 from release_provenance import OCCT_DOCS, occt_purpose
@@ -230,7 +230,7 @@ def render_explanation(result, *, scan_level=None):
             st.text(plain_text(explanation))
     if index := report.get("zip_member_index"):
         member = result["zip_members"][index - 1]
-        st.text(f"Tệp AI đề nghị kiểm tra — {member['name']} (tệp thứ {index} trong ZIP)")
+        st.text(f"Tệp AI đề nghị kiểm tra — {member['name']} ({zip_member_location(result, index)})")
     capability = report.get("capability") or apk.get("capability") or (result.get("python") or {}).get("capability") or occt_purpose(result)
     if capability:
         st.markdown("**Tệp có thể làm gì?**")
@@ -486,7 +486,7 @@ def render_details(filename, result):
         if primary_source.startswith("FLAG") or (result.get("antivirus") or {}).get("status") == "pua":
             explanation = report.get("assessment")
         if explanation := explanation or report.get("assessment"):
-            st.text(plain_text(explanation))
+            st.text(plain_text(format_zip_member_detail(result, report.get("zip_member_index"), explanation)))
         if static_assessment := report.get("static_assessment"):
             st.text(plain_text(static_assessment))
         if limit := report.get("missing_information"):
@@ -495,7 +495,8 @@ def render_details(filename, result):
     elif result["report_notice"]:
         st.caption("AI chưa trả được phần giải thích.")
     for item in result["evidence"]:
-        st.text(f"{item['label']} — {item['detail']}")
+        detail = format_zip_member_detail(result, item.get("zip_member_index"), item["detail"])
+        st.text(f"{item['label']} — {detail}")
     if result["imports"]:
         st.dataframe(result["imports"], hide_index=True, column_config={"Hàm được khai báo": "Chức năng được khai báo"})
     st.download_button(
