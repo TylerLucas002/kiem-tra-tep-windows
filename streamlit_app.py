@@ -33,14 +33,16 @@ HERE = Path(__file__).resolve().parent
 logger = logging.getLogger(__name__)
 APP_TITLE = "Kiểm tra tệp virus"
 QUICK_SAMPLES = {
-    "Chưa thấy dấu hiệu": ("hello.exe", "Tệp chỉ in một dòng chữ."),
-    "Cần kiểm tra thêm": (SAMPLE_NAME, "Tệp lành có một dấu hiệu để thử phần cảnh báo và giải thích của AI."),
-    "Chạy mẫu lành trong sandbox": (DEMO_FILE, "Xem tệp Windows lành ghi thông điệp vào bộ nhớ ảo và kết thúc."),
-    "Xem báo cáo Windows đã lưu": (WINDOWS_DEMO_FILE, "Xem thông điệp và tệp mà mẫu đã tạo trong một lần chạy trước."),
+    "Tệp lành": ("hello.exe", "Tệp này chỉ in một dòng chữ."),
+    "Tệp có dấu hiệu cần xem thêm": (SAMPLE_NAME, "Xem AI giải thích vì sao một tệp lành vẫn có thể được nhắc kiểm tra thêm."),
+    "Thử cảnh báo của bộ quét": ("eicar.com.txt", "Mẫu EICAR lành dùng để kiểm tra bộ quét có cảnh báo đúng."),
+    "Cảnh báo Trojan mô phỏng": (TROJAN_DEMO_FILE, "Tệp lành được gắn nhãn Trojan để minh họa kết quả."),
 }
 MORE_SAMPLES = {
-    "Chỉ đọc kích thước màn hình": ("entry_import_demo.exe", "Thử xem web đọc được chức năng này từ tệp."),
-    "Trojan mô phỏng": (TROJAN_DEMO_FILE, "Tệp lành chỉ in một dòng chữ và có nhãn Trojan trong kho thử."),
+    **{label: sample for label, sample in QUICK_SAMPLES.items() if sample[0] != "eicar.com.txt"},
+    "Đọc kích thước màn hình": ("entry_import_demo.exe", "Xem web nhận ra chức năng này."),
+    "Xem hành vi trong môi trường mô phỏng": (DEMO_FILE, "Xem mẫu lành ghi một thông điệp."),
+    "Xem lượt chạy Windows đã lưu": (WINDOWS_DEMO_FILE, "Xem tệp và thông điệp mà mẫu lành đã tạo."),
     **{
         f"Thử nhãn {family}": (filename, "Tệp lành chỉ in một dòng chữ.")
         for family, (filename, _) in FAMILY_DEMOS.items()
@@ -569,20 +571,18 @@ def render_result(filename, result):
                 render_details(filename, result)
 
 
-def choose_sample(samples, key, label):
-    selected_label = st.selectbox(label, list(samples), key=f"{key}_choice")
+def choose_sample(samples, key, *, extras=False):
+    selected_label = st.selectbox("Chọn tệp mẫu", list(samples), key=f"{key}_choice")
     filename, hint = samples[selected_label]
     st.caption(hint)
-    sample_data = (HERE / "samples" / filename).read_bytes()
-    scan, download = st.columns(2)
-    with scan:
-        selected = st.button("Kiểm tra mẫu này", key=f"{key}_scan", width="stretch")
-    with download:
+    selected = st.button("Quét mẫu", key=f"{key}_scan", type="secondary" if extras else "primary", width="stretch")
+    if extras:
         st.download_button(
-            "Tải tệp mẫu", sample_data, file_name=filename, mime="application/octet-stream",
+            "Tải tệp mẫu", (HERE / "samples" / filename).read_bytes(),
+            file_name=filename, mime="application/octet-stream",
             on_click="ignore", key=f"{key}_download", width="stretch",
         )
-    return (sample_data, filename) if selected else None
+    return filename if selected else None
 
 
 @st.cache_resource
@@ -697,22 +697,15 @@ def render_scan(visitor):
 
     results = st.container()
     with st.expander("Thử bằng tệp có sẵn", icon=":material/science:"):
-        eicar, trojan = st.columns(2)
-        with eicar:
-            eicar_scan = st.button("Thử bộ quét bằng EICAR", key="eicar_scan", width="stretch")
-            st.caption("Dùng tệp lành để thử xem bộ quét có báo cảnh báo.")
-        with trojan:
-            trojan_scan = st.button("Thử mô phỏng Trojan", key="trojan_scan", width="stretch")
-            st.caption("Xem một cảnh báo Trojan mô phỏng từ tệp lành.")
-        st.divider()
-        render_windows_demo()
-        st.divider()
-        quick_scan = choose_sample(QUICK_SAMPLES, "quick", "Chọn kết quả muốn thử")
-        with st.popover("Thêm mẫu để thử"):
-            more_scan = choose_sample(MORE_SAMPLES, "more", "Chọn tệp mẫu")
-            st.divider()
-            st.markdown("**Tìm trong danh sách mã độc đã biết**")
-            render_published_lookup()
+        quick_scan = choose_sample(QUICK_SAMPLES, "quick")
+        with st.popover("Thêm tùy chọn"):
+            samples, windows, lookup = st.tabs(["Tải tệp mẫu", "Chạy trên Windows", "Tra mẫu đã biết"])
+            with samples:
+                more_scan = choose_sample(MORE_SAMPLES, "more", extras=True)
+            with windows:
+                render_windows_demo()
+            with lookup:
+                render_published_lookup()
     with results:
         staged = st.session_state.get("large_staging")
         if staged and staged.received == staged.size:
@@ -725,22 +718,19 @@ def render_scan(visitor):
                     "id": staged.id, "received": staged.size, "phase": "done", "sha256": staged.digest.hexdigest(),
                 }
             st.rerun()
-        elif eicar_scan:
-            clear_result()
-            try:
-                run_scan(fetch_eicar(), "eicar.com.txt", visitor)
-            except (OSError, ValueError):
-                st.error("Chưa lấy được mẫu EICAR. Có thể thử lại sau.")
-        elif trojan_scan:
-            run_scan((HERE / "samples" / TROJAN_DEMO_FILE).read_bytes(), TROJAN_DEMO_FILE, visitor)
-        elif sample := quick_scan or more_scan:
-            data, filename = sample
+        elif filename := quick_scan or more_scan:
             if filename == SAMPLE_NAME:
                 clear_result()
                 st.session_state["sample_review"] = start_sample_review(scan_options())
                 st.session_state["sample_view_deadline"] = monotonic() + WAIT_SECONDS
+            elif filename == "eicar.com.txt":
+                clear_result()
+                try:
+                    run_scan(fetch_eicar(), filename, visitor)
+                except (OSError, ValueError):
+                    st.error("Chưa tải được mẫu kiểm thử. Hãy thử lại sau.")
             else:
-                run_scan(data, filename, visitor)
+                run_scan((HERE / "samples" / filename).read_bytes(), filename, visitor)
         if notice := st.session_state.pop("recent_scan_notice", None):
             st.warning(notice)
         if notice := st.session_state.get("sample_review_notice"):
