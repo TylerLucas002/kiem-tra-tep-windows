@@ -13,7 +13,7 @@ from time import monotonic
 import streamlit as st
 
 from antivirus import fetch_eicar
-from behaviors import CANONICAL_NAMES, PLAIN_INDICATORS, format_zip_member_detail, import_call_sites, zip_member_location
+from behaviors import CANONICAL_NAMES, PLAIN_INDICATORS, import_call_sites
 from llm_review import MALWARE_TYPE_LABELS, VERDICT_LABELS
 from python_password_flow import password_flow_note
 from release_provenance import OCCT_DOCS, occt_purpose
@@ -27,6 +27,7 @@ from storage import list_scans, load_scan, local_scan_record, lookup_signature, 
 from upload_parts import UploadParts, read_part
 from windows_demo_actions import WindowsDemoActions, WindowsDemoError
 from windows_vm_report import WINDOWS_DEMO_FILE
+from zip_labels import format_zip_member_detail, zip_member_location
 
 HERE = Path(__file__).resolve().parent
 logger = logging.getLogger(__name__)
@@ -217,6 +218,7 @@ def plain_text(text):
 
 def render_explanation(result, *, scan_level=None):
     report = result.get("report") or {}
+    zip_index = report.get("zip_member_index")
     apk = result.get("apk") or {}
     if not report:
         st.caption(result.get("report_notice") or "Chưa có nhận định từ AI cho lần kiểm tra này.")
@@ -228,9 +230,9 @@ def render_explanation(result, *, scan_level=None):
         st.text(f"AI nhận định — {label}")
         if verdict == "no_signs" and (apk.get("installation") or {}).get("source") and (explanation := report.get("explanation")):
             st.text(plain_text(explanation))
-    if index := report.get("zip_member_index"):
-        member = result["zip_members"][index - 1]
-        st.text(f"Tệp AI đề nghị kiểm tra — {member['name']} ({zip_member_location(result, index)})")
+    if zip_index:
+        member = result["zip_members"][zip_index - 1]
+        st.text(f"Tệp AI đề nghị kiểm tra — {member['name']} ({zip_member_location(result, zip_index)})")
     capability = report.get("capability") or apk.get("capability") or (result.get("python") or {}).get("capability") or occt_purpose(result)
     if capability:
         st.markdown("**Tệp có thể làm gì?**")
@@ -247,6 +249,7 @@ def render_explanation(result, *, scan_level=None):
     st.markdown("**Web đã ghi nhận gì?**")
     rows = review_evidence(result) or [("Lượt kiểm tra", "Chưa có bằng chứng đủ rõ để tóm tắt.")]
     for source, detail in rows:
+        detail = format_zip_member_detail(result, zip_index, detail)
         st.text(f"{source} — {plain_text(detail)}")
     yara = result.get("yara") or {}
     if scan_level == "success" and yara.get("status") == (yara.get("forge") or {}).get("status") == "undetected":

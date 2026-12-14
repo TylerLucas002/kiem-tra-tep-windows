@@ -3,6 +3,7 @@ import re
 from apk_scan import APK_SOURCE
 from python_scan import PYTHON_SOURCE
 from scan_limits import MIB
+from zip_labels import zip_member_location
 
 YARA_SOURCE = "YARA"
 FORGE_SOURCE = "YARA Forge Core"
@@ -131,21 +132,6 @@ def zip_apk_warnings(result):
         for entry in (result.get("zip_apk") or {}).get("files", [])
         for warning in entry["apk"].get("warnings", [])
     ]
-
-
-def zip_member_location(result, index):
-    members = result.get("zip_members", [])
-    if 0 < index <= len(members) and members[index - 1].get("android_apk"):
-        apk_number = sum(member.get("android_apk", False) for member in members[:index])
-        return f"APK thứ {apk_number} trong ZIP"
-    return f"Tệp thứ {index} trong ZIP"
-
-
-def format_zip_member_detail(result, index, detail):
-    if index:
-        # Saved reports can still contain the original index across all archive entries.
-        return detail.replace(f"Tệp thứ {index} trong ZIP", zip_member_location(result, index))
-    return detail
 
 
 def zip_known_signature(result):

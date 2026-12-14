@@ -3,13 +3,14 @@ from antivirus import CLAMAV_LIMIT_REASONS, ENGINE_MESSAGES
 from apk_scan import APK_SOURCE
 from behaviors import (
     DEBUG_NETWORK_LAUNCH_INDICATOR, DOWNLOAD_LAUNCH_INDICATOR, FORGE_SOURCE, PROCESS_INDICATOR,
-    SECTION_INDICATOR, YARA_SOURCE, focused_ghidra_detail, format_zip_member_detail,
-    installer_signature_match, zip_apk_warnings, zip_ghidra_warnings, zip_known_signature,
+    SECTION_INDICATOR, YARA_SOURCE, focused_ghidra_detail, installer_signature_match, zip_apk_warnings,
+    zip_ghidra_warnings, zip_known_signature,
 )
 from python_scan import PYTHON_SOURCE
 from release_provenance import occt_purpose
 from scan_limits import MAX_CLAMAV_FILES, MAX_CLAMAV_SCAN_MB, MAX_PE_ANALYSIS_MB, MAX_UPLOAD_MB
 from signatures import ZIP_BOMB_TYPE
+from zip_labels import format_zip_member_detail
 
 
 CHECK_LABELS = {
