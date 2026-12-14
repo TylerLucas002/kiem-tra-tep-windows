@@ -113,8 +113,8 @@ def run_headless(samples, job, report, *, batch=False, focused=False):
     if not launcher.is_file():
         raise RuntimeError("Ghidra Headless was not found.")
     env = dict(os.environ, GHIDRA_HEADLESS_MAXMEM="512M", GHIDRA_JAVA_OPTIONS="-Djava.awt.headless=true -XX:ActiveProcessorCount=2")
-    if (not batch and len(samples) == 1 and not env.get("GHIDRA_HEADLESS_JAVA_OPTIONS")
-            and (focused or samples[0].stat().st_size <= SMALL_EXE_JVM_LIMIT)):
+    if (not env.get("GHIDRA_HEADLESS_JAVA_OPTIONS")
+            and (focused or sum(sample.stat().st_size for sample in samples) <= SMALL_EXE_JVM_LIMIT)):
         # Short-lived jobs benefit from less JIT compilation and fewer JVM threads.
         env["GHIDRA_HEADLESS_JAVA_OPTIONS"] = SMALL_EXE_JVM_OPTIONS
     if java:
@@ -123,11 +123,12 @@ def run_headless(samples, job, report, *, batch=False, focused=False):
     # The Windows batch launcher treats commas as argument separators.
     monitored_imports = ":".join(sorted(CALL_SITE_APIS))
     script = "ExportZipEvidence.java" if batch else "ExportHelloEvidence.java"
+    per_file_seconds = 10 if batch else 28
     command = [
         str(launcher), str(job), "inspection", "-import", *map(str, samples), "-readOnly",
         *([] if batch else ["-loader", "PeLoader"]),
         *(["-noanalysis", "-loader-loadLibraries", "false", "-loader-libraryLoadDepth", "0"] if focused
-          else ["-analysisTimeoutPerFile", "10" if batch else "28"]),
+          else ["-analysisTimeoutPerFile", str(per_file_seconds)]),
         "-max-cpu", "1" if focused else "2", "-log", str(job / "ghidra.log"),
         "-scriptPath", str(HERE / "ghidra_scripts"), "-postScript", script, str(report), monitored_imports,
         *(["focused"] if focused else []),
@@ -138,7 +139,9 @@ def run_headless(samples, job, report, *, batch=False, focused=False):
             stderr=subprocess.STDOUT, start_new_session=os.name != "nt",
         )
         try:
-            return process.wait(timeout=40 if focused else 50)
+            # A ZIP batch needs time to start the JVM in addition to the per-file work.
+            timeout = 40 if focused else max(50, per_file_seconds * len(samples) + 10)
+            return process.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
             if os.name == "nt":
                 subprocess.run(["taskkill", "/PID", str(process.pid), "/T", "/F"], capture_output=True, check=False)
