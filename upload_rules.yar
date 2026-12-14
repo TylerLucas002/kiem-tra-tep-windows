@@ -17,6 +17,14 @@ rule PE_Keyboard_Hook_And_HTTP {
          pe.imports(pe.IMPORT_ANY, /^wininet\.dll$/i, /^HttpSendRequest[AW]$/) > 0)
 }
 
+rule PE_Remote_Memory_And_Thread {
+    condition:
+        pe.is_pe and
+        pe.imports(pe.IMPORT_ANY, /^(kernel32|kernelbase)\.dll$/i, /^(VirtualAllocEx|VirtualProtectEx)$/) > 0 and
+        pe.imports(pe.IMPORT_ANY, /^(kernel32|kernelbase)\.dll$/i, /^WriteProcessMemory$/) > 0 and
+        pe.imports(pe.IMPORT_ANY, /^(kernel32|kernelbase)\.dll$/i, /^CreateRemoteThread(Ex)?$/) > 0
+}
+
 rule PDF_OpenAction_And_JavaScript {
     strings:
         $header = "%PDF-"

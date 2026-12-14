@@ -32,6 +32,10 @@ RULE_DETAILS = {
         "Bảng import Windows có VirtualAllocEx, WriteProcessMemory và QueueUserAPC: tệp có thể ghi vào "
         "vùng nhớ của tiến trình khác và xếp lịch lời gọi. Chưa quan sát các hàm này chạy."
     ),
+    "PE_Remote_Memory_And_Thread": (
+        "Tệp khai báo các hàm cấp phát hoặc đổi quyền vùng nhớ, ghi dữ liệu và tạo luồng trong tiến trình khác. "
+        "Chưa quan sát tệp dùng các hàm đó khi chạy."
+    ),
     "PE_Keyboard_Hook_And_HTTP": (
         "Bảng import Windows có nhóm hàm theo dõi đầu vào, đọc trạng thái phím và gửi yêu cầu HTTP. "
         "Chưa thấy tệp thu thập hoặc gửi dữ liệu phím khi chạy."
@@ -82,7 +86,7 @@ def yara_result(findings, *, archive_detail="", incomplete=False):
     return result
 
 
-def scan_zip_contents(source, findings, on_member, on_batch, forge, *, on_nested_apk=None):
+def scan_zip_contents(source, findings, on_member, on_batch, forge, *, on_nested_apk=None, on_member_match=None):
     if not archive_slot.acquire(blocking=False):
         return yara_result(findings, archive_detail="YARA đang đọc một ZIP khác.", incomplete=True)
     checked = 0
@@ -145,13 +149,14 @@ def scan_zip_contents(source, findings, on_member, on_batch, forge, *, on_nested
                     if stop:
                         reasons.add("Dừng đọc ZIP lồng đã khớp dấu vân tay ZIP bomb.")
                         continue
-                    if forge:
-                        forge.match(data=data, member_index=index)
+                    forge_matches = forge.match(data=data, member_index=index) if forge else None
                     matches = match_content(data[:1024], data=data)
                 except (BadZipFile, EOFError, NotImplementedError, RuntimeError, ValueError, zlib.error, yara.Error):
                     reasons.add("Có mục YARA chưa đọc được hoặc đã hết thời gian kiểm tra.")
                     continue
                 checked += 1
+                if index is not None and on_member_match is not None and (matches or forge_matches):
+                    on_member_match(index, data)
                 for match in matches:
                     prefix = "Tệp bên trong ZIP khớp quy tắc YARA — "
                     item = {"rule": match.rule, "detail": prefix + RULE_DETAILS[match.rule]}
@@ -200,7 +205,7 @@ def match_root(sample, prefix, timeout):
     return yara_result([{"rule": match.rule, "detail": RULE_DETAILS[match.rule]} for match in matches])
 
 
-def scan_with_yara(sample, size, *, on_member=None, on_batch=None, on_nested_apk=None):
+def scan_with_yara(sample, size, *, on_member=None, on_batch=None, on_nested_apk=None, on_member_match=None):
     if size > MAX_YARA_MB * MIB:
         return {"status": "limited", "detail": f"Tệp vượt giới hạn {MAX_YARA_MB} MB của bộ quy tắc."}
 
@@ -220,7 +225,10 @@ def scan_with_yara(sample, size, *, on_member=None, on_batch=None, on_nested_apk
             if forge:
                 forge.match(sample=sample, timeout=LARGE_FORGE_SECONDS if large else 2)
             if archive and root["status"] in {"undetected", "suspicious"}:
-                result = scan_zip_contents(file, root.get("findings", []), on_member, on_batch, forge, on_nested_apk=on_nested_apk)
+                result = scan_zip_contents(
+                    file, root.get("findings", []), on_member, on_batch, forge,
+                    on_nested_apk=on_nested_apk, on_member_match=on_member_match,
+                )
             else:
                 result = root
                 if archive:

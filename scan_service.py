@@ -35,7 +35,8 @@ from release_provenance import lookup_winget_release, verified_release, verify_a
 from sandbox_demo import DEMO_SHA256, run_sandbox_demo
 from scan_limits import (
     CLAMAV_EXTENDED_MIN_BYTES, CLAMAV_EXTENDED_SCAN_SECONDS, MAX_GHIDRA_IMAGE_MB, MAX_PE_ANALYSIS_BYTES,
-    MAX_UPLOAD_BYTES, MAX_UPLOAD_MB, MAX_ZIP_APK_FILES, MAX_ZIP_PE_FILES, MIB, ZIP_APK_ANALYSIS_SECONDS,
+    MAX_UPLOAD_BYTES, MAX_UPLOAD_MB, MAX_ZIP_APK_CANDIDATE_BYTES, MAX_ZIP_APK_FILES,
+    MAX_ZIP_PE_FILES, MIB, ZIP_APK_ANALYSIS_SECONDS,
 )
 from scan_outcomes import antivirus_detail, provenance_rows
 from signatures import EXE_REVIEW_DEMO_SHA256, ZIP_BOMB_TYPE
@@ -432,7 +433,9 @@ def scan_yara_and_zip_members(sample, size, result, db_path):
     members = []
     pending = []
     candidates = []
+    priority_candidates = []
     apk_candidates = []
+    apk_bytes_left = MAX_ZIP_APK_CANDIDATE_BYTES
     executable_count = 0
     apk_count = 0
 
@@ -457,12 +460,17 @@ def scan_yara_and_zip_members(sample, size, result, db_path):
                     candidates.append((len(members), data))
         return len(members), False
 
+    def prioritize_executable(index, data):
+        if members[index - 1].get("windows_pe") and len(priority_candidates) < MAX_ZIP_PE_FILES:
+            priority_candidates.append((index, data))
+
     def collect_apk(index, data):
-        nonlocal apk_count
+        nonlocal apk_count, apk_bytes_left
         members[index - 1]["android_apk"] = True
         apk_count += 1
-        if len(apk_candidates) < MAX_ZIP_APK_FILES:
+        if len(apk_candidates) < MAX_ZIP_APK_FILES and len(data) <= apk_bytes_left:
             apk_candidates.append((index, data))
+            apk_bytes_left -= len(data)
 
     def check_batch_signatures():
         if not pending:
@@ -482,14 +490,23 @@ def scan_yara_and_zip_members(sample, size, result, db_path):
         pending.clear()
 
     nested_apk = None if (result.get("zip_profile") or {}).get("android_manifest") else collect_apk
-    yara = scan_with_yara(sample, size, on_member=collect_member, on_batch=check_batch_signatures, on_nested_apk=nested_apk)
+    yara = scan_with_yara(
+        sample, size, on_member=collect_member, on_batch=check_batch_signatures,
+        on_nested_apk=nested_apk, on_member_match=prioritize_executable,
+    )
     result["yara"] = yara
     if yara.get("archive_detail"):
         result["zip_members"] = members
         result["zip_pe_count"] = executable_count
     if apk_count:
         result["zip_apk"] = {"total": apk_count, "files": []}
-    return candidates, apk_candidates
+    # Preserve the number of Ghidra slots and fill them with matching PEs first.
+    selected = dict(priority_candidates)
+    for index, data in candidates:
+        if len(selected) >= MAX_ZIP_PE_FILES:
+            break
+        selected.setdefault(index, data)
+    return list(selected.items()), apk_candidates
 
 
 def collect_content_evidence(sample, result, db_path, timings, progress, *, looks_like_pe, av_flagged):
@@ -545,11 +562,13 @@ def collect_content_evidence(sample, result, db_path, timings, progress, *, look
 def analyze_zip_executables(candidates):
     response = None
     notice = None
+    # The MCP tool reads staged filenames in order, regardless of ZIP member indexes.
+    staged = [(index, f"member-{position:04d}.exe", data) for position, (index, data) in enumerate(candidates, 1)]
     try:
         with tempfile.TemporaryDirectory(prefix="zip-pe-") as directory:
             folder = Path(directory)
-            for index, data in candidates:
-                (folder / f"member-{index:04d}.exe").write_bytes(data)
+            for _, filename, data in staged:
+                (folder / filename).write_bytes(data)
             response, notice = read_ghidra(folder, batch=True)
     except OSError:
         logger.exception("Could not stage the ZIP members for Ghidra")
@@ -559,8 +578,8 @@ def analyze_zip_executables(candidates):
     if not isinstance(files, dict):
         files = {}
     findings = []
-    for index, _ in candidates:
-        item = files.get(f"member-{index:04d}.exe")
+    for index, filename, _ in staged:
+        item = files.get(filename)
         if not isinstance(item, dict):
             item = {}
         evidence = item.get("evidence")
@@ -572,7 +591,7 @@ def analyze_zip_executables(candidates):
         else:
             status = "timeout" if item.get("status") == "timeout" else "failure"
             findings.append({"member_index": index, "status": status})
-    return findings, notice
+    return sorted(findings, key=lambda entry: entry["member_index"]), notice
 
 
 def known_zip_bomb_result(signature, size=None):

@@ -35,7 +35,7 @@ class YaraScanTests(TestCase):
         clean_apk = zip_contents({"AndroidManifest.xml": b"test manifest", "classes.dex": b"clean DEX"})
         apk = zip_contents({"AndroidManifest.xml": b"test manifest", "classes.dex": b"test DEX"})
         data = zip_contents({
-            "notes.txt": b"control", "clean.apk": clean_apk,
+            "notes.txt": b"control", "clean.apk": clean_apk, "also-clean.apk": clean_apk,
             "bundle.zip": zip_contents({"decoy.apk": b"text", "nested.bin": apk}),
         })
         av = {"engine": "ClamAV", "status": "clear", "signature": None, "database_checked_at": None}
@@ -52,7 +52,7 @@ class YaraScanTests(TestCase):
 
         def model(messages, schema, api_key, ollama_url):
             facts = json.loads(messages[1]["content"])["facts"]
-            self.assertIn("APK thứ 2 trong ZIP", facts["FLAG1"])
+            self.assertIn("APK thứ 3 trong ZIP", facts["FLAG1"])
             self.assertNotIn("nested.bin", str(messages))
             return {"verdict": "suspicious", "malware_type": "unknown", "supporting_evidence": "FLAG1",
                     "secondary_evidence": "none", "missing_information": "Chưa quan sát APK khi chạy."}, "test-model"
@@ -64,18 +64,18 @@ class YaraScanTests(TestCase):
             patch("scan_service.request_provider", side_effect=model),
         ):
             result = check_upload(data, api_key="fixture", db_path=Path(directory) / "scan.sqlite", verify_publisher=False)
-        self.assertEqual(scan.call_count, 2)
+        self.assertEqual(scan.call_count, 3)
         self.assertNotIn("apk", result)
         apk_row = next(row for row in scan_rows(result) if row["source"] == "Phân tích APK trong ZIP")
-        self.assertIn("2/2 APK", apk_row["detail"])
+        self.assertIn("3/3 APK", apk_row["detail"])
         self.assertEqual(detection_answer(result)[1], "Có dấu hiệu đáng ngờ")
         self.assertIn("bundle.zip › nested.bin", detection_answer(result)[2])
-        self.assertEqual(result["report"]["zip_member_index"], 7)
+        self.assertEqual(result["report"]["zip_member_index"], 10)
         self.assertEqual(result["report"]["supporting_evidence"], "FLAG1")
-        self.assertIn("APK thứ 2 trong ZIP", review_evidence(result)[0][1])
+        self.assertIn("APK thứ 3 trong ZIP", review_evidence(result)[0][1])
         flag = next(item for item in result["evidence"] if item["id"] == "FLAG1")
-        with patch.dict(flag, detail=flag["detail"].replace("APK thứ 2", "Tệp thứ 7")):
-            self.assertIn("APK thứ 2 trong ZIP", review_evidence(result)[0][1])
+        with patch.dict(flag, detail=flag["detail"].replace("APK thứ 3", "Tệp thứ 10")):
+            self.assertIn("APK thứ 3 trong ZIP", review_evidence(result)[0][1])
         self.assertFalse(scan.call_args.args[0].exists())
 
     def test_zip_apk_limit_is_reported_as_incomplete(self):
@@ -94,6 +94,25 @@ class YaraScanTests(TestCase):
         self.assertEqual({call.kwargs["deadline"] for call in scan.call_args_list}, {scan.call_args.kwargs["deadline"]})
         self.assertEqual(detection_answer(result)[1], "Quét chưa đầy đủ")
         self.assertIn(f"{MAX_ZIP_APK_FILES}/{MAX_ZIP_APK_FILES + 1} APK", " ".join(coverage_notes(result)))
+
+    def test_zip_apk_buffer_budget_keeps_room_for_smaller_later_apks(self):
+        small_apk = zip_contents({"AndroidManifest.xml": b"manifest", "classes.dex": b"DEX"})
+        larger_apk = zip_contents({"AndroidManifest.xml": b"manifest", "classes.dex": b"DEX" * len(small_apk)})
+        data = zip_contents({"large.apk": larger_apk, "small.apk": small_apk})
+        av = {"engine": "ClamAV", "status": "clear", "signature": None, "database_checked_at": None}
+        android = {"status": "completed", "incomplete": False, "detail": "Đã đọc quyền và mã DEX."}
+        with (
+            TemporaryDirectory() as directory,
+            patch("scan_service.MAX_ZIP_APK_CANDIDATE_BYTES", len(small_apk)),
+            patch("scan_service.scan_antivirus", return_value=av),
+            patch("scan_service.read_apk", return_value=android) as scan,
+            patch("scan_service.generate_report", return_value=(None, None)),
+        ):
+            result = check_upload(data, db_path=Path(directory) / "scan.sqlite", verify_publisher=False)
+        scan.assert_called_once()
+        self.assertIn("1/2 APK", " ".join(coverage_notes(result)))
+        selected = result["zip_apk"]["files"][0]["member_index"]
+        self.assertEqual(result["zip_members"][selected - 1]["name"], "small.apk")
 
     def test_content_rules_match_the_expected_markers(self):
         cases = [
@@ -454,6 +473,34 @@ class YaraScanTests(TestCase):
         self.assertEqual(result["zip_pe_count"], MAX_ZIP_PE_FILES + 1)
         self.assertEqual(scan_summary(result)[:2], ("warning", "Chưa kiểm tra hết tệp ZIP"))
         self.assertFalse(any(item["id"].startswith("FLAG") for item in result["evidence"]))
+
+    def test_zip_reserves_a_ghidra_slot_for_a_later_forge_hit(self):
+        exe = (Path(__file__).resolve().parents[1] / "samples" / "hello.exe").read_bytes()
+        marker = b"Scanner scheduling fixture"
+        members = {f"clean-{index}.exe": exe for index in range(MAX_ZIP_PE_FILES)}
+        members["later.exe"] = exe + marker
+        av = {"engine": "ClamAV", "status": "clear", "signature": None, "database_checked_at": None}
+        forge = yara.compile(source='rule Fixture { strings: $s = "Scanner scheduling fixture" condition: $s }')
+
+        def analyze(folder, *, batch):
+            self.assertTrue(batch)
+            files = sorted(folder.iterdir())
+            self.assertEqual(len(files), MAX_ZIP_PE_FILES)
+            self.assertEqual(files[0].read_bytes(), exe + marker)
+            evidence = {"focus_basis": "main", "calls": [], "imports": []}
+            return {"files": {file.name: {"status": "completed", "evidence": evidence} for file in files}}, None
+
+        with (
+            TemporaryDirectory() as directory,
+            patch("yara_scan.start_scan", return_value=ForgeScan(forge)),
+            patch("scan_service.scan_antivirus", return_value=av),
+            patch("scan_service.read_ghidra", side_effect=analyze),
+            patch("scan_service.generate_report", return_value=(None, None)),
+        ):
+            data = zip_contents(members, compression=ZIP_DEFLATED)
+            result = check_upload(data, db_path=Path(directory) / "scan.sqlite", verify_publisher=False)
+        self.assertEqual(result["zip_ghidra"][-1]["member_index"], MAX_ZIP_PE_FILES + 1)
+        self.assertIn("later.exe", scan_summary(result)[2])
 
     def test_a_published_member_hash_is_distinct_from_an_outer_hash_match(self):
         payload = b"benign fixture for a mocked published hash"
