@@ -1,6 +1,7 @@
 streamlit==1.68.0
 ./deploy/runtime
 pefile==2024.8.26
+pypdf==7.4.0
 mcp==1.30.0
 PyYAML==6.0.3
 signify==0.9.3

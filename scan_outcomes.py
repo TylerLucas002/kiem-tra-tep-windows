@@ -6,6 +6,7 @@ from behaviors import (
     SECTION_INDICATOR, YARA_SOURCE, focused_ghidra_detail, installer_signature_match, zip_apk_warnings,
     zip_ghidra_warnings, zip_known_signature,
 )
+from pdf_scan import PDF_SOURCE
 from python_scan import PYTHON_SOURCE
 from release_provenance import occt_purpose
 from scan_limits import MAX_CLAMAV_FILES, MAX_CLAMAV_SCAN_MB, MAX_PE_ANALYSIS_MB, MAX_UPLOAD_MB
@@ -47,6 +48,7 @@ EVIDENCE_LABELS = {
     "SHA": "Dấu vân tay tệp", "GHIDRA": "Ghidra qua MCP", "PE": "Cấu trúc tệp",
     "CERT": "Chữ ký số", "WINGET": "Nguồn WinGet", "ZIP_SHA": "Chữ ký SHA-256 trong ZIP", "ANDROID": APK_SOURCE,
     "PYTHON": PYTHON_SOURCE, "INSTALLER": "Quét tệp trong bộ cài", "INSTALLER_SHA": "SHA-256 trong bộ cài",
+    "PDF": PDF_SOURCE,
 }
 AV_FINDINGS = {
     "clear": "Đã quét và chưa phát hiện mã độc.",
@@ -159,6 +161,9 @@ def scan_summary(result):
         return "warning", "Cần kiểm tra thêm", f"{result['zip_members'][index - 1]['name']} · {warning}", "Khoan cài APK trong ZIP."
     if python_warnings := (result.get("python") or {}).get("warnings"):
         return "warning", "Cần kiểm tra thêm", python_warnings[0], "Khoan chạy. Hãy kiểm tra nguồn tải."
+    pdf = result.get("pdf") or {}
+    if pdf.get("warnings"):
+        return "warning", "Cần kiểm tra thêm", pdf["warnings"][0], "Khoan mở. Hãy kiểm tra nguồn gửi."
     if status != "clear":
         reason = "Bộ quét đã hết thời gian." if antivirus.get("reason") == "timeout" else antivirus_detail(antivirus)
         return "warning", "Chưa đủ dữ liệu", reason, "Thử quét lại trước khi mở."
@@ -181,6 +186,8 @@ def scan_summary(result):
         return "info", "Đã kiểm tra tệp thử", "Đây là mẫu lành dùng để minh họa.", ""
     if apk.get("status") == "completed":
         return "success", "Chưa thấy dấu hiệu mã độc", "Đã quét tệp và đọc thêm quyền, mã Android.", "Chỉ cài ứng dụng từ nguồn bạn tin cậy."
+    if pdf.get("status") == "completed":
+        return "success", "Chưa thấy dấu hiệu mã độc", pdf["detail"], "Chỉ mở tệp từ nguồn bạn tin cậy."
     return "success", "Chưa thấy dấu hiệu mã độc", "", "Chỉ mở tệp từ nguồn bạn tin cậy."
 
 
@@ -516,6 +523,8 @@ def scan_rows(result):
         rows.append({"source": PYTHON_SOURCE, "status": python["status"], "detail": python["detail"]})
     elif language := result.get("source_language"):
         rows.append({"source": f"Đọc mã {language}", "status": "unsupported", "detail": script_review_limit(result)})
+    if pdf := result.get("pdf"):
+        rows.append({"source": PDF_SOURCE, "status": pdf["status"], "detail": pdf["detail"], "incomplete": pdf.get("incomplete", False)})
     rows[2:2] = provenance_rows(result)
     if yara_result := result.get("yara"):
         detail = " ".join(filter(None, (yara_result["detail"], yara_result.get("archive_detail"))))

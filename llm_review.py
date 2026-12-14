@@ -4,6 +4,7 @@ import re
 
 from apk_scan import APK_SOURCE
 from behaviors import API_BEHAVIORS, FORGE_SOURCE, PLAIN_INDICATORS, YARA_SOURCE, installer_signature_match, zip_known_signature
+from pdf_scan import PDF_SCOPE, PDF_SOURCE
 from python_scan import PYTHON_SOURCE
 from release_provenance import occt_purpose, verified_release
 from scan_outcomes import LIMITED_CHECKS, coverage_notes, script_review_limit, verified_apk_store, zip_apk_row, zip_ghidra_incomplete
@@ -109,6 +110,7 @@ def evidence_context(result):
     installer_match = installer_signature_match(result)
     installer = result.get("installer") or {}
     facts = {item["id"]: item["detail"] for item in result["evidence"] if item["id"] not in {"VT", "SANDBOX"}}
+    pdf = result.get("pdf") or {}
     if apk.get("reset_from_button") and "ANDROID" in facts:
         facts["ANDROID"] = APK_RESET_FACT
     if purpose := occt_purpose(result):
@@ -232,6 +234,8 @@ def evidence_context(result):
             limit = "Chưa xác minh nội dung và tổng dung lượng sau khi giải nén các lớp ZIP."
         elif APK_SOURCE in flags.values():
             limit = "Bằng chứng hiện có đến từ việc đọc quyền, mã hoặc cấu trúc tệp. Chưa quan sát thao tác khi ứng dụng chạy trên Android."
+        elif PDF_SOURCE in flags.values():
+            limit = PDF_SCOPE
         elif result.get("source_language"):
             limit = script_review_limit(result)
         elif installer.get("findings"):
@@ -269,6 +273,10 @@ def evidence_context(result):
         verdicts = ["inconclusive"]
         finding_sources = {"PYTHON"}
         limit = python["detail"]
+    elif pdf.get("status") in LIMITED_CHECKS:
+        verdicts = ["inconclusive"]
+        finding_sources = {"PDF"}
+        limit = pdf["detail"]
     elif av_status == "clear" and not result.get("lookup_failed") and (result.get("zip_profile") or {}).get("status") not in {"partial", "failure"}:
         if android_run and "ANDROID_RUN" in facts:
             verdicts = {"confirmed_reset": ["no_signs"], "inconclusive": ["inconclusive"], "unexpected": ["suspicious", "inconclusive"]}[android_run["outcome"]]
@@ -289,6 +297,10 @@ def evidence_context(result):
             verdicts = ["no_signs"] if not coverage else ["inconclusive"]
             finding_sources = {"PYTHON"} if python else {"AV"}
             limit = script_review_limit(result)
+        elif pdf.get("status") == "completed":
+            verdicts = ["no_signs"] if not coverage else ["inconclusive"]
+            finding_sources = {"PDF"}
+            limit = PDF_SCOPE
         else:
             verdicts = ["no_signs", "inconclusive"]
             finding_sources = {"AV"}
@@ -305,7 +317,7 @@ def evidence_context(result):
 
     # Keep the context compact and describe what Ghidra observed without arbitrary strings from the file.
     for item in result["evidence"]:
-        if item["id"] in facts.keys() - {"AV", "GHIDRA", "PE", "SHA", "ZIP_SHA", "INSTALLER", "INSTALLER_SHA", "CERT", "WINGET", "SANDBOX", "ANDROID", "ANDROID_RUN", "PYTHON", "SCRIPT"} - flags.keys():
+        if item["id"] in facts.keys() - {"AV", "GHIDRA", "PE", "SHA", "ZIP_SHA", "INSTALLER", "INSTALLER_SHA", "CERT", "WINGET", "SANDBOX", "ANDROID", "ANDROID_RUN", "PYTHON", "SCRIPT", "PDF"} - flags.keys():
             facts[item["id"]] += " Nguồn quan sát — " + item["label"].split(" · ", 1)[-1] + "."
     return ReviewContext(
         facts, capabilities, verdicts, finding_sources, type_sources, limit, trojan_demo, verified_origin,

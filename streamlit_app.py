@@ -282,7 +282,7 @@ def render_details(filename, result):
         labels = {
             "clamav": "ClamAV", "yara_sha256": "YARA và Forge Core", "android": "Đọc APK",
             "zip_android": "Đọc APK trong ZIP",
-            "installer": "Tệp trong bộ cài", "ghidra": "Ghidra qua MCP", "python": "Đọc mã Python",
+            "installer": "Tệp trong bộ cài", "ghidra": "Ghidra qua MCP", "python": "Đọc mã Python", "pdf": "Đọc hành động PDF",
             "llm": "AI", "total": "Tổng",
         }
         if "zip_members" in result:

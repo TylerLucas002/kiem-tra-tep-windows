@@ -30,6 +30,7 @@ from llm_review import (
     evidence_context, make_apk_release_request, make_compact_review_request, make_review_request, read_model_text,
     validate_review,
 )
+from pdf_scan import read_pdf
 from python_scan import MAX_SOURCE_BYTES, source_language
 from release_provenance import lookup_winget_release, verified_release, verify_authenticode
 from sandbox_demo import DEMO_SHA256, run_sandbox_demo
@@ -741,9 +742,13 @@ def scan_staged_file(
         result["apk_startup_parallel"] = True
     if not looks_like_pe and not result.get("zip_profile") and not av_flagged:
         source_started = monotonic()
-        read_script_source(sample, size, filename, result, progress)
-        if result.get("python"):
-            timings["python"] = round(monotonic() - source_started, 2)
+        if pdf := read_pdf(sample, size, progress):
+            result.update(type="Tài liệu PDF", pdf=pdf)
+            timings["pdf"] = round(monotonic() - source_started, 2)
+        else:
+            read_script_source(sample, size, filename, result, progress)
+            if result.get("python"):
+                timings["python"] = round(monotonic() - source_started, 2)
 
     if verify_publisher and result["bits"] and "authenticode" not in result:
         if progress:

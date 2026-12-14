@@ -1,6 +1,7 @@
 import re
 
 from apk_scan import APK_SOURCE
+from pdf_scan import PDF_SOURCE
 from python_scan import PYTHON_SOURCE
 from scan_limits import MIB
 from zip_labels import zip_member_location
@@ -108,6 +109,7 @@ def warning_reasons(result):
     indicators.extend(detail for _, detail in zip_apk_warnings(result))
     indicators.extend((result.get("apk") or {}).get("warnings", []))
     indicators.extend((result.get("python") or {}).get("warnings", []))
+    indicators.extend((result.get("pdf") or {}).get("warnings", []))
     return [PLAIN_INDICATORS.get(indicator, indicator) for indicator in indicators]
 
 
@@ -207,6 +209,7 @@ def observations(pe, ghidra, signature):
     items = [{"id": "SHA", "label": "Đối chiếu SHA-256", "detail": "Tệp không khớp danh sách chữ ký hiện tại."}]
     apk = pe.get("apk") or {}
     python = pe.get("python") or {}
+    pdf = pe.get("pdf") or {}
     if signature:
         items[0]["detail"] = signature["description"]
     if apk and apk["status"] != "skipped":
@@ -216,6 +219,8 @@ def observations(pe, ghidra, signature):
         items.append({"id": "PYTHON", "label": PYTHON_SOURCE, "detail": detail})
     elif language := pe.get("source_language"):
         items.append({"id": "SCRIPT", "label": "Phạm vi kiểm tra script", "detail": f"Tệp được quét bằng các bộ dò chung. Chưa đọc sâu mã {language}."})
+    if pdf:
+        items.append({"id": "PDF", "label": PDF_SOURCE, "detail": pdf["detail"]})
     if inner_signature := zip_known_signature(pe):
         index = next(index for index, member in enumerate(pe["zip_members"], 1) if member.get("signature") == inner_signature)
         items.append({
@@ -294,6 +299,7 @@ def observations(pe, ghidra, signature):
     flags.extend({"detail": f"{zip_member_location(pe, index)}. {warning}", "label": APK_SOURCE, "zip_member_index": index}
                  for index, warning in zip_apk_warnings(pe))
     flags.extend({"detail": warning, "label": PYTHON_SOURCE} for warning in python.get("warnings", []))
+    flags.extend({"detail": warning, "label": PDF_SOURCE} for warning in pdf.get("warnings", []))
     for finding in (pe.get("installer") or {}).get("findings", []):
         detail = installer_finding_context(pe, finding)
         flags.append({**finding, "installer_context": detail} if detail else finding)
