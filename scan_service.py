@@ -35,7 +35,7 @@ from release_provenance import lookup_winget_release, verified_release, verify_a
 from sandbox_demo import DEMO_SHA256, run_sandbox_demo
 from scan_limits import (
     CLAMAV_EXTENDED_MIN_BYTES, CLAMAV_EXTENDED_SCAN_SECONDS, MAX_GHIDRA_IMAGE_MB, MAX_PE_ANALYSIS_BYTES,
-    MAX_UPLOAD_BYTES, MAX_UPLOAD_MB, MAX_ZIP_PE_FILES, MIB,
+    MAX_UPLOAD_BYTES, MAX_UPLOAD_MB, MAX_ZIP_APK_FILES, MAX_ZIP_PE_FILES, MIB, ZIP_APK_ANALYSIS_SECONDS,
 )
 from scan_outcomes import antivirus_detail, provenance_rows
 from signatures import EXE_REVIEW_DEMO_SHA256, ZIP_BOMB_TYPE
@@ -126,13 +126,17 @@ def inspect_file(sample, *, headers_only=False):
     return json.loads(process.stdout)
 
 
-def read_apk(sample):
-    if not runtime_slot.acquire(timeout=3):
+def read_apk(sample, *, deadline=None):
+    timeout = min(3, max(0, deadline - monotonic())) if deadline is not None else 3
+    if not runtime_slot.acquire(timeout=timeout):
         return {"status": "failure", "incomplete": True, "detail": "Máy chủ đang bận. Chưa đọc được quyền và mã Android."}
     try:
+        timeout = APK_SCAN_SECONDS if deadline is None else min(APK_SCAN_SECONDS, deadline - monotonic())
+        if timeout <= 0:
+            raise subprocess.TimeoutExpired("apk_scan.py", 0)
         process = subprocess.run(
             [sys.executable, str(HERE / "apk_scan.py"), str(sample)],
-            capture_output=True, timeout=APK_SCAN_SECONDS, check=True,
+            capture_output=True, timeout=timeout, check=True,
         )
         return json.loads(process.stdout)
     except subprocess.TimeoutExpired:
@@ -142,6 +146,33 @@ def read_apk(sample):
         return {"status": "failure", "incomplete": True, "detail": "Chưa đọc được quyền và mã Android trong lần này."}
     finally:
         runtime_slot.release()
+
+
+def explain_apk_origin(apk, digest):
+    if installation := apk_installation_context(apk, digest):
+        apk["installation"] = installation
+        apk["fact"] = f"{installation['detail']} {apk['fact']}"
+        if not apk.get("warnings") and not apk.get("reset_from_button"):
+            apk["capability"] = installation["capability"]
+
+
+def analyze_zip_apks(candidates, members):
+    deadline = monotonic() + ZIP_APK_ANALYSIS_SECONDS
+    files = []
+    with tempfile.TemporaryDirectory(prefix="zip-apk-") as directory:
+        sample = Path(directory) / "member.apk"
+        for index, data in candidates:
+            if monotonic() >= deadline:
+                break
+            try:
+                sample.write_bytes(data)
+                apk = read_apk(sample, deadline=deadline)
+            except OSError:
+                logger.warning("Could not stage APK from ZIP")
+                apk = {"status": "failure", "incomplete": True, "detail": "Chưa chuẩn bị được APK để đọc mã."}
+            explain_apk_origin(apk, members[index - 1]["sha256"])
+            files.append({"member_index": index, "apk": apk})
+    return files
 
 
 async def call_ghidra_mcp(sample, *, batch=False):
@@ -401,7 +432,9 @@ def scan_yara_and_zip_members(sample, size, result, db_path):
     members = []
     pending = []
     candidates = []
+    apk_candidates = []
     executable_count = 0
+    apk_count = 0
 
     def collect_member(path, data):
         nonlocal executable_count
@@ -424,6 +457,13 @@ def scan_yara_and_zip_members(sample, size, result, db_path):
                     candidates.append((len(members), data))
         return len(members), False
 
+    def collect_apk(index, data):
+        nonlocal apk_count
+        members[index - 1]["android_apk"] = True
+        apk_count += 1
+        if len(apk_candidates) < MAX_ZIP_APK_FILES:
+            apk_candidates.append((index, data))
+
     def check_batch_signatures():
         if not pending:
             return
@@ -441,12 +481,15 @@ def scan_yara_and_zip_members(sample, size, result, db_path):
             member["hash_checked"] = batch_checked or bool(member["signature"])
         pending.clear()
 
-    yara = scan_with_yara(sample, size, on_member=collect_member, on_batch=check_batch_signatures)
+    nested_apk = None if (result.get("zip_profile") or {}).get("android_manifest") else collect_apk
+    yara = scan_with_yara(sample, size, on_member=collect_member, on_batch=check_batch_signatures, on_nested_apk=nested_apk)
     result["yara"] = yara
     if yara.get("archive_detail"):
         result["zip_members"] = members
         result["zip_pe_count"] = executable_count
-    return candidates
+    if apk_count:
+        result["zip_apk"] = {"total": apk_count, "files": []}
+    return candidates, apk_candidates
 
 
 def collect_content_evidence(sample, result, db_path, timings, progress, *, looks_like_pe, av_flagged):
@@ -465,8 +508,19 @@ def collect_content_evidence(sample, result, db_path, timings, progress, *, look
             result["yara"] = {"status": "skipped", "detail": "YARA dừng ở bảng thông tin vì ZIP đã có dấu hiệu nguy hiểm."}
         else:
             yara_started = monotonic()
-            zip_candidates = scan_yara_and_zip_members(sample, result["size"], result, db_path)
+            zip_candidates, apk_candidates = scan_yara_and_zip_members(sample, result["size"], result, db_path)
             timings["yara_sha256"] = round(monotonic() - yara_started, 2)
+            if apk_candidates and zip_known_signature(result):
+                result.pop("zip_apk")
+            elif apk_candidates:
+                if progress:
+                    progress("Đang đọc quyền và mã Android của APK bên trong ZIP…")
+                android_started = monotonic()
+                try:
+                    result["zip_apk"]["files"] = analyze_zip_apks(apk_candidates, result["zip_members"])
+                except OSError:
+                    logger.warning("Could not prepare temporary APK directory")
+                timings["zip_android"] = round(monotonic() - android_started, 2)
             if looks_like_pe:
                 installer_started = monotonic()
                 if installer := scan_installer(sample, db_path, progress):
@@ -484,11 +538,7 @@ def collect_content_evidence(sample, result, db_path, timings, progress, *, look
         apk = result["apk"]
         if apk.get("package"):
             result["type"] = "Gói ứng dụng Android (APK)"
-        if installation := apk_installation_context(apk, result["sha256"]):
-            apk["installation"] = installation
-            apk["fact"] = f"{installation['detail']} {apk['fact']}"
-            if not apk.get("warnings") and not apk.get("reset_from_button"):
-                apk["capability"] = installation["capability"]
+        explain_apk_origin(apk, result["sha256"])
     return zip_candidates
 
 

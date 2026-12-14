@@ -278,6 +278,7 @@ def render_details(filename, result):
         parallel_exe = result.get("exe_demo_parallel")
         labels = {
             "clamav": "ClamAV", "yara_sha256": "YARA và Forge Core", "android": "Đọc APK",
+            "zip_android": "Đọc APK trong ZIP",
             "installer": "Tệp trong bộ cài", "ghidra": "Ghidra qua MCP", "python": "Đọc mã Python",
             "llm": "AI", "total": "Tổng",
         }
@@ -413,6 +414,8 @@ def render_details(filename, result):
     if members := result.get("zip_members"):
         st.caption("Dấu vân tay của từng tệp đọc được trong ZIP")
         batch = {entry["member_index"]: entry for entry in result.get("zip_ghidra", [])}
+        apk_batch = result.get("zip_apk") or {}
+        apk_files = {entry["member_index"]: entry["apk"] for entry in apk_batch.get("files", [])}
         entries = []
         for index, member in enumerate(members, 1):
             if signature := member.get("signature"):
@@ -427,6 +430,11 @@ def render_details(filename, result):
                     row["Ghidra"] = "Có dấu hiệu" if analysis.get("indicators") else CHECK_LABELS[analysis["status"]]
                 else:
                     row["Ghidra"] = "Chưa tới lượt" if member.get("windows_pe") else "Không áp dụng"
+            if apk_batch:
+                if analysis := apk_files.get(index):
+                    row["Đọc APK"] = CHECK_LABELS[analysis["status"]]
+                else:
+                    row["Đọc APK"] = "Chưa tới lượt" if member.get("android_apk") else "Không áp dụng"
             entries.append(row)
         st.dataframe(entries, hide_index=True)
         if batch:
@@ -435,6 +443,8 @@ def render_details(filename, result):
                 member = members[index - 1]
                 state = "Có dấu hiệu đáng ngờ" if entry.get("indicators") else CHECK_LABELS[entry["status"]]
                 st.text(f"Tệp thứ {index} · {member['name']} — {state}")
+        for index, analysis in apk_files.items():
+            st.text(f"{members[index - 1]['name']} — {analysis['detail']}")
     if member := result.get("ghidra_member"):
         st.text(f"Tệp Windows chuyển cho Ghidra qua MCP — {member['name']}")
     if ghidra := result["ghidra"]:

@@ -3,7 +3,8 @@ from antivirus import CLAMAV_LIMIT_REASONS, ENGINE_MESSAGES
 from apk_scan import APK_SOURCE
 from behaviors import (
     DEBUG_NETWORK_LAUNCH_INDICATOR, DOWNLOAD_LAUNCH_INDICATOR, FORGE_SOURCE, PROCESS_INDICATOR,
-    SECTION_INDICATOR, YARA_SOURCE, focused_ghidra_detail, installer_signature_match, zip_ghidra_warnings, zip_known_signature,
+    SECTION_INDICATOR, YARA_SOURCE, focused_ghidra_detail, installer_signature_match, zip_apk_warnings,
+    zip_ghidra_warnings, zip_known_signature,
 )
 from python_scan import PYTHON_SOURCE
 from release_provenance import occt_purpose
@@ -67,6 +68,23 @@ def zip_ghidra_incomplete(result):
         return False
     completed, total = zip_ghidra_counts(result)
     return completed < total
+
+
+def zip_apk_row(result):
+    batch = result.get("zip_apk")
+    if not batch:
+        return None
+    total = batch["total"]
+    files = batch["files"]
+    checked = sum(not entry["apk"].get("incomplete", False) for entry in files)
+    detail = f"Đã đọc đầy đủ quyền và mã của {checked}/{total} APK tìm thấy trong ZIP."
+    if len(files) < total:
+        detail += f" Còn {total - len(files)} APK chưa được đọc sâu trong giới hạn của lượt quét."
+    if warnings := zip_apk_warnings(result):
+        index, warning = warnings[0]
+        detail += f" {result['zip_members'][index - 1]['name']} · {warning}"
+    return {"source": "Phân tích APK trong ZIP", "status": "suspicious" if warnings else "completed" if checked == total else "partial",
+            "detail": detail, "incomplete": checked < total}
 
 
 def verified_apk_store(result):
@@ -135,6 +153,9 @@ def scan_summary(result):
     apk = result.get("apk") or {}
     if apk.get("warnings"):
         return "warning", "Cần kiểm tra thêm", apk["warnings"][0], "Khoan cài. Hãy kiểm tra nguồn tải."
+    if nested_warnings := zip_apk_warnings(result):
+        index, warning = nested_warnings[0]
+        return "warning", "Cần kiểm tra thêm", f"{result['zip_members'][index - 1]['name']} · {warning}", "Khoan cài APK trong ZIP."
     if python_warnings := (result.get("python") or {}).get("warnings"):
         return "warning", "Cần kiểm tra thêm", python_warnings[0], "Khoan chạy. Hãy kiểm tra nguồn tải."
     if status != "clear":
@@ -147,6 +168,8 @@ def scan_summary(result):
     if zip_ghidra_incomplete(result):
         checked, total = zip_ghidra_counts(result)
         return "warning", "Chưa kiểm tra hết tệp ZIP", f"Ghidra mới đọc mã của {checked}/{total} tệp Windows.", "Khoan mở. Hãy kiểm tra nguồn gửi."
+    if (nested := zip_apk_row(result)) and nested["incomplete"]:
+        return "warning", "Chưa kiểm tra hết tệp ZIP", nested["detail"], "Khoan cài APK trong ZIP."
     if result.get("zip_hash_failed") or (result.get("ghidra_member") and not result.get("ghidra")):
         return "warning", "Chưa có đủ kết quả cho tệp ZIP", "Một bước kiểm tra tệp bên trong chưa hoàn tất.", "Thử quét lại trước khi mở."
     if apk.get("incomplete"):
@@ -314,6 +337,10 @@ def review_gap(result):
         if apk.get("incomplete"):
             return f"{apk['detail']} Chưa quan sát ứng dụng khi chạy trên Android."
         return "Chưa biết các chức năng này có thực sự được dùng khi chạy trên Android."
+    if nested := zip_apk_row(result):
+        if nested["incomplete"]:
+            return "Chưa đọc hết quyền và mã của các APK bên trong ZIP."
+        return "Chưa quan sát APK bên trong ZIP khi ứng dụng chạy trên Android."
     if zip_ghidra_incomplete(result):
         checked, total = zip_ghidra_counts(result)
         return f"Ghidra mới đọc mã của {checked}/{total} tệp Windows đã nhận diện trong ZIP."
@@ -479,6 +506,8 @@ def scan_rows(result):
         rows.insert(2, {"source": "Thông tin ZIP", **profile})
     if apk := result.get("apk"):
         rows.append({"source": APK_SOURCE, "status": apk["status"], "detail": apk["detail"], "incomplete": apk.get("incomplete", False)})
+    if nested := zip_apk_row(result):
+        rows.append(nested)
     if python := result.get("python"):
         rows.append({"source": PYTHON_SOURCE, "status": python["status"], "detail": python["detail"]})
     elif language := result.get("source_language"):

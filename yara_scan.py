@@ -82,7 +82,7 @@ def yara_result(findings, *, archive_detail="", incomplete=False):
     return result
 
 
-def scan_zip_contents(source, findings, on_member, on_batch, forge):
+def scan_zip_contents(source, findings, on_member, on_batch, forge, *, on_nested_apk=None):
     if not archive_slot.acquire(blocking=False):
         return yara_result(findings, archive_detail="YARA đang đọc một ZIP khác.", incomplete=True)
     checked = 0
@@ -96,14 +96,17 @@ def scan_zip_contents(source, findings, on_member, on_batch, forge):
     deadline = monotonic() + ZIP_SCAN_SECONDS
     forge_started = forge.seconds if forge else 0
     best_by_rule = {item["rule"]: item for item in findings}
-    def scan_archive(stream, parents):
+    def scan_archive(stream, parents, container_member=None):
         nonlocal opened, total, checked, attempted, batches, budget, compressed_budget
         bounded = BoundedZipReader(stream)
         with ZipFile(bounded) as archive:
             bounded.remaining = None
             opened = True
             files = [entry for entry in archive.infolist() if not entry.is_dir()]
-            root_apk = not parents and any(entry.filename == MANIFEST for entry in files)
+            apk = any(entry.filename == MANIFEST for entry in files)
+            root_apk = not parents and apk
+            if apk and container_member is not None and on_nested_apk is not None:
+                on_nested_apk(*container_member)
             total += len(files)
             for entry in files:
                 if attempted >= MAX_ZIP_ENTRIES_PER_SCAN:
@@ -161,7 +164,7 @@ def scan_zip_contents(source, findings, on_member, on_batch, forge):
                     reasons.add("ZIP lồng vượt độ sâu kiểm tra.")
                     continue
                 try:
-                    scan_archive(BytesIO(data), path)
+                    scan_archive(BytesIO(data), path, (index, data) if index is not None and on_nested_apk else None)
                 except (ZipMetadataLimit, BadZipFile, NotImplementedError, OSError, UnicodeError, ValueError):
                     reasons.add("Chưa đọc được bảng thông tin của một ZIP lồng.")
 
@@ -197,7 +200,7 @@ def match_root(sample, prefix, timeout):
     return yara_result([{"rule": match.rule, "detail": RULE_DETAILS[match.rule]} for match in matches])
 
 
-def scan_with_yara(sample, size, *, on_member=None, on_batch=None):
+def scan_with_yara(sample, size, *, on_member=None, on_batch=None, on_nested_apk=None):
     if size > MAX_YARA_MB * MIB:
         return {"status": "limited", "detail": f"Tệp vượt giới hạn {MAX_YARA_MB} MB của bộ quy tắc."}
 
@@ -217,7 +220,7 @@ def scan_with_yara(sample, size, *, on_member=None, on_batch=None):
             if forge:
                 forge.match(sample=sample, timeout=LARGE_FORGE_SECONDS if large else 2)
             if archive and root["status"] in {"undetected", "suspicious"}:
-                result = scan_zip_contents(file, root.get("findings", []), on_member, on_batch, forge)
+                result = scan_zip_contents(file, root.get("findings", []), on_member, on_batch, forge, on_nested_apk=on_nested_apk)
             else:
                 result = root
                 if archive:

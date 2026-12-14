@@ -10,8 +10,8 @@ from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile
 import yara
 
 from llm_review import evidence_context
-from scan_limits import MAX_ZIP_PE_FILES, MIB
-from scan_outcomes import coverage_notes, review_evidence, scan_rows, scan_summary
+from scan_limits import MAX_ZIP_APK_FILES, MAX_ZIP_PE_FILES, MIB
+from scan_outcomes import coverage_notes, detection_answer, review_evidence, scan_rows, scan_summary
 from scan_service import check_upload
 from storage import lookup_signatures
 from yara_forge import ForgeScan
@@ -31,6 +31,57 @@ def zip_contents(members, *, compression=ZIP_STORED):
 
 
 class YaraScanTests(TestCase):
+    def test_apk_inside_nested_zip_reaches_the_same_android_reader_and_ai(self):
+        apk = zip_contents({"AndroidManifest.xml": b"test manifest", "classes.dex": b"test DEX"})
+        data = zip_contents({"notes.txt": b"control", "bundle.zip": zip_contents({"decoy.apk": b"text", "nested.bin": apk})})
+        av = {"engine": "ClamAV", "status": "clear", "signature": None, "database_checked_at": None}
+        android = {"status": "suspicious", "incomplete": False, "detail": "Đã đọc quyền và mã DEX.",
+                   "warnings": ["Có quyền gửi SMS và lời gọi gửi SMS trong DEX."]}
+
+        def read(sample, *, deadline):
+            self.assertGreater(deadline, 0)
+            self.assertEqual(sample.read_bytes(), apk)
+            return android
+
+        def model(messages, schema, api_key, ollama_url):
+            facts = json.loads(messages[1]["content"])["facts"]
+            self.assertIn("Tệp thứ 4 trong ZIP", facts["FLAG1"])
+            self.assertNotIn("nested.bin", str(messages))
+            return {"verdict": "suspicious", "malware_type": "unknown", "supporting_evidence": "FLAG1",
+                    "secondary_evidence": "none", "missing_information": "Chưa quan sát APK khi chạy."}, "test-model"
+
+        with (
+            TemporaryDirectory() as directory,
+            patch("scan_service.scan_antivirus", return_value=av),
+            patch("scan_service.read_apk", side_effect=read) as scan,
+            patch("scan_service.request_provider", side_effect=model),
+        ):
+            result = check_upload(data, api_key="fixture", db_path=Path(directory) / "scan.sqlite", verify_publisher=False)
+        scan.assert_called_once()
+        self.assertNotIn("apk", result)
+        self.assertEqual(detection_answer(result)[1], "Có dấu hiệu đáng ngờ")
+        self.assertIn("bundle.zip › nested.bin", detection_answer(result)[2])
+        self.assertEqual(result["report"]["zip_member_index"], 4)
+        self.assertEqual(result["report"]["supporting_evidence"], "FLAG1")
+        self.assertFalse(scan.call_args.args[0].exists())
+
+    def test_zip_apk_limit_is_reported_as_incomplete(self):
+        apk = zip_contents({"AndroidManifest.xml": b"manifest", "classes.dex": b"DEX"})
+        data = zip_contents({f"sample-{index}.apk": apk for index in range(MAX_ZIP_APK_FILES + 1)})
+        av = {"engine": "ClamAV", "status": "clear", "signature": None, "database_checked_at": None}
+        android = {"status": "completed", "incomplete": False, "detail": "Đã đọc quyền và mã DEX."}
+        with (
+            TemporaryDirectory() as directory,
+            patch("scan_service.scan_antivirus", return_value=av),
+            patch("scan_service.read_apk", return_value=android) as scan,
+            patch("scan_service.generate_report", return_value=(None, None)),
+        ):
+            result = check_upload(data, db_path=Path(directory) / "scan.sqlite", verify_publisher=False)
+        self.assertEqual(scan.call_count, MAX_ZIP_APK_FILES)
+        self.assertEqual({call.kwargs["deadline"] for call in scan.call_args_list}, {scan.call_args.kwargs["deadline"]})
+        self.assertEqual(detection_answer(result)[1], "Quét chưa đầy đủ")
+        self.assertIn(f"{MAX_ZIP_APK_FILES}/{MAX_ZIP_APK_FILES + 1} APK", " ".join(coverage_notes(result)))
+
     def test_content_rules_match_the_expected_markers(self):
         cases = [
             (PDF_WITH_MARKERS, "PDF_OpenAction_And_JavaScript"),

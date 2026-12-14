@@ -6,7 +6,7 @@ from apk_scan import APK_SOURCE
 from behaviors import API_BEHAVIORS, FORGE_SOURCE, PLAIN_INDICATORS, YARA_SOURCE, installer_signature_match, zip_known_signature
 from python_scan import PYTHON_SOURCE
 from release_provenance import occt_purpose, verified_release
-from scan_outcomes import LIMITED_CHECKS, coverage_notes, script_review_limit, verified_apk_store, zip_ghidra_incomplete
+from scan_outcomes import LIMITED_CHECKS, coverage_notes, script_review_limit, verified_apk_store, zip_apk_row, zip_ghidra_incomplete
 from signatures import TROJAN_DEMO_LABEL, ZIP_BOMB_TYPE
 
 
@@ -257,6 +257,10 @@ def evidence_context(result):
         verdicts = ["inconclusive"]
         finding_sources = {"AV"}
         limit = "Chưa có đủ kết quả đối chiếu hoặc đọc mã của tệp bên trong ZIP."
+    elif (nested := zip_apk_row(result)) and nested["incomplete"]:
+        verdicts = ["inconclusive"]
+        finding_sources = {"AV"}
+        limit = "Chưa đọc hết quyền và mã của các APK tìm thấy trong ZIP."
     elif apk.get("incomplete"):
         verdicts = ["inconclusive"]
         finding_sources = {"ANDROID"}

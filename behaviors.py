@@ -104,6 +104,7 @@ def warning_reasons(result):
     indicators.extend(item["detail"] for _, item in yara_findings(result))
     indicators.extend(item["detail"] for item in (result.get("installer") or {}).get("findings", []))
     indicators.extend(detail for _, detail in zip_ghidra_warnings(result))
+    indicators.extend(detail for _, detail in zip_apk_warnings(result))
     indicators.extend((result.get("apk") or {}).get("warnings", []))
     indicators.extend((result.get("python") or {}).get("warnings", []))
     return [PLAIN_INDICATORS.get(indicator, indicator) for indicator in indicators]
@@ -121,6 +122,14 @@ def zip_ghidra_warnings(result):
         (entry["member_index"], f"Tệp thứ {entry['member_index']} trong ZIP — {indicator}")
         for entry in result.get("zip_ghidra", [])
         for indicator in entry.get("indicators", [])
+    ]
+
+
+def zip_apk_warnings(result):
+    return [
+        (entry["member_index"], warning)
+        for entry in (result.get("zip_apk") or {}).get("files", [])
+        for warning in entry["apk"].get("warnings", [])
     ]
 
 
@@ -280,6 +289,8 @@ def observations(pe, ghidra, signature):
             flag.update(detail=f"Tệp thứ {member_index} trong ZIP. {finding['detail']}", zip_member_index=member_index)
         flags.append(flag)
     flags.extend({"detail": warning, "label": APK_SOURCE} for warning in apk.get("warnings", []))
+    flags.extend({"detail": f"Tệp thứ {index} trong ZIP. {warning}", "label": APK_SOURCE, "zip_member_index": index}
+                 for index, warning in zip_apk_warnings(pe))
     flags.extend({"detail": warning, "label": PYTHON_SOURCE} for warning in python.get("warnings", []))
     for finding in (pe.get("installer") or {}).get("findings", []):
         detail = installer_finding_context(pe, finding)
