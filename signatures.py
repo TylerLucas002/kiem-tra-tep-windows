@@ -90,7 +90,7 @@ MALWARE_FAMILIES = {
         ("a3b2de8f0d648f3e157300d0a88971919eb273b7d1c7b9ed023f26b5cc0ac3ca",),
     ),
     "Mirai.B": MalwareFamily(
-        "Worm", "Sâu máy tính trên thiết bị mạng",
+        "Worm", "Sâu máy tính đưa thiết bị vào botnet",
         "Mẫu Mirai.B có thể tự lây và đưa thiết bị mạng vào botnet.", "FortiGuard Labs",
         "https://www.fortinet.com/blog/threat-research/disassembling-linux-mirai-b-worm",
         ("1fce697993690d41f75e0e6ed522df49d73a038f7e02733ec239c835579c40bf",),

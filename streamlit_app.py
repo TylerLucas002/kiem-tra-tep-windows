@@ -235,6 +235,13 @@ def render_explanation(result, *, scan_level=None):
     if zip_index:
         member = result["zip_members"][zip_index - 1]
         st.text(f"Tệp AI đề nghị kiểm tra — {member['name']} ({zip_member_location(result, zip_index)})")
+    signature = result.get("signature") or {}
+    family = MALWARE_FAMILIES.get(signature.get("family")) if not signature.get("simulated") else None
+    category = report.get("malware_type")
+    if family:
+        st.text(f"Loại theo mẫu đã biết — {family.plain_type}")
+    elif category and category != "unknown" and category in MALWARE_TYPE_LABELS:
+        st.text(f"Loại được nhận diện — {MALWARE_TYPE_LABELS[category]}")
     capability = report.get("capability") or apk.get("capability") or (result.get("python") or {}).get("capability") or occt_purpose(result)
     if capability:
         st.markdown("**Tệp có thể làm gì?**")
