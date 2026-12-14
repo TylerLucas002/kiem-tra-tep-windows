@@ -21,6 +21,7 @@ LARGE_YARA_SECONDS = 4
 LARGE_FORGE_SECONDS = 12
 MAX_ZIP_COMPRESSED_BYTES = 25 * MIB
 MAX_ZIP_ENTRY_BYTES = 8 * MIB
+MAX_ZIP_APK_ENTRY_BYTES = 16 * MIB
 MAX_APK_DEX_YARA_BYTES = 10 * MIB
 MAX_ZIP_CONTENT_BYTES = 64 * MIB
 ZIP_BATCH_SIZE = 64
@@ -100,6 +101,11 @@ def scan_zip_contents(source, findings, on_member, on_batch, forge, *, on_nested
     deadline = monotonic() + ZIP_SCAN_SECONDS
     forge_started = forge.seconds if forge else 0
     best_by_rule = {item["rule"]: item for item in findings}
+
+    def note_unread_apk(entry):
+        if on_nested_apk is not None and entry.filename.lower().endswith(".apk"):
+            on_nested_apk(None, None)
+
     def scan_archive(stream, parents, container_member=None):
         nonlocal opened, total, checked, attempted, batches, budget, compressed_budget
         bounded = BoundedZipReader(stream)
@@ -108,7 +114,6 @@ def scan_zip_contents(source, findings, on_member, on_batch, forge, *, on_nested
             opened = True
             files = [entry for entry in archive.infolist() if not entry.is_dir()]
             apk = any(entry.filename == MANIFEST for entry in files)
-            root_apk = not parents and apk
             if apk and container_member is not None and on_nested_apk is not None:
                 on_nested_apk(*container_member)
             total += len(files)
@@ -126,14 +131,20 @@ def scan_zip_contents(source, findings, on_member, on_batch, forge, *, on_nested
                 attempted += 1
                 if entry.flag_bits & 1:
                     reasons.add("Có mục được khóa bằng mật khẩu.")
+                    note_unread_apk(entry)
                     continue
-                dex_at_root = root_apk and DEX_FILENAME.fullmatch(entry.filename)
-                entry_limit = MAX_APK_DEX_YARA_BYTES if dex_at_root else MAX_ZIP_ENTRY_BYTES
+                entry_limit = MAX_ZIP_ENTRY_BYTES
+                if apk and DEX_FILENAME.fullmatch(entry.filename):
+                    entry_limit = MAX_APK_DEX_YARA_BYTES
+                elif entry.filename.lower().endswith(".apk"):
+                    entry_limit = MAX_ZIP_APK_ENTRY_BYTES
                 if entry.file_size > min(entry_limit, budget) or entry.compress_size > compressed_budget:
                     reasons.add("Có mục vượt giới hạn dữ liệu YARA đọc từ ZIP.")
+                    note_unread_apk(entry)
                     continue
                 if entry.compress_type not in {ZIP_STORED, ZIP_DEFLATED}:
                     reasons.add("Có mục dùng cách nén YARA chưa hỗ trợ.")
+                    note_unread_apk(entry)
                     continue
 
                 # Debit before reading so invalid entries cannot reset the budget.
@@ -149,29 +160,36 @@ def scan_zip_contents(source, findings, on_member, on_batch, forge, *, on_nested
                     if stop:
                         reasons.add("Dừng đọc ZIP lồng đã khớp dấu vân tay ZIP bomb.")
                         continue
+                except (BadZipFile, EOFError, NotImplementedError, RuntimeError, ValueError, zlib.error):
+                    reasons.add("Có mục YARA chưa đọc được.")
+                    note_unread_apk(entry)
+                    continue
+                try:
                     forge_matches = forge.match(data=data, member_index=index) if forge else None
                     matches = match_content(data[:1024], data=data)
-                except (BadZipFile, EOFError, NotImplementedError, RuntimeError, ValueError, zlib.error, yara.Error):
+                except yara.Error:
                     reasons.add("Có mục YARA chưa đọc được hoặc đã hết thời gian kiểm tra.")
-                    continue
-                checked += 1
-                if index is not None and on_member_match is not None and (matches or forge_matches):
-                    on_member_match(index, data)
-                for match in matches:
-                    prefix = "Tệp bên trong ZIP khớp quy tắc YARA — "
-                    item = {"rule": match.rule, "detail": prefix + RULE_DETAILS[match.rule]}
-                    if index is not None:
-                        item["zip_member_index"] = index
-                    best_by_rule.setdefault(match.rule, item)
+                else:
+                    checked += 1
+                    if index is not None and on_member_match is not None and (matches or forge_matches):
+                        on_member_match(index, data)
+                    for match in matches:
+                        prefix = "Tệp bên trong ZIP khớp quy tắc YARA — "
+                        item = {"rule": match.rule, "detail": prefix + RULE_DETAILS[match.rule]}
+                        if index is not None:
+                            item["zip_member_index"] = index
+                        best_by_rule.setdefault(match.rule, item)
                 if data[:4] not in ZIP_HEADERS:
                     continue
                 if len(parents) >= MAX_ZIP_NESTING:
                     reasons.add("ZIP lồng vượt độ sâu kiểm tra.")
+                    note_unread_apk(entry)
                     continue
                 try:
                     scan_archive(BytesIO(data), path, (index, data) if index is not None and on_nested_apk else None)
                 except (ZipMetadataLimit, BadZipFile, NotImplementedError, OSError, UnicodeError, ValueError):
                     reasons.add("Chưa đọc được bảng thông tin của một ZIP lồng.")
+                    note_unread_apk(entry)
 
     try:
         scan_archive(source, ())

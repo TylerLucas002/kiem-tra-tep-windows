@@ -452,7 +452,9 @@ def render_details(filename, result):
                     state = "Có dấu hiệu đáng ngờ" if entry.get("indicators") else CHECK_LABELS[entry["status"]]
                 st.text(f"Tệp thứ {index} · {member['name']} — {state}")
         for index, analysis in apk_files.items():
-            st.text(f"{members[index - 1]['name']} — {analysis['detail']}")
+            st.text(f"{zip_member_location(result, index)} · {members[index - 1]['name']} — {analysis['detail']}")
+            if installation := analysis.get("installation"):
+                st.text(installation["detail"])
     if member := result.get("ghidra_member"):
         st.text(f"Tệp Windows chuyển cho Ghidra qua MCP — {member['name']}")
     if ghidra := result["ghidra"]:

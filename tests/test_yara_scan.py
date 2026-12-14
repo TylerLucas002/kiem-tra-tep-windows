@@ -16,6 +16,7 @@ from scan_service import check_upload
 from storage import lookup_signatures
 from yara_forge import ForgeScan
 from yara_scan import LARGE_FILE_SCAN_BYTES, LARGE_FORGE_SECONDS, LARGE_YARA_SECONDS, MAX_YARA_MB, scan_with_yara
+from zip_labels import zip_member_location
 from zip_profile import ZIP_SIZE_WARNING
 
 
@@ -113,6 +114,37 @@ class YaraScanTests(TestCase):
         self.assertIn("1/2 APK", " ".join(coverage_notes(result)))
         selected = result["zip_apk"]["files"][0]["member_index"]
         self.assertEqual(result["zip_members"][selected - 1]["name"], "small.apk")
+
+    def test_larger_zip_apk_keeps_its_place_even_when_skipped(self):
+        large_apk = zip_contents({"AndroidManifest.xml": b"manifest", "classes.dex": bytes(600)})
+        small_apk = zip_contents({"AndroidManifest.xml": b"manifest", "classes.dex": b"dex"})
+        data = zip_contents({"large.apk": large_apk, "small.apk": small_apk})
+        av = {"engine": "ClamAV", "status": "clear", "signature": None, "database_checked_at": None}
+        android = {"status": "completed", "incomplete": False, "detail": "Đã đọc quyền và mã DEX."}
+        with (
+            TemporaryDirectory() as directory,
+            patch("yara_scan.MAX_ZIP_ENTRY_BYTES", 512),
+            patch("yara_scan.MAX_APK_DEX_YARA_BYTES", 640),
+            patch("scan_service.scan_antivirus", return_value=av),
+            patch("scan_service.read_apk", return_value=android),
+            patch("scan_service.generate_report", return_value=(None, None)),
+        ):
+            database = Path(directory) / "scan.sqlite"
+            with patch("yara_scan.MAX_ZIP_APK_ENTRY_BYTES", len(large_apk)):
+                complete = check_upload(data, db_path=database, verify_publisher=False)
+            with patch("yara_scan.MAX_ZIP_APK_ENTRY_BYTES", len(large_apk) - 1):
+                partial = check_upload(data, db_path=database, verify_publisher=False)
+
+        self.assertEqual(complete["zip_apk"]["total"], 2)
+        self.assertEqual(len(complete["zip_apk"]["files"]), 2)
+        self.assertEqual(complete["yara"]["archive_members_checked"], 6)
+        self.assertEqual(partial["zip_apk"]["total"], 2)
+        self.assertEqual(len(partial["zip_apk"]["files"]), 1)
+        self.assertIn("1/2 APK", " ".join(coverage_notes(partial)))
+        for result in (complete, partial):
+            selected = result["zip_apk"]["files"][-1]["member_index"]
+            self.assertEqual(result["zip_members"][selected - 1]["name"], "small.apk")
+            self.assertEqual(zip_member_location(result, selected), "APK thứ 2 trong ZIP")
 
     def test_content_rules_match_the_expected_markers(self):
         cases = [
@@ -257,7 +289,7 @@ class YaraScanTests(TestCase):
         checked = {"antivirus": {"status": "clear"}, "yara": result}
         self.assertTrue(any(note.startswith("YARA · ") for note in coverage_notes(checked)))
 
-    def test_larger_root_apk_dex_uses_the_shared_archive_budget(self):
+    def test_larger_apk_dex_uses_the_shared_archive_budget(self):
         dex = b"dex\n039\0" + bytes(592)
         apk = zip_contents(
             {"AndroidManifest.xml": b"fixture", "classes2.dex": dex, "other.bin": bytes(600)},
@@ -287,9 +319,9 @@ class YaraScanTests(TestCase):
             path.write_bytes(standalone)
             self.assertEqual(scan_with_yara(path, len(standalone))["archive_members_checked"], 0)
             path.write_bytes(nested)
-            # The nested APK is readable as one member. Its DEX still uses the ordinary limit.
+            # A DEX in a nested APK gets the same limit as in a directly uploaded APK.
             result = scan_with_yara(path, len(nested))
-            self.assertEqual((result["archive_members_checked"], result["archive_members_total"]), (2, 4))
+            self.assertEqual((result["archive_members_checked"], result["archive_members_total"]), (3, 4))
 
     def test_nested_members_are_scanned_and_limits_are_reported_as_partial(self):
         inner = zip_contents({"sample.pdf": PDF_WITH_MARKERS}, compression=ZIP_DEFLATED)

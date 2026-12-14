@@ -469,8 +469,10 @@ def scan_yara_and_zip_members(sample, size, result, db_path):
 
     def collect_apk(index, data):
         nonlocal apk_count, apk_bytes_left
-        members[index - 1]["android_apk"] = True
         apk_count += 1
+        if index is None:
+            return
+        members[index - 1].update(android_apk=True, apk_number=apk_count)
         if len(apk_candidates) < MAX_ZIP_APK_FILES and len(data) <= apk_bytes_left:
             apk_candidates.append((index, data))
             apk_bytes_left -= len(data)
