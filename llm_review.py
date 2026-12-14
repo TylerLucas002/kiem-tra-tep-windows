@@ -8,7 +8,7 @@ from pdf_scan import PDF_SCOPE, PDF_SOURCE
 from python_scan import PYTHON_SOURCE
 from release_provenance import occt_purpose, verified_release
 from scan_outcomes import LIMITED_CHECKS, coverage_notes, script_review_limit, verified_apk_store, zip_apk_row, zip_ghidra_incomplete
-from signatures import TROJAN_DEMO_LABEL, ZIP_BOMB_TYPE
+from signatures import MALWARE_FAMILIES, TROJAN_DEMO_LABEL, ZIP_BOMB_TYPE
 
 
 VERDICT_LABELS = {
@@ -21,6 +21,7 @@ VERDICT_LABELS = {
 }
 MALWARE_TYPE_LABELS = {
     "unknown": "Chưa xác định",
+    "virus": "Virus lây nhiễm tệp",
     "ransomware": "Mã độc tống tiền (Ransomware)",
     "infostealer": "Mã độc đánh cắp thông tin (Infostealer)",
     "rat": "Mã độc điều khiển từ xa (RAT)",
@@ -28,12 +29,37 @@ MALWARE_TYPE_LABELS = {
     "worm": "Sâu máy tính (Worm)",
     "backdoor": "Mã độc mở cửa hậu (Backdoor)",
     "spyware": "Phần mềm gián điệp (Spyware)",
+    "keylogger": "Phần mềm ghi phím (Keylogger)",
+    "adware": "Phần mềm quảng cáo (Adware)",
+    "rootkit": "Mã độc che giấu hoạt động (Rootkit)",
+    "botnet": "Mã độc đưa thiết bị vào mạng botnet",
     "zipbomb": "Tệp nén gây quá tải khi giải nén (ZIP bomb)",
 }
 APK_RESET_FACT = (
     "Mã DEX nối lệnh xóa dữ liệu ứng dụng với sự kiện bấm nút. "
     "Hộp thoại báo trước việc xóa dữ liệu, phù hợp với chức năng đặt lại ứng dụng."
 )
+
+
+def clamav_category(status, signature):
+    # ClamAV names use platform.category.name, with a separate PUA namespace.
+    parts = signature.casefold().split(".")
+    if status == "pua":
+        return "adware" if parts[0] == "pua" and "adware" in parts[1:3] else None
+    if status != "detected" or len(parts) < 3 or parts[0] in {"pua", "heuristics"}:
+        return None
+    category = "botnet" if parts[1] == "ircbot" else parts[1]
+    return category if category in MALWARE_TYPE_LABELS and category != "unknown" else None
+
+
+def signature_type_sources(signature, evidence_id):
+    family = MALWARE_FAMILIES.get(signature.get("family"))
+    primary = signature.get("type") or ""
+    categories = (primary, *(family.related_categories if family else ()))
+    return {
+        category.casefold(): evidence_id for category in categories
+        if category.casefold() in MALWARE_TYPE_LABELS and category.casefold() != "unknown"
+    }
 
 
 @dataclass(frozen=True)
@@ -172,19 +198,12 @@ def evidence_context(result):
     if trojan_demo:
         type_sources["trojan"] = "SHA"
     elif signature and not signature["simulated"]:
-        category = (signature["type"] or "").casefold()
-        if category in MALWARE_TYPE_LABELS and category != "unknown":
-            type_sources[category] = "SHA"
-    elif av_status == "detected" and antivirus["signature"]:
-        signature_words = set(re.findall(r"[a-z0-9]+", antivirus["signature"].casefold()))
-        categories = (signature_words & MALWARE_TYPE_LABELS.keys()) - {"unknown"}
-        if len(categories) == 1:
-            type_sources[categories.pop()] = "AV"
+        type_sources = signature_type_sources(signature, "SHA")
+    elif category := clamav_category(av_status, antivirus.get("signature") or ""):
+        type_sources[category] = "AV"
     elif inner_signature or installer_match:
         matched = inner_signature or installer_match[1]
-        category = matched["type"].casefold()
-        if category in MALWARE_TYPE_LABELS and category != "unknown":
-            type_sources[category] = "ZIP_SHA" if inner_signature else "INSTALLER_SHA"
+        type_sources = signature_type_sources(matched, "ZIP_SHA" if inner_signature else "INSTALLER_SHA")
 
     if signature and not signature["simulated"] and signature["type"] == ZIP_BOMB_TYPE and av_status == "skipped":
         verdicts = ["known_zip_bomb"]

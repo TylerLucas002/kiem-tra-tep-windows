@@ -15,6 +15,7 @@ class MalwareFamily:
     publisher: str
     source: str | None
     hashes: tuple[str, ...]
+    related_categories: tuple[str, ...] = ()
 
 
 MALWARE_FAMILIES = {
@@ -81,6 +82,50 @@ MALWARE_FAMILIES = {
         publisher="Stratosphere Laboratory (CTU-276-1)",
         source="https://www.stratosphereips.org/datasets-malware",
         hashes=("772952382615bda53767e925e696fb31c5554e670f6f38f44c51a2422ff968ad",),
+    ),
+    "Sality": MalwareFamily(
+        "Virus", "Virus lây nhiễm tệp",
+        "Unit 42 ghi nhận đây là một tệp đã bị virus Sality lây nhiễm.", "Unit 42",
+        "https://unit42.paloaltonetworks.com/tailoring-sandbox-techniques/",
+        ("a3b2de8f0d648f3e157300d0a88971919eb273b7d1c7b9ed023f26b5cc0ac3ca",),
+    ),
+    "Mirai.B": MalwareFamily(
+        "Worm", "Sâu máy tính trên thiết bị mạng",
+        "Mẫu Mirai.B có thể tự lây và đưa thiết bị mạng vào botnet.", "FortiGuard Labs",
+        "https://www.fortinet.com/blog/threat-research/disassembling-linux-mirai-b-worm",
+        ("1fce697993690d41f75e0e6ed522df49d73a038f7e02733ec239c835579c40bf",),
+        related_categories=("Botnet",),
+    ),
+    "Agent Tesla": MalwareFamily(
+        "Spyware", "Phần mềm gián điệp và ghi phím",
+        "Biến thể Agent Tesla được công bố có chức năng thu thập dữ liệu nhạy cảm và ghi phím.", "FortiGuard Labs",
+        "https://www.fortinet.com/blog/threat-research/phishing-malware-hijacks-bitcoin-addresses-and-delivers-new-agent-tesla-variant",
+        ("6fed3e1d302b9df7893248367ed06f8a4f5ba2d3b7547e3f49d1d00a7718a8b4",),
+        related_categories=("Keylogger",),
+    ),
+    "Kyle and Stan (trình tải Windows)": MalwareFamily(
+        "Adware", "Trình tải phần mềm quảng cáo và gián điệp",
+        "Cisco Talos xác định đây là trình tải phần mềm quảng cáo và phần mềm gián điệp trên Windows.", "Cisco Talos",
+        "https://blog.talosintelligence.com/threat-spotlight-and-stan-malvertising/",
+        ("ee87af42dda91f6ed6ccedcd20736cb1d00a96f26138c0c6698c9837c1525dee",),
+    ),
+    "Pandora": MalwareFamily(
+        "Rootkit", "Rootkit có khả năng che giấu hoạt động",
+        "Trend Micro công bố mẫu này thuộc họ Pandora rootkit.", "Trend Micro",
+        "https://documents.trendmicro.com/assets/Appendix_Iron-Tiger-APT-Updates-Toolkit-With-Evolved-SysUpdate-Malware-Updated.pdf#page=2",
+        ("15d404e03f1335a3e4a9e691a3f57b3765823249d5f28a23a728dab6f19cedc0",),
+    ),
+    "SUPERNOVA": MalwareFamily(
+        "Backdoor", "Cửa hậu trong ứng dụng web",
+        "Đây là thư viện giả mạo được SolarWinds công bố, chứa cửa hậu SUPERNOVA.", "SolarWinds",
+        "https://www.solarwinds.com/sa-overview/securityadvisory/faq",
+        ("c15abaf51e78ca56c0376522d699c978217bf041a3bd3c71d09193efa5717c71",),
+    ),
+    "Moobot": MalwareFamily(
+        "Botnet", "Mã độc đưa thiết bị vào mạng botnet",
+        "FortiGuard xác định mẫu này là Moobot, biến thể dựa trên Mirai nhắm vào thiết bị mạng.", "FortiGuard Labs",
+        "https://www.fortinet.com/blog/threat-research/mirai-based-botnet-moobot-targets-hikvision-vulnerability",
+        ("38414bb5850a7076f4b33bf81bac9db0376a4df188355fac39d80193d7c7f557",),
     ),
 }
 

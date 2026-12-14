@@ -1,4 +1,6 @@
 import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
@@ -6,7 +8,8 @@ from antivirus import ENGINE_MESSAGES
 from behaviors import FORGE_SOURCE, SECTION_INDICATOR, ghidra_indicators, observations
 from llm_review import evidence_context, make_compact_review_request, make_review_request, validate_review
 from scan_service import generate_report
-from signatures import TROJAN_DEMO_LABEL
+from signatures import MALWARE_FAMILIES, TROJAN_DEMO_LABEL
+from storage import lookup_signatures, prepare_store
 
 
 def review_context(status="clear", alert=None, signature=None, indicator=False, ghidra=None):
@@ -96,6 +99,44 @@ class TestReviewGrounding(unittest.TestCase):
                 else:
                     with self.assertRaises(ValueError):
                         validate_review(proposal, context)
+
+    def test_category_comes_from_clamav_category_field(self):
+        for field, category in (
+            ("Virus", "virus"), ("Worm", "worm"), ("Trojan", "trojan"), ("Ransomware", "ransomware"),
+            ("Spyware", "spyware"), ("Keylogger", "keylogger"), ("Adware", "adware"), ("Rootkit", "rootkit"),
+            ("Backdoor", "backdoor"), ("Ircbot", "botnet"),
+        ):
+            with self.subTest(field=field):
+                context = review_context("detected", f"Win.{field}.Fixture-1-0")
+                self.assertEqual(context.type_sources, {category: "AV"})
+        context = review_context("detected", "Win.Malware.Fixture.Rootkit-1-0")
+        self.assertEqual(context.type_sources, {})
+        adware = review_context("pua", "PUA.Win.Adware.Fixture-1-0")
+        self.assertEqual(adware.type_sources, {"adware": "AV"})
+        self.assertEqual(adware.verdicts, ["suspicious"])
+
+    def test_published_hashes_ground_all_nine_categories(self):
+        expected = {
+            "Sality": {"virus"}, "Mirai.B": {"worm", "botnet"}, "Emotet": {"trojan"}, "Akira": {"ransomware"},
+            "Agent Tesla": {"spyware", "keylogger"}, "Kyle and Stan (trình tải Windows)": {"adware"},
+            "Pandora": {"rootkit"}, "SUPERNOVA": {"backdoor"}, "Moobot": {"botnet"},
+        }
+        digests = {name: MALWARE_FAMILIES[name].hashes[0] for name in expected}
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "catalog.sqlite"
+            prepare_store(path)
+            matches = lookup_signatures(digests.values(), path)
+        for family, categories in expected.items():
+            with self.subTest(family=family):
+                match = matches[digests[family]]
+                self.assertEqual(match["family"], family)
+                self.assertTrue(match["source"])
+                context = review_context(signature=match)
+                self.assertEqual(context.type_sources, dict.fromkeys(categories, "SHA"))
+                for category in categories:
+                    report = validate_review(proposed_review("malware_likely", "SHA", category), context)
+                    self.assertIn("SHA", report["evidence_ids"])
+                    self.assertEqual(report["malware_type"], category)
 
     def test_locked_archive_prompt_keeps_forge_and_displays_the_measured_limit(self):
         match = "Khớp quy tắc ELCEEF_EICAR_Encrypted_ZIP trong YARA Forge Core."
