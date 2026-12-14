@@ -74,6 +74,14 @@ MALWARE_FAMILIES = {
             "e4fdc02f196cedb98d2098b6993f6e28976abe9b5c8e9f9752dea493b9d1dcb9",
         ),
     ),
+    "Emotet": MalwareFamily(
+        category="Trojan",
+        plain_type="Mã độc Trojan",
+        description="Stratosphere Laboratory ghi nhãn dự kiến Emotet cho mẫu CTU-276-1.",
+        publisher="Stratosphere Laboratory (CTU-276-1)",
+        source="https://www.stratosphereips.org/datasets-malware",
+        hashes=("772952382615bda53767e925e696fb31c5554e670f6f38f44c51a2422ff968ad",),
+    ),
 }
 
 FAMILY_DEMOS = {

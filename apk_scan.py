@@ -67,6 +67,11 @@ SMS_APIS = set(API_REFERENCES[b"Landroid/telephony/SmsManager;"].values())
 ACCESSIBILITY_APIS = {"AccessibilityNodeInfo.performAction", "AccessibilityService.performGlobalAction"}
 DEVICE_WIPE_APIS = {"DevicePolicyManager.wipeData", "DevicePolicyManager.wipeDevice"}
 SENSITIVE_APIS = SMS_APIS | ACCESSIBILITY_APIS | DEVICE_WIPE_APIS | {INSTALL_COMMIT}
+BACKGROUND_MONITORING_PERMISSIONS = frozenset(
+    PERMISSION_PREFIX + name for name in (
+        "INTERNET", "RECEIVE_BOOT_COMPLETED", "READ_SMS", "READ_CALL_LOG", "RECORD_AUDIO",
+    )
+)
 PERMISSION_GROUPS = {
     "Internet": {"INTERNET"},
     "đọc hoặc ghi bộ nhớ dùng chung": {"READ_EXTERNAL_STORAGE", "WRITE_EXTERNAL_STORAGE", "MANAGE_EXTERNAL_STORAGE", "READ_MEDIA_IMAGES", "READ_MEDIA_VIDEO", "READ_MEDIA_AUDIO"},
@@ -209,13 +214,18 @@ def dex_references(data, *, deadline=None):
     return found, tagged, helper, limited, calls, calls_limited
 
 
-def android_findings(permissions, accessibility, calls):
+def android_findings(permissions, accessibility, calls, *, exec_calls=(), reset_from_button=False):
     if calls.keys() & SMS_APIS and PERMISSION_PREFIX + "SEND_SMS" in permissions:
         yield "APK khai báo quyền gửi SMS và có lệnh gọi hàm gửi SMS trong mã DEX. Chưa quan sát tin nhắn nào được gửi."
     if calls.keys() & ACCESSIBILITY_APIS and accessibility:
         yield "APK khai báo dịch vụ trợ năng và có lệnh gọi thao tác giao diện. Cần xác minh mục đích của chức năng này."
     if calls.keys() & DEVICE_WIPE_APIS:
         yield "Mã gọi chức năng quản trị để yêu cầu xóa dữ liệu thiết bị hoặc hồ sơ người dùng. Thao tác này cần quyền phù hợp và chưa được quan sát khi chạy."
+    if exec_calls and not reset_from_button and BACKGROUND_MONITORING_PERMISSIONS.issubset(permissions):
+        yield (
+            "Mã DEX có lời gọi chạy lệnh hệ thống. APK đồng thời yêu cầu quyền truy cập mạng, nhận sự kiện khi máy khởi động, "
+            "đọc SMS, đọc lịch sử cuộc gọi và dùng micro. Cần xác minh ứng dụng dùng các quyền này vào việc gì."
+        )
 
 
 def apk_installation_context(apk, digest):
@@ -328,7 +338,6 @@ def inspect_apk_entries(archive):
     declared = {name.removeprefix(PERMISSION_PREFIX) for name in permissions if name.startswith(PERMISSION_PREFIX)}
     groups = [label for label, names in PERMISSION_GROUPS.items() if names & declared]
     groups_text = ", ".join(groups[:5])
-    warnings = list(android_findings(permissions, accessibility, sensitive_calls))
     exec_limited |= len(exec_sites) > MAX_CALL_SITES or len(checked) < len(dex_entries)
     decoder_verified = helpers == [FOG_BODY_HASH]
     exec_details = []
@@ -343,6 +352,9 @@ def inspect_apk_entries(archive):
         for site in resets
     )
     reset_from_button = reset_from_button and len(resets) == len(exec_details)
+    warnings = list(android_findings(
+        permissions, accessibility, sensitive_calls, exec_calls=exec_details, reset_from_button=reset_from_button,
+    ))
     exec_summary = ""
     if "Runtime.exec" in references:
         if exec_details:

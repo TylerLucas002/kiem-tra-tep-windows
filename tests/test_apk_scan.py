@@ -240,6 +240,18 @@ class ApkScanTests(TestCase):
         warnings = list(android_findings([], False, {"DevicePolicyManager.wipeDevice": [{}]}))
         self.assertIn("quản trị", warnings[0])
 
+    def test_background_monitoring_needs_both_a_dex_call_and_the_combined_permissions(self):
+        permissions = [PERMISSION_PREFIX + name for name in (
+            "INTERNET", "RECEIVE_BOOT_COMPLETED", "READ_SMS", "READ_CALL_LOG", "RECORD_AUDIO",
+        )]
+        exec_calls = [{"kind": "unresolved"}]
+        findings = list(android_findings(permissions, False, {}, exec_calls=exec_calls))
+        self.assertEqual(len(findings), 1)
+        self.assertIn("lịch sử cuộc gọi", findings[0])
+        self.assertFalse(list(android_findings(permissions, False, {})))
+        self.assertFalse(list(android_findings(permissions[:-1], False, {}, exec_calls=exec_calls)))
+        self.assertFalse(list(android_findings(permissions, False, {}, exec_calls=exec_calls, reset_from_button=True)))
+
     def test_unread_dex_remains_partial(self):
         with TemporaryDirectory() as directory:
             path = Path(directory) / "sample.apk"
