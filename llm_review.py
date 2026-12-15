@@ -52,14 +52,16 @@ def clamav_category(status, signature):
     return category if category in MALWARE_TYPE_LABELS and category != "unknown" else None
 
 
-def signature_type_sources(signature, evidence_id):
+def signature_categories(signature):
+    if signature.get("simulated"):
+        return ()
     family = MALWARE_FAMILIES.get(signature.get("family"))
     primary = signature.get("type") or ""
     categories = (primary, *(family.related_categories if family else ()))
-    return {
-        category.casefold(): evidence_id for category in categories
-        if category.casefold() in MALWARE_TYPE_LABELS and category.casefold() != "unknown"
-    }
+    return tuple(
+        key for category in categories
+        if (key := category.casefold()) in MALWARE_TYPE_LABELS and key != "unknown"
+    )
 
 
 @dataclass(frozen=True)
@@ -81,6 +83,15 @@ class ReviewContext:
     @property
     def type_field(self):
         return "simulated_type" if self.trojan_demo else "malware_type"
+
+    @property
+    def catalog_types(self):
+        if self.trojan_demo or self.known_zip_bomb:
+            return ()
+        return tuple(
+            category for category, source in self.type_sources.items()
+            if source in {"SHA", "ZIP_SHA", "INSTALLER_SHA"} and source in self.finding_sources and source in self.facts
+        )
 
     @property
     def secondary_sources(self):
@@ -198,12 +209,12 @@ def evidence_context(result):
     if trojan_demo:
         type_sources["trojan"] = "SHA"
     elif signature and not signature["simulated"]:
-        type_sources = signature_type_sources(signature, "SHA")
+        type_sources = dict.fromkeys(signature_categories(signature), "SHA")
     elif category := clamav_category(av_status, antivirus.get("signature") or ""):
         type_sources[category] = "AV"
     elif inner_signature or installer_match:
         matched = inner_signature or installer_match[1]
-        type_sources = signature_type_sources(matched, "ZIP_SHA" if inner_signature else "INSTALLER_SHA")
+        type_sources = dict.fromkeys(signature_categories(matched), "ZIP_SHA" if inner_signature else "INSTALLER_SHA")
 
     if signature and not signature["simulated"] and signature["type"] == ZIP_BOMB_TYPE and av_status == "skipped":
         verdicts = ["known_zip_bomb"]
@@ -414,8 +425,9 @@ def make_review_request(context):
             "required": ["behavior_explanation"],
             "additionalProperties": False,
         }
-    types = sorted(context.type_sources)
-    if not context.known_zip_bomb:
+    catalog_types = context.catalog_types
+    types = [catalog_types[0]] if catalog_types else sorted(context.type_sources)
+    if not catalog_types and not context.known_zip_bomb:
         types.append("unknown")
     properties = {
         "verdict": {"type": "string", "enum": context.verdicts},
@@ -443,6 +455,8 @@ def make_review_request(context):
     if context.capabilities:
         data["possible_capabilities"] = context.capabilities
     type_instruction = "Chọn malware_type theo type_evidence nếu có căn cứ, nếu thiếu chọn unknown. "
+    if catalog_types:
+        type_instruction = "SHA-256 đã xác định loại của đúng mẫu. Giữ giá trị malware_type cố định trong schema và giải thích căn cứ chính. "
     limit_instruction = "" if context.fixed_limit else "missing_information viết lại review_limit bằng một câu. "
     capability_instruction = (
         "capability_evidence chọn một mục trong possible_capabilities. Đó là khả năng của tệp, "
@@ -544,7 +558,10 @@ def validate_review(report, context):
             "secondary_evidence": "none", "capability_evidence": "ANDROID_CODE",
         }
     verdict = report["verdict"]
-    category = report[context.type_field]
+    catalog_types = context.catalog_types
+    category = report.get(context.type_field, "unknown") if catalog_types else report[context.type_field]
+    if catalog_types and category == "unknown":
+        category = catalog_types[0]
     supporting = report["supporting_evidence"]
     secondary = report["secondary_evidence"]
     if verdict not in context.verdicts:
@@ -581,6 +598,8 @@ def validate_review(report, context):
         "evidence_ids": list(dict.fromkeys(cited)),
         "supporting_evidence": supporting,
     }
+    if catalog_types:
+        review["malware_types"] = list(catalog_types)
     if installer_context:
         review["installer_context"] = installer_context
     capability = report.get("capability_evidence")

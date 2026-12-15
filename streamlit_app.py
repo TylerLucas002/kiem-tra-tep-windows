@@ -14,7 +14,7 @@ import streamlit as st
 
 from antivirus import fetch_eicar
 from behaviors import CANONICAL_NAMES, PLAIN_INDICATORS, import_call_sites
-from llm_review import MALWARE_TYPE_LABELS, VERDICT_LABELS
+from llm_review import MALWARE_TYPE_LABELS, VERDICT_LABELS, signature_categories
 from python_password_flow import password_flow_note
 from release_provenance import OCCT_DOCS, occt_purpose
 from sample_review import SAMPLE_NAME, WAIT_SECONDS, prepare_demo_runtime, start_sample_review
@@ -218,6 +218,12 @@ def plain_text(text):
     return text
 
 
+def render_catalog_types(categories):
+    labels = " · ".join(MALWARE_TYPE_LABELS[category] for category in categories if category in MALWARE_TYPE_LABELS)
+    if labels:
+        st.text(f"Loại theo SHA-256 — {labels}")
+
+
 def render_explanation(result, *, scan_level=None):
     report = result.get("report") or {}
     zip_index = report.get("zip_member_index")
@@ -235,11 +241,10 @@ def render_explanation(result, *, scan_level=None):
     if zip_index:
         member = result["zip_members"][zip_index - 1]
         st.text(f"Tệp AI đề nghị kiểm tra — {member['name']} ({zip_member_location(result, zip_index)})")
-    signature = result.get("signature") or {}
-    family = MALWARE_FAMILIES.get(signature.get("family")) if not signature.get("simulated") else None
+    catalog_types = signature_categories(result.get("signature") or {}) or report.get("malware_types")
     category = report.get("malware_type")
-    if family:
-        st.text(f"Loại theo mẫu đã biết — {family.plain_type}")
+    if catalog_types:
+        render_catalog_types(catalog_types)
     elif category and category != "unknown" and category in MALWARE_TYPE_LABELS:
         st.text(f"Loại được nhận diện — {MALWARE_TYPE_LABELS[category]}")
     capability = report.get("capability") or apk.get("capability") or (result.get("python") or {}).get("capability") or occt_purpose(result)
@@ -495,7 +500,10 @@ def render_details(filename, result):
                 st.text(f"Tệp trong bộ cài gắn với bằng chứng AI — {result['installer']['members'][index - 1]['name']}")
         if simulated := report.get("simulated_type"):
             st.text(f"Loại mô phỏng — {MALWARE_TYPE_LABELS[simulated]}")
-        elif report.get("malware_type") in MALWARE_TYPE_LABELS and report["malware_type"] != "unknown":
+        elif (
+            not report.get("malware_types") and report.get("malware_type") in MALWARE_TYPE_LABELS
+            and report["malware_type"] != "unknown"
+        ):
             st.text(f"Loại nghi ngờ — {MALWARE_TYPE_LABELS[report['malware_type']]}")
         st.text("Mã bằng chứng — " + ", ".join(report["evidence_ids"]))
         if capability_source := report.get("capability_evidence"):
@@ -683,8 +691,9 @@ def render_published_lookup():
                     )
                 render_explanation(result)
             else:
+                render_catalog_types(signature_categories(entry))
                 st.write(info.description)
-                st.caption("Đây là kết quả tìm một dấu vân tay đã biết trong danh sách.")
+                st.caption("Đã đối chiếu SHA-256 công khai của mẫu.")
             if source := entry["source"]:
                 st.link_button("Đọc cảnh báo gốc", source)
         else:

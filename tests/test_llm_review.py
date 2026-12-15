@@ -133,6 +133,12 @@ class TestReviewGrounding(unittest.TestCase):
                 self.assertTrue(match["source"])
                 context = review_context(signature=match)
                 self.assertEqual(context.type_sources, dict.fromkeys(categories, "SHA"))
+                _, schema = make_review_request(context)
+                primary = MALWARE_FAMILIES[family].category.casefold()
+                self.assertEqual(schema["properties"]["malware_type"]["enum"], [primary])
+                recovered = validate_review(proposed_review("malware_likely", "SHA"), context)
+                self.assertEqual(recovered["malware_type"], primary)
+                self.assertEqual(set(recovered["malware_types"]), categories)
                 for category in categories:
                     report = validate_review(proposed_review("malware_likely", "SHA", category), context)
                     self.assertIn("SHA", report["evidence_ids"])
