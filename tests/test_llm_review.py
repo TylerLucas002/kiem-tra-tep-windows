@@ -115,7 +115,7 @@ class TestReviewGrounding(unittest.TestCase):
         self.assertEqual(adware.type_sources, {"adware": "AV"})
         self.assertEqual(adware.verdicts, ["suspicious"])
 
-    def test_published_hashes_ground_all_nine_categories(self):
+    def test_published_hashes_ground_all_ten_requested_categories(self):
         expected = {
             "Sality": {"virus"}, "Mirai.B": {"worm", "botnet"}, "Emotet": {"trojan"}, "Akira": {"ransomware"},
             "Agent Tesla": {"spyware", "keylogger"}, "Kyle and Stan (trình tải Windows)": {"adware"},
