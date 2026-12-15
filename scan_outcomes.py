@@ -185,6 +185,8 @@ def scan_summary(result):
     if verdict == "test_sample":
         return "info", "Đã kiểm tra tệp thử", "Đây là mẫu lành dùng để minh họa.", ""
     if apk.get("status") == "completed":
+        if apk.get("resource_overlay"):
+            return "success", "Chưa thấy dấu hiệu mã độc", apk["detail"], "Chỉ cài ứng dụng từ nguồn bạn tin cậy."
         return "success", "Chưa thấy dấu hiệu mã độc", "Đã quét tệp và đọc thêm quyền, mã Android.", "Chỉ cài ứng dụng từ nguồn bạn tin cậy."
     if pdf.get("status") == "completed":
         return "success", "Chưa thấy dấu hiệu mã độc", pdf["detail"], "Chỉ mở tệp từ nguồn bạn tin cậy."

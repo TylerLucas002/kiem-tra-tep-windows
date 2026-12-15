@@ -310,6 +310,8 @@ def evidence_context(result):
             finding_sources = {"ANDROID"}
             if apk.get("reset_from_button"):
                 limit = "Đã đọc đường gọi từ nút được bấm. Chưa quan sát ứng dụng khi chạy, nên chưa biết lệnh có thực thi thành công."
+            elif apk.get("resource_overlay"):
+                limit = "Chưa xác minh nguồn phát hành hoặc quan sát tác động khi Android áp dụng tài nguyên."
             else:
                 limit = "Chưa quan sát ứng dụng khi chạy trên Android. Quyền và tham chiếu chỉ cho biết chức năng có thể có."
         elif result.get("source_language"):

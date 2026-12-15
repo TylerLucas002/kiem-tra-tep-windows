@@ -46,6 +46,9 @@ APP_STORE_RELEASES = {
 }
 MANIFEST = "AndroidManifest.xml"
 DEX_FILENAME = re.compile(r"classes(?:[2-9]|[1-9][0-9]+)?\.dex")
+OVERLAY_METADATA = {MANIFEST, "resources.arsc", "stamp-cert-sha256", "META-INF/MANIFEST.MF"}
+OVERLAY_SIGNATURE = re.compile(r"META-INF/[A-Za-z0-9_-]+\.(?:SF|RSA|DSA|EC)")
+OVERLAY_RESOURCE = re.compile(r"res/(?!raw(?:-|/))(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\.(?:xml|png|webp|jpe?g|gif|ttf|otf)")
 READ_ERRORS = (BadZipFile, OSError, EOFError, InflateError, RuntimeError, ValueError, NotImplementedError)
 API_REFERENCES = {
     b"Landroid/telephony/SmsManager;": {
@@ -165,7 +168,39 @@ def manifest_metadata(data):
         node.get(ANDROID + "permission") == PERMISSION_PREFIX + "BIND_ACCESSIBILITY_SERVICE"
         for node in root.findall("./application/service")
     )
-    return package, permissions, accessibility
+    return package, permissions, accessibility, overlay_target(root)
+
+
+def overlay_target(root):
+    overlays = root.findall("overlay")
+    apps = root.findall("application")
+    if len(overlays) != 1 or len(apps) != 1 or any(
+        element.tag not in {"uses-sdk", "overlay", "application"} for element in root
+    ):
+        return None
+    app = apps[0]
+    target = overlays[0].get(ANDROID + "targetPackage", "")
+    if (
+        len(app) == len(overlays[0]) == 0 and app.get(ANDROID + "hasCode") == "false"
+        and app.attrib.keys() <= {ANDROID + attr for attr in ("hasCode", "label", "extractNativeLibs")}
+        and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.]{0,254}", target)
+    ):
+        return target
+    return None
+
+
+def resource_overlay_layout(entries):
+    files = [entry for entry in entries if not entry.is_dir()]
+    names = [entry.filename for entry in files]
+    if "resources.arsc" not in names or len(names) != len(set(names)):
+        return False
+    if any(entry.flag_bits & 1 for entry in files):
+        return False
+    return all(
+        all(part not in {".", ".."} for part in name.split("/"))
+        and (name in OVERLAY_METADATA or OVERLAY_SIGNATURE.fullmatch(name) or OVERLAY_RESOURCE.fullmatch(name))
+        for name in names
+    )
 
 
 def dex_references(data, *, deadline=None):
@@ -294,6 +329,7 @@ def inspect_apk_entries(archive):
     package = None
     permissions = []
     accessibility = False
+    declared_overlay = None
     references = set()
     checked = []
     remaining = MAX_DEX_TOTAL_BYTES
@@ -309,7 +345,9 @@ def inspect_apk_entries(archive):
     native_entries = [entry for entry in entries if entry.filename.startswith("lib/") and entry.filename.endswith(".so")]
     if len(manifests) == 1:
         try:
-            package, permissions, accessibility = manifest_metadata(read_member(archive, manifests[0], MAX_MANIFEST_BYTES))
+            package, permissions, accessibility, declared_overlay = manifest_metadata(
+                read_member(archive, manifests[0], MAX_MANIFEST_BYTES),
+            )
         except (*READ_ERRORS, ParseError, StructError, IndexError, KeyError, AttributeError):
             pass
     # A duplicate filename makes its contents ambiguous to an APK reader.
@@ -374,9 +412,14 @@ def inspect_apk_entries(archive):
     native_files, native_warnings = inspect_native_libraries(archive, native_entries)
     warnings.extend(native_warnings)
     native_incomplete = len(native_files) < len(native_entries)
-    complete = bool(package and checked and len(checked) == len(dex_entries) and not calls_limited)
+    overlay = None
+    if declared_overlay and not dex_entries and not native_entries and resource_overlay_layout(entries):
+        overlay = declared_overlay
+    complete = bool(package and (checked or overlay) and len(checked) == len(dex_entries) and not calls_limited)
     detail = f"Đã đọc {len(permissions)} quyền khai báo" if package else "Chưa đọc được bảng quyền"
     detail += f" và tra tham chiếu trong {len(checked)}/{len(dex_entries)} tệp mã DEX."
+    if overlay:
+        detail = "Đã đọc khai báo gói cập nhật tài nguyên Android. Gói không có mã DEX hoặc thư viện .so để đọc."
     if complete and not warnings:
         detail += " Chưa khớp quy tắc cảnh báo APK."
     if calls_limited:
@@ -385,13 +428,15 @@ def inspect_apk_entries(archive):
         detail += f" Đã đọc cấu trúc ELF và bảng hàm của {len(native_files)}/{len(native_entries)} thư viện .so."
         if native_incomplete:
             detail += " Một số thư viện vượt phạm vi đọc hoặc không phân tích được."
-    if not dex_entries:
+    if not dex_entries and not overlay:
         detail += " Gói này không có tệp mã DEX ở thư mục gốc."
     fact = detail
     if groups_text:
         fact += f" Nhóm quyền khai báo gồm {groups_text}."
     capabilities = [description for names, description in REFERENCE_SUMMARIES if names & references]
     capability = next(iter(warnings or capabilities), None)
+    if overlay:
+        capability = "Gói này thay đổi tài nguyên như hình ảnh hoặc bố cục của ứng dụng Android đích."
     if reset_from_button and not warnings:
         capability = "Ứng dụng có chức năng đặt lại dữ liệu sau khi người dùng bấm nút."
     if capabilities:
@@ -407,6 +452,7 @@ def inspect_apk_entries(archive):
         "incomplete": not complete or native_incomplete or calls_limited or (exec_limited and "Runtime.exec" in references),
         "detail": detail, "fact": fact,
         "package": package, "permissions": permissions, "permission_groups": groups, "accessibility": accessibility,
+        "resource_overlay": overlay,
         "dex_files": checked, "dex_total": len(dex_entries), "references": sorted(references),
         "native_count": len(native_entries), "native_files": native_files, "warnings": warnings, "capability": capability,
         "exec_calls": exec_details, "exec_summary": exec_summary, "reset_from_button": reset_from_button,

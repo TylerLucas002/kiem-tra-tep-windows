@@ -175,7 +175,7 @@ class ApkScanTests(TestCase):
                 apk.writestr("classes.dex", dex_with_reference(b"Llocal/Demo;", b"inspect"))
                 apk.writestr("lib/arm64-v8a/bad.so", b"ptrace\0process_vm_writev\0")
                 apk.writestr("lib/arm64-v8a/fixture.so", pair)
-            with patch("apk_scan.manifest_metadata", return_value=("test.fixture", [], False)):
+            with patch("apk_scan.manifest_metadata", return_value=("test.fixture", [], False, None)):
                 result = inspect_apk(path)
         self.assertEqual(result["status"], "suspicious")
         self.assertTrue(result["incomplete"])
@@ -202,11 +202,11 @@ class ApkScanTests(TestCase):
             path = folder / "sample.apk"
             path.write_bytes(archive.getvalue())
             example = {"SmsManager.sendTextMessage": [{"class": "test.fixture", "method": "fixture", "offset": "0x4"}]}
-            with patch("apk_scan.manifest_metadata", return_value=("test.fixture", [PERMISSION_PREFIX + "SEND_SMS"], False)):
+            with patch("apk_scan.manifest_metadata", return_value=("test.fixture", [PERMISSION_PREFIX + "SEND_SMS"], False, None)):
                 reference_only = inspect_apk(path)
                 with patch("apk_scan.scan_sensitive_calls", side_effect=[({}, False), (example, False)]):
                     android = inspect_apk(path)
-            with patch("apk_scan.manifest_metadata", return_value=("test.fixture", [PERMISSION_PREFIX + "INTERNET"], False)):
+            with patch("apk_scan.manifest_metadata", return_value=("test.fixture", [PERMISSION_PREFIX + "INTERNET"], False, None)):
                 no_match = inspect_apk(path)
             av = {"engine": "ClamAV", "status": "clear", "signature": None, "database_checked_at": None}
             with (
@@ -252,13 +252,53 @@ class ApkScanTests(TestCase):
         self.assertFalse(list(android_findings(permissions[:-1], False, {}, exec_calls=exec_calls)))
         self.assertFalse(list(android_findings(permissions, False, {}, exec_calls=exec_calls, reset_from_button=True)))
 
+    def test_resource_overlay_requires_a_manifest_without_code_and_a_resource_only_layout(self):
+        manifest = (
+            '<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="test.overlay">'
+            '<overlay android:targetPackage="android"/>'
+            '<application android:hasCode="false"/>'
+            '</manifest>'
+        )
+        cases = [
+            (manifest, {}, "completed"),
+            (manifest.replace('android:hasCode="false"', 'android:hasCode="true"'), {}, "partial"),
+            (manifest.replace('<overlay android:targetPackage="android"/>', ""), {}, "partial"),
+            (manifest.replace("</manifest>", '<uses-permission android:name="android.permission.INTERNET"/></manifest>'), {}, "partial"),
+            (manifest.replace('<application android:hasCode="false"/>',
+                              '<application android:hasCode="false"><receiver android:name=".Test"/></application>'), {}, "partial"),
+            (manifest, {"classes.dex": b"unreadable DEX"}, "partial"),
+            (manifest, {"assets/control.dat": b"test"}, "partial"),
+            (manifest, {"res/raw/control.xml": b"test"}, "partial"),
+            (manifest, {"lib/arm64-v8a/control.so": b"test"}, "partial"),
+        ]
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "sample.apk"
+            for xml, additional, expected in cases:
+                with self.subTest(xml=xml, files=list(additional)):
+                    with ZipFile(path, "w") as apk:
+                        apk.writestr("AndroidManifest.xml", bytes((3, 0, 8, 0)))
+                        apk.writestr("resources.arsc", b"fixture")
+                        apk.writestr("res/drawable/icon.png", b"fixture")
+                        for name, content in additional.items():
+                            apk.writestr(name, content)
+                    with patch("apk_scan.get_manifest", return_value=xml):
+                        result = inspect_apk(path)
+                    self.assertEqual(result["status"], expected)
+                    if expected == "completed":
+                        self.assertFalse(result["incomplete"])
+                        self.assertEqual(result["resource_overlay"], "android")
+                        self.assertIn("tài nguyên Android", result["detail"])
+                    else:
+                        self.assertTrue(result["incomplete"])
+                        self.assertIsNone(result["resource_overlay"])
+
     def test_unread_dex_remains_partial(self):
         with TemporaryDirectory() as directory:
             path = Path(directory) / "sample.apk"
             with ZipFile(path, "w") as apk:
                 apk.writestr("AndroidManifest.xml", b"fixture")
                 apk.writestr("classes.dex", b"malformed")
-            with patch("apk_scan.manifest_metadata", return_value=("test.fixture", [], False)):
+            with patch("apk_scan.manifest_metadata", return_value=("test.fixture", [], False, None)):
                 android = inspect_apk(path)
         self.assertEqual(android["status"], "partial")
         self.assertIn("0/1", android["detail"])
