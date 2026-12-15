@@ -13,7 +13,7 @@ import subprocess
 import sys
 import tempfile
 from threading import Lock
-from time import monotonic
+from time import monotonic, time
 from urllib.request import Request, urlopen
 
 from mcp import ClientSession, StdioServerParameters
@@ -24,6 +24,7 @@ from android_vm_report import ANDROID_RUN_LABEL, load_android_run
 from antivirus import prepare_clamav, scan_antivirus, select_database
 from apk_scan import APK_SCAN_SECONDS, APP_STORE_RELEASES, apk_installation_context
 from behaviors import ghidra_indicators, installer_signature_match, observations, warning_reasons, zip_known_signature
+from cape_sandbox import CAPE_SOURCE, poll_report, submit_exe
 from cloud_model import REVIEW_TOKENS, run_model
 from installer_scan import scan_installer
 from llm_review import (
@@ -372,7 +373,7 @@ def stage_upload(source, sample):
     return size, digest.hexdigest()
 
 
-def check_upload(data, api_key="", ollama_url="", db_path=DB_PATH, progress=None, *, verify_publisher=True, filename=""):
+def check_upload(data, api_key="", ollama_url="", db_path=DB_PATH, progress=None, *, verify_publisher=True, filename="", cape_config=None):
     source = BytesIO(data) if isinstance(data, bytes) else data
     with tempfile.TemporaryDirectory(prefix="scan-upload-") as directory:
         try:
@@ -388,7 +389,7 @@ def check_upload(data, api_key="", ollama_url="", db_path=DB_PATH, progress=None
             return {"status": "unavailable", "error": "Chưa chuẩn bị được tệp để quét. Hãy thử lại sau."}
         return scan_staged_file(
             sample, size, digest, looks_like_pe, api_key, ollama_url, db_path, progress,
-            verify_publisher=verify_publisher, filename=filename,
+            verify_publisher=verify_publisher, filename=filename, cape_config=cape_config,
         )
 
 
@@ -627,9 +628,35 @@ def known_zip_bomb_result(signature, size=None):
     return result
 
 
+def finish_cape_scan(result, config, api_key="", ollama_url=""):
+    pending = result["cape"]
+    if pending["status"] != "pending":
+        return result
+    cape = poll_report(config, pending, result["sha256"])
+    if cape["status"] == "pending":
+        return result
+    timings = dict(result["timing_seconds"])
+    wait = round(max(0, time() - pending["submitted"]), 2)
+    timings["cape"] = round(timings.get("cape", 0) + wait, 2)
+    timings["total"] = round(timings["total"] + wait, 2)
+    updated = {**result, "cape": cape, "timing_seconds": timings}
+    if cape["status"] in {"suspicious", "completed"}:
+        observation = {"id": "CAPE", "label": CAPE_SOURCE, "detail": cape["detail"]}
+        updated["evidence"] = [*result["evidence"], observation]
+    # Reuse the static assessment on disconnect. Older pending records have
+    # no initial assessment and still need one.
+    if cape["status"] in {"suspicious", "completed"} or not result.get("report"):
+        started = monotonic()
+        updated["report"], updated["report_notice"] = generate_report(updated, api_key, ollama_url)
+        elapsed = monotonic() - started
+        timings["llm"] = round(timings.get("llm", 0) + elapsed, 2)
+        timings["total"] = round(timings["total"] + elapsed, 2)
+    return updated
+
+
 def scan_staged_file(
     sample, size, digest, looks_like_pe, api_key="", ollama_url="", db_path=DB_PATH, progress=None,
-    *, verify_publisher=True, filename="",
+    *, verify_publisher=True, filename="", cape_config=None,
 ):
     started = monotonic()
     if progress:
@@ -808,12 +835,27 @@ def scan_staged_file(
         for row in provenance_rows(result)
         if row["status"] in {"verified", "suspicious"}
     )
+    # Static review is independent of the optional sandbox, even during a job.
     if progress:
         progress("AI đang xem bằng chứng để đưa ra nhận định…")
     report_started = monotonic()
     draft_options = {"apk_draft": apk_draft} if apk_draft else {}
     result["report"], result["report_notice"] = generate_report(result, api_key, ollama_url, **draft_options)
     timings["llm"] = round(timings.get("llm", 0) + monotonic() - report_started, 2)
+    # Only the outer, verified PE of a direct upload is eligible. Never send
+    # bundled demos, a known detection, a trusted release or an archive member.
+    if (result["bits"] and filename.lower().endswith(".exe") and verify_publisher
+            and status == "no_match" and not lookup_notice and not result.get("sandbox")
+            and digest not in {DEMO_SHA256, WINDOWS_DEMO_SHA256, EXE_REVIEW_DEMO_SHA256}
+            and not verified_release(result)):
+        if cape_config is None:
+            result["cape"] = {"status": "skipped", "detail": "Chỉ quét tĩnh. Web chưa kết nối máy ảo CAPE."}
+        else:
+            if progress:
+                progress("Đang kiểm tra máy ảo Windows có sẵn sàng không…")
+            probe_started = monotonic()
+            result["cape"] = submit_exe(cape_config, sample)
+            timings["cape"] = round(monotonic() - probe_started, 2)
     timings["total"] = round(monotonic() - started, 2)
     result["timing_seconds"] = timings
     return result

@@ -1,6 +1,7 @@
 from android_vm_report import ANDROID_RUN_LABEL
 from antivirus import CLAMAV_LIMIT_REASONS, ENGINE_MESSAGES
 from apk_scan import APK_SOURCE
+from cape_sandbox import CAPE_LIMIT, CAPE_SOURCE
 from behaviors import (
     DEBUG_NETWORK_LAUNCH_INDICATOR, DOWNLOAD_LAUNCH_INDICATOR, FORGE_SOURCE, PROCESS_INDICATOR,
     SECTION_INDICATOR, YARA_SOURCE, focused_ghidra_detail, installer_signature_match, zip_apk_warnings,
@@ -22,6 +23,7 @@ CHECK_LABELS = {
     "unknown": "Chưa có dữ liệu",
     "verified": "Đã xác minh",
     "no_report": "Chưa có báo cáo",
+    "pending": "Đang chờ",
 }
 LIMITED_CHECKS = {"partial", "failure", "timeout", "limited", "unknown", "no_report"}
 AV_REASON = {
@@ -127,6 +129,8 @@ def scan_summary(result):
         return "error", "Phát hiện tệp nguy hiểm trong bộ cài", f"{name} khớp mẫu {member_signature['family']} đã biết.", "Đừng mở tệp."
     if status == "pua":
         return "warning", "Ứng dụng cần xem xét", antivirus_detail(antivirus), "Khoan mở. Hãy kiểm tra nguồn tải."
+    if (cape := result.get("cape")) and cape["status"] == "suspicious":
+        return "warning", "Có dấu hiệu đáng ngờ", cape["detail"], "Khoan mở tệp."
     if signature and signature["simulated"]:
         if signature["type"] == "Trojan":
             return "info", "Mô phỏng Trojan", "Đây là tệp lành dùng để minh họa cảnh báo.", ""
@@ -264,8 +268,10 @@ def review_evidence(result):
         primary = next((code for code in ("ANDROID", "PYTHON") if code in cited), None)
     codes = dict.fromkeys((primary, "AV", *cited))
     rows = []
+    if (cape := result.get("cape")) and cape["status"] in {"completed", "suspicious"}:
+        rows.append((CAPE_SOURCE, cape["detail"]))
     for code in codes:
-        if code not in cited:
+        if code not in cited or code == "CAPE":
             continue
         if code == "AV":
             if av_detail:
@@ -316,6 +322,11 @@ def script_review_limit(result):
 def review_gap(result):
     antivirus = result.get("antivirus") or {}
     signature = result.get("signature") or {}
+    if cape := result.get("cape"):
+        if cape["status"] in {"completed", "suspicious"}:
+            return CAPE_LIMIT
+        if cape["status"] == "pending":
+            return "Chưa có báo cáo hành vi. AI mới xem bằng chứng tĩnh."
     if (result.get("report") or {}).get("installer_context"):
         return "Chưa quan sát DLL khi chạy để xác minh dữ liệu bàn phím có được thu thập và gửi đi hay không."
     if antivirus.get("status") == "test" or signature.get("simulated"):
@@ -578,6 +589,11 @@ def scan_rows(result):
     sandbox = result.get("sandbox") or {}
     if sandbox.get("kind") in {"demo", "windows_vm_demo"}:
         rows.append({"source": "Hành vi sandbox", "status": sandbox["status"], "detail": sandbox["detail"]})
+    if cape := result.get("cape"):
+        rows.append({
+            "source": CAPE_SOURCE, "status": cape["status"], "detail": cape["detail"],
+            "optional": True, "incomplete": cape.get("incomplete", False),
+        })
     if run := result.get("android_run"):
         rows.append({"source": ANDROID_RUN_LABEL, "status": run["status"], "detail": run["environment"]})
     return rows
@@ -586,5 +602,5 @@ def scan_rows(result):
 def coverage_notes(result, *, rows=None):
     return [
         f"{row['source']} · {row['detail']}" for row in (scan_rows(result) if rows is None else rows)
-        if row["status"] in LIMITED_CHECKS or row.get("incomplete")
+        if (row["status"] in LIMITED_CHECKS and not row.get("optional")) or row.get("incomplete")
     ]

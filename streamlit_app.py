@@ -8,22 +8,23 @@ import re
 import secrets
 import sqlite3
 import string
-from time import monotonic
+from time import monotonic, time
 
 import streamlit as st
 
 from antivirus import fetch_eicar
 from behaviors import CANONICAL_NAMES, PLAIN_INDICATORS, import_call_sites
+from cape_sandbox import CapeConfig, POLL_SECONDS
 from llm_review import MALWARE_TYPE_LABELS, VERDICT_LABELS, signature_categories
 from python_password_flow import password_flow_note
 from release_provenance import OCCT_DOCS, occt_purpose
 from sample_review import SAMPLE_NAME, WAIT_SECONDS, prepare_demo_runtime, start_sample_review
 from sandbox_demo import DEMO_FILE
 from scan_limits import MAX_UPLOAD_BYTES, MAX_UPLOAD_MB, UPLOAD_PART_BYTES
-from scan_outcomes import CHECK_LABELS, LIMITED_CHECKS, detection_answer, review_evidence, review_gap, scan_rows, scan_summary
-from scan_service import check_upload, generate_report, known_zip_bomb_result, scan_staged_file
+from scan_outcomes import CHECK_LABELS, coverage_notes, detection_answer, review_evidence, review_gap, scan_rows, scan_summary
+from scan_service import check_upload, finish_cape_scan, generate_report, known_zip_bomb_result, scan_staged_file
 from signatures import FAMILY_DEMOS, MALWARE_FAMILIES, TROJAN_DEMO_FILE, ZIP_BOMB_TYPE
-from storage import list_scans, load_scan, local_scan_record, lookup_signature, prepare_store, published_zip_bomb, save_scan
+from storage import list_scans, load_scan, local_scan_record, lookup_signature, prepare_store, published_zip_bomb, save_cape_result, save_scan
 from upload_parts import UploadParts, read_part
 from windows_demo_actions import WindowsDemoActions, WindowsDemoError
 from windows_vm_report import WINDOWS_DEMO_FILE
@@ -101,6 +102,7 @@ def configured_key(name):
 
 def clear_result():
     st.session_state.pop("scan_result", None)
+    st.session_state.pop("scan_id", None)
     st.session_state.pop("sample_review", None)
     st.session_state.pop("sample_review_notice", None)
 
@@ -164,7 +166,10 @@ def run_scan(data, filename, visitor):
     with st.spinner("Đang quét tệp…", show_time=True):
         options = scan_options()
         if isinstance(data, UploadParts):
-            result = scan_staged_file(data.path, data.size, data.digest.hexdigest(), data.looks_like_pe, filename=filename, **options)
+            result = scan_staged_file(
+                data.path, data.size, data.digest.hexdigest(), data.looks_like_pe,
+                filename=filename, cape_config=CapeConfig.from_settings(configured_key), **options,
+            )
         else:
             result = check_upload(data, filename=filename, **options)
     remember_scan(filename, result, visitor)
@@ -173,7 +178,7 @@ def run_scan(data, filename, visitor):
 def remember_scan(filename, result, visitor):
     st.session_state["scan_result"] = (filename, result)
     try:
-        save_scan(visitor, filename, result)
+        st.session_state["scan_id"] = save_scan(visitor, filename, result)
     except (sqlite3.Error, OSError):
         st.warning("Chưa lưu được vào lịch sử. Bạn vẫn có thể tải kết quả.")
 
@@ -236,6 +241,8 @@ def render_explanation(result, *, scan_level=None):
         if verdict == "inconclusive" and scan_level == "success":
             label = "Chưa có dấu hiệu bổ sung ngoài kết quả bộ quét."
         st.text(f"AI nhận định — {label}")
+        if report.get("supporting_evidence") == "CAPE":
+            st.caption("AI dựa vào báo cáo của máy ảo Windows cho đúng tệp này.")
         if verdict == "no_signs" and (apk.get("installation") or {}).get("source") and (explanation := report.get("explanation")):
             st.text(plain_text(explanation))
     if zip_index:
@@ -297,7 +304,7 @@ def render_details(filename, result):
             "clamav": "ClamAV", "yara_sha256": "YARA và Forge Core", "android": "Đọc APK",
             "zip_android": "Đọc APK trong ZIP",
             "installer": "Tệp trong bộ cài", "ghidra": "Ghidra qua MCP", "python": "Đọc mã Python", "pdf": "Đọc hành động PDF",
-            "llm": "AI", "total": "Tổng",
+            "cape": "Chờ CAPE", "llm": "AI", "total": "Tổng",
         }
         if "zip_members" in result:
             labels["yara_sha256"] += " và đối chiếu tệp trong ZIP"
@@ -537,7 +544,7 @@ def render_check_table(result):
     if result.get("antivirus", {}).get("status") == "skipped":
         rows.sort(key=lambda row: row["source"] != "Chữ ký SHA-256")
     flagged = sum(row["status"] in {"detected", "suspicious"} for row in rows)
-    limited = sum(row["status"] in LIMITED_CHECKS or row.get("incomplete", False) for row in rows)
+    limited = len(coverage_notes(result, rows=rows))
     body = "".join(
         f'<tr><th scope="row">{escape(row["source"])}</th>'
         f'<td><span class="scan-tag scan-{row["status"]}">{escape(CHECK_LABELS[row["status"]])}</span></td>'
@@ -564,7 +571,33 @@ def render_sandbox(result):
         st.link_button("Xem lần chạy trên máy ảo Windows", run_url)
 
 
-def render_result(filename, result):
+@st.fragment(run_every=f"{POLL_SECONDS}s")
+def poll_cape(filename, result, scan_id):
+    pending = result["cape"]
+    st.caption(pending["detail"])
+    if time() - pending["submitted"] < POLL_SECONDS:
+        return
+    with st.spinner("Đang kiểm tra báo cáo máy ảo và cập nhật nhận định…"):
+        updated = finish_cape_scan(result, CapeConfig.from_settings(configured_key), **scan_options())
+    if updated is result:
+        return
+    visitor = st.session_state["visitor"]
+    try:
+        if scan_id is not None and not save_cape_result(visitor, scan_id, updated):
+            if saved := load_scan(visitor, scan_id):
+                updated = saved[1]
+    except (sqlite3.Error, OSError):
+        st.session_state["recent_scan_notice"] = "Chưa lưu được kết quả hành vi. Bạn có thể tải bản sao bên dưới."
+        st.session_state["scan_id"] = scan_id
+        st.session_state["scan_result"] = (filename, updated)
+        st.session_state["return_to_scan"] = True
+        st.rerun()
+    if st.session_state.get("scan_id") == scan_id:
+        st.session_state["scan_result"] = (filename, updated)
+    st.rerun()
+
+
+def render_result(filename, result, scan_id=None):
     result = local_scan_record(result)
     level, title, reason = detection_answer(result)
     with st.container(border=True, key="result_card", gap="small"):
@@ -576,6 +609,11 @@ def render_result(filename, result):
             alerts[level](title)
             if reason:
                 st.text(plain_text(reason))
+        if cape := result.get("cape"):
+            if cape["status"] == "pending":
+                poll_cape(filename, result, scan_id)
+            elif cape["status"] not in {"completed", "suspicious"}:
+                st.caption(cape["detail"])
         if result["status"] != "unavailable":
             with st.expander("Xem AI và bằng chứng"), st.container(key="explanation_card", gap="small"):
                 render_explanation(result, scan_level=level)
@@ -705,6 +743,8 @@ def render_published_lookup():
 def render_scan(visitor):
     with st.container(border=True, key="upload_card", gap="small"):
         st.write("Chọn tệp để quét tự động.")
+        if CapeConfig.from_settings(configured_key):
+            st.caption("Khi máy ảo sẵn sàng, web gửi nguyên tệp EXE lạ đến CAPE của nhóm để quan sát hành vi.")
         UPLOAD(
             key="large_uploader",
             data={"maxSize": MAX_UPLOAD_BYTES, "partSize": UPLOAD_PART_BYTES, "receipt": st.session_state.get("large_receipt")},
@@ -758,7 +798,7 @@ def render_scan(visitor):
         elif "sample_review" in st.session_state:
             poll_sample_review(visitor)
         if saved := st.session_state.get("scan_result"):
-            render_result(*saved)
+            render_result(*saved, scan_id=st.session_state.get("scan_id"))
 
 
 def scan_time_label(row):
@@ -773,7 +813,10 @@ def render_scan_guide():
         "**Đọc thêm.** Ghidra xem mã Windows. Web cũng đọc quyền của APK và kiểm tra tệp bên trong ZIP.\n\n"
         "**Giải thích.** AI tóm tắt những gì tìm thấy và cho biết còn thiếu căn cứ gì."
     )
-    st.caption("Web chỉ đọc tệp khi quét.")
+    if CapeConfig.from_settings(configured_key):
+        st.caption("Khi CAPE ngoại tuyến, web vẫn quét tĩnh và AI giải thích kết quả.")
+    else:
+        st.caption("Web chỉ đọc tệp khi quét.")
 
 
 def open_recent_scan(scan_id):
@@ -781,6 +824,7 @@ def open_recent_scan(scan_id):
         if saved := load_scan(st.session_state["visitor"], scan_id):
             clear_result()
             st.session_state["scan_result"] = saved
+            st.session_state["scan_id"] = scan_id
             return
     except (sqlite3.Error, OSError):
         pass
@@ -825,7 +869,7 @@ def render_history(visitor):
         )
         try:
             if saved := load_scan(visitor, selected):
-                render_result(*saved)
+                render_result(*saved, scan_id=selected)
         except (sqlite3.Error, OSError):
             st.warning("Chưa mở được kết quả này.")
     else:
@@ -860,9 +904,11 @@ visitor = st.session_state["visitor"]
 with st.container(key="page_intro"):
     with st.container(key="app_brand", gap="small"):
         st.title(APP_TITLE, icon=":material/verified_user:", anchor=False)
+    if st.session_state.pop("return_to_scan", False):
+        st.session_state["page_view"] = "Kiểm tra tệp"
     view = st.segmented_control(
         "Chọn trang", ["Kiểm tra tệp", "Lịch sử"],
-        default="Kiểm tra tệp", required=True, label_visibility="collapsed", width="stretch",
+        default="Kiểm tra tệp", required=True, label_visibility="collapsed", width="stretch", key="page_view",
     )
 if view == "Kiểm tra tệp":
     with st.container(key="scan_layout"):

@@ -4,6 +4,7 @@ import re
 
 from apk_scan import APK_SOURCE
 from behaviors import API_BEHAVIORS, FORGE_SOURCE, PLAIN_INDICATORS, YARA_SOURCE, installer_signature_match, zip_known_signature
+from cape_sandbox import CAPE_LIMIT
 from pdf_scan import PDF_SCOPE, PDF_SOURCE
 from python_scan import PYTHON_SOURCE
 from release_provenance import occt_purpose, verified_release
@@ -120,7 +121,7 @@ class ReviewContext:
             or "ANDROID" in self.facts
             or "ANDROID_RUN" in self.facts
             or "PYTHON" in self.facts or "SCRIPT" in self.facts or "INSTALLER" in self.facts
-            or "SANDBOX" in self.finding_sources
+            or "SANDBOX" in self.finding_sources or "CAPE" in self.facts
             or (self.verdicts == ["suspicious"] and self.finding_sources == {"AV"})
         )
 
@@ -160,6 +161,9 @@ def evidence_context(result):
             capabilities["PYTHON_CODE"] = python_capability
     coverage = coverage_notes(result) if "pe_state" in result else []
     sandbox = result.get("sandbox") or {}
+    cape = result.get("cape") or {}
+    if cape.get("status") not in {"completed", "suspicious"}:
+        facts.pop("CAPE", None)
     demo_kind = sandbox.get("kind")
     sandbox_demo = demo_kind in {"demo", "windows_vm_demo"} and sandbox.get("status") == "completed"
     if sandbox_demo:
@@ -342,6 +346,14 @@ def evidence_context(result):
         finding_sources = {"AV"}
         limit = "Cần có kết quả quét đầy đủ để đánh giá thêm."
 
+    if "CAPE" in facts:
+        limit = CAPE_LIMIT
+        if cape["status"] == "suspicious":
+            verdicts = ["suspicious", "inconclusive"]
+            finding_sources = {"CAPE"}
+        elif finding_sources in ({"AV"}, {"INSTALLER"}) and av_status != "pua":
+            finding_sources = {"CAPE"}
+            verdicts = ["inconclusive"] if coverage else ["no_signs", "inconclusive"]
     if scan_timed_out:
         limit += " ClamAV hết thời gian nên tệp chưa được quét đầy đủ."
     if encrypted_content:
@@ -349,7 +361,7 @@ def evidence_context(result):
 
     # Keep the context compact and describe what Ghidra observed without arbitrary strings from the file.
     for item in result["evidence"]:
-        if item["id"] in facts.keys() - {"AV", "GHIDRA", "PE", "SHA", "ZIP_SHA", "INSTALLER", "INSTALLER_SHA", "CERT", "WINGET", "SANDBOX", "ANDROID", "ANDROID_RUN", "PYTHON", "SCRIPT", "PDF"} - flags.keys():
+        if item["id"] in facts.keys() - {"AV", "GHIDRA", "PE", "SHA", "ZIP_SHA", "INSTALLER", "INSTALLER_SHA", "CERT", "WINGET", "SANDBOX", "CAPE", "ANDROID", "ANDROID_RUN", "PYTHON", "SCRIPT", "PDF"} - flags.keys():
             facts[item["id"]] += " Nguồn quan sát — " + item["label"].split(" · ", 1)[-1] + "."
     return ReviewContext(
         facts, capabilities, verdicts, finding_sources, type_sources, limit, trojan_demo, verified_origin,
@@ -460,7 +472,7 @@ def make_review_request(context):
     limit_instruction = "" if context.fixed_limit else "missing_information viết lại review_limit bằng một câu. "
     capability_instruction = (
         "capability_evidence chọn một mục trong possible_capabilities. Đó là khả năng của tệp, "
-        "dữ liệu hành vi đã quan sát chỉ có trong SANDBOX. "
+        "chỉ CAPE hoặc SANDBOX cung cấp hành vi đã quan sát trong máy ảo Windows. "
         if context.capabilities else ""
     )
     explanation_instruction = (
@@ -481,6 +493,16 @@ def make_review_request(context):
             "chọn unknown chỉ khi danh sách type_evidence trống. verdict vẫn là test_sample cho tệp lành. "
         )
     decision_instruction = "Chọn verdict phù hợp nhất. Khi có FLAG là dấu hiệu bất thường nhưng chưa xác nhận mã độc, ưu tiên suspicious. "
+    if "CAPE" in context.facts:
+        decision_instruction += (
+            "CAPE mô tả một lần chạy Windows cách ly. Phân biệt thao tác đã ghi nhận với khả năng trong mã. "
+            "Việc ghi tệp thông thường chưa chứng minh mã độc. Chỉ giải thích cảnh báo có trong dữ liệu. "
+        )
+        if context.finding_sources == {"CAPE"} and "suspicious" in context.verdicts:
+            decision_instruction += (
+                "Khi CAPE ghi nhận cảnh báo mức 3 trở lên, ưu tiên suspicious và dẫn cảnh báo trong explanation. "
+                "Mức này chỉ có nghĩa cần kiểm tra thêm, chưa xác nhận mã độc. "
+            )
     if context.confirmed_release:
         decision_instruction = (
             "Chọn no_signs và WINGET. Chữ ký số xác minh bên ký, SHA-256 xác minh tệp trùng bản bộ cài trên WinGet, "
@@ -575,6 +597,8 @@ def validate_review(report, context):
         cited.extend(("CERT", "WINGET"))
     if "SANDBOX" in context.facts and not context.known_zip_bomb:
         cited.append("SANDBOX")
+    if "CAPE" in context.facts and "CAPE" not in cited:
+        cited.append("CAPE")
     assessment_sources = ("CERT", "WINGET", "AV", *cited) if context.confirmed_release else tuple(cited)
     installer_context = context.installer_contexts.get(supporting)
     if installer_context and "CERT" in context.facts:

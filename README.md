@@ -80,6 +80,26 @@ GROQ_API_KEY = "DAN_KHOA_CUA_EM_VAO_DAY"
 
 Để bật nút **Chạy mẫu trên Windows**, thêm `GITHUB_WINDOWS_DEMO_TOKEN` vào **Manage app → Settings → Secrets**. Dùng fine-grained token chỉ cấp quyền **Actions: Read and write** cho repo này. Web gửi yêu cầu chạy workflow trên nhánh `main`, nhận báo cáo theo mã lượt chạy và có khoảng nghỉ giữa hai lần bấm. [Quyền của API chạy workflow](https://docs.github.com/en/rest/actions/workflows#create-a-workflow-dispatch-event)
 
+### Quan sát EXE bằng CAPE riêng (tùy chọn)
+
+Mặc định web chỉ quét tĩnh tệp lạ. CAPE cần máy chủ có máy ảo Windows cách ly. Muốn quét hành vi khi laptop tắt, máy chủ đó phải chạy độc lập với laptop. [Kiến trúc CAPE](https://capev2.readthedocs.io/en/latest/introduction/what.html)
+
+Trên máy chủ do nhóm quản lý, chặn truy cập Internet và mạng nội bộ từ máy ảo, bật đường mạng `drop`, khôi phục máy ảo sạch sau mỗi lượt. Chặn các dịch vụ tra cứu bên ngoài từ hệ thống phân tích, tắt `[virustotal]` và `[detections] virustotal` trong cấu hình xử lý CAPE. Chỉ xác nhận `CAPE_OFFLINE` sau khi quản trị viên đã kiểm tra cả máy chủ lẫn máy ảo. Web kiểm tra đường mạng trong báo cáo và phụ thuộc vào quản trị viên để xác nhận chính sách mạng của máy chủ. [Cấu hình xử lý của CAPE](https://github.com/kevoreilly/CAPEv2/blob/master/conf/default/processing.conf.default)
+
+Tài khoản API cần quyền xem danh sách máy ảo (`machines/list/`), gửi tệp, xem trạng thái và tải báo cáo của lượt quét. Bật `litereport` với `keys_to_copy = info target signatures debug` và `behavior_keys_to_copy = processtree summary`. Dùng một địa chỉ HTTPS riêng, giới hạn lượt gửi ở máy chủ. Web gửi toàn bộ EXE đủ điều kiện dưới tên `sample.exe`. Máy chủ CAPE quản lý thời gian lưu bản sao. [API CAPE](https://capev2.readthedocs.io/en/latest/usage/api.html)
+
+Đặt các giá trị sau trong Secrets của Streamlit. Địa chỉ gốc không bao gồm `/apiv2`.
+
+```toml
+CAPE_URL = "https://cape.example.org"
+CAPE_TOKEN = ""
+CAPE_OFFLINE = false
+```
+
+Web quét tĩnh và gọi AI trước. Với EXE lạ tải trực tiếp, khi đã bật CAPE, web hỏi xem có máy ảo Windows rảnh hay không. Nếu không kết nối được hoặc máy ảo bận, web bỏ qua bước này và không xếp tệp vào hàng đợi. Khi mất kết nối sau khi gửi, web giữ kết quả tĩnh, ghi rõ tình trạng và không tự gửi lại tệp.
+
+Khi CAPE đã nhận tệp, web kiểm tra trạng thái mỗi 20 giây trong lúc mở kết quả và chờ tối đa 4 phút. Web đối chiếu mã lượt chạy, SHA-256 và chế độ mạng trước khi cập nhật nhận định của AI. AI chỉ nhận dữ liệu tổng hợp, gồm số thao tác theo đường dẫn, thay đổi cấu hình, dịch vụ và số cảnh báo CAPE có mức độ từ 3 trở lên. Ngưỡng này dùng để nhắc kiểm tra thêm.
+
 ## Chạy trên Windows
 
 Ghidra 12.2 và JDK 25 cần có sẵn. Dùng `PE_GHIDRA_HOME` nếu Ghidra nằm ngoài `Downloads/ghidra_12.2_PUBLIC`. Đưa `clamscan` vào `PATH` và đặt `PE_CLAM_DB` trỏ tới thư mục dữ liệu chính thức do FreshClam cập nhật. Có thể dùng Ollama local để thử luồng báo cáo.

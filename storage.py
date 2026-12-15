@@ -117,6 +117,17 @@ def list_scans(visitor, path=DB_PATH):
         )]
 
 
+def save_cape_result(visitor, scan_id, result, path=DB_PATH):
+    # A reopened tab can finish polling the same job. Only replace its pending record once.
+    with database(path) as db:
+        cursor = db.execute(
+            "UPDATE scan_record SET payload = ? WHERE visitor = ? AND id = ? "
+            "AND json_extract(payload, '$.cape.status') = 'pending' AND json_extract(payload, '$.sha256') = ?",
+            (json.dumps(result, ensure_ascii=False), visitor, scan_id, result["sha256"]),
+        )
+        return cursor.rowcount == 1
+
+
 def load_scan(visitor, scan_id, path=DB_PATH):
     with database(path) as db:
         row = db.execute("SELECT filename, payload FROM scan_record WHERE visitor = ? AND id = ?", (visitor, scan_id)).fetchone()
