@@ -1,6 +1,6 @@
 from zipfile import BadZipFile, ZipFile
 
-from scan_limits import MAX_CLAMAV_SCAN_MB, MIB
+from core.scan_limits import MAX_CLAMAV_SCAN_MB, MIB
 
 
 MAX_ZIP_METADATA_BYTES = 512 * 1024

@@ -10,8 +10,8 @@ import subprocess
 import time
 from urllib.request import urlopen
 
-from clamd_runtime import clamd
-from scan_limits import (
+from scanners.clamd_runtime import clamd
+from core.scan_limits import (
     CLAMAV_EXTENDED_FILES, CLAMAV_EXTENDED_SCAN_MB, CLAMAV_EXTENDED_SCAN_SECONDS, CLAMAV_SCAN_SECONDS,
     MAX_CLAMAV_FILES, MAX_CLAMAV_SCAN_MB, MAX_UPLOAD_MB,
 )

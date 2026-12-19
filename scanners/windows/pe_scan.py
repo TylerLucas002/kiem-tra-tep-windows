@@ -5,8 +5,8 @@ import sys
 
 import pefile
 
-from behaviors import MONITORED_APIS, PROCESS_INDICATOR, SECTION_INDICATOR
-from scan_limits import MAX_PE_ANALYSIS_BYTES, MAX_PE_ANALYSIS_MB, MAX_PE_HEADER_BYTES, MAX_UPLOAD_BYTES, MIB
+from core.behaviors import MONITORED_APIS, PROCESS_INDICATOR, SECTION_INDICATOR
+from core.scan_limits import MAX_PE_ANALYSIS_BYTES, MAX_PE_ANALYSIS_MB, MAX_PE_HEADER_BYTES, MAX_UPLOAD_BYTES, MIB
 
 IMPORT_LIMIT = 120
 DEBUG_IMPORTS = {"isdebuggerpresent", "checkremotedebuggerpresent"}

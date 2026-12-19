@@ -1,8 +1,8 @@
 from unittest import TestCase
 
-from behaviors import DEBUG_NETWORK_LAUNCH_INDICATOR, SECTION_INDICATOR, ghidra_indicators, observations
-from scan_outcomes import detection_answer, review_evidence, review_gap, scan_rows, scan_summary
-from signatures import ZIP_BOMB_TYPE
+from core.behaviors import DEBUG_NETWORK_LAUNCH_INDICATOR, SECTION_INDICATOR, ghidra_indicators, observations
+from core.scan_outcomes import detection_answer, review_evidence, review_gap, scan_rows, scan_summary
+from database.signatures import ZIP_BOMB_TYPE
 
 
 class ScanSummaryTests(TestCase):

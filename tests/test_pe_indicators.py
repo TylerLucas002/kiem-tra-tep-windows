@@ -2,7 +2,7 @@ from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import Mock
 
-from pe_scan import inspect_dense_entry
+from scanners.windows.pe_scan import inspect_dense_entry
 
 
 class PEIndicatorTests(TestCase):

@@ -1,7 +1,7 @@
 from unittest import TestCase
 
-from dex_click import clicked_label, reset_message
-from llm_review import evidence_context, validate_review
+from scanners.android.dex_click import clicked_label, reset_message
+from ai.llm_review import evidence_context, validate_review
 
 
 class DexClickTests(TestCase):

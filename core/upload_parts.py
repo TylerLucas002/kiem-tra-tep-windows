@@ -5,7 +5,7 @@ import re
 from tempfile import TemporaryDirectory
 import zlib
 
-from scan_limits import MAX_UPLOAD_BYTES, UPLOAD_PART_BYTES
+from core.scan_limits import MAX_UPLOAD_BYTES, UPLOAD_PART_BYTES
 
 
 def read_part(packet):

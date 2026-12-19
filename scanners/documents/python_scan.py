@@ -10,9 +10,9 @@ from tokenize import detect_encoding
 
 if __name__ == "__main__" and sys.flags.isolated:
     # Only load the analysis module from the trusted application directory.
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from python_password_flow import trace_passwords
+from scanners.documents.python_password_flow import trace_passwords
 
 
 PYTHON_SOURCE = "Đọc mã Python"

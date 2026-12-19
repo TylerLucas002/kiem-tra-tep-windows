@@ -1,18 +1,18 @@
-from android_vm_report import ANDROID_RUN_LABEL
-from antivirus import CLAMAV_LIMIT_REASONS, ENGINE_MESSAGES
-from apk_scan import APK_SOURCE
-from cape_sandbox import CAPE_LIMIT, CAPE_SOURCE
-from behaviors import (
+from scanners.android.android_vm_report import ANDROID_RUN_LABEL
+from scanners.antivirus import CLAMAV_LIMIT_REASONS, ENGINE_MESSAGES
+from scanners.android.apk_scan import APK_SOURCE
+from plugins.cape_sandbox import CAPE_LIMIT, CAPE_SOURCE
+from core.behaviors import (
     DEBUG_NETWORK_LAUNCH_INDICATOR, DOWNLOAD_LAUNCH_INDICATOR, FORGE_SOURCE, PROCESS_INDICATOR,
     SECTION_INDICATOR, YARA_SOURCE, focused_ghidra_detail, installer_signature_match, zip_apk_warnings,
     zip_ghidra_warnings, zip_known_signature,
 )
-from pdf_scan import PDF_SOURCE
-from python_scan import PYTHON_SOURCE
-from release_provenance import occt_purpose
-from scan_limits import MAX_CLAMAV_FILES, MAX_CLAMAV_SCAN_MB, MAX_PE_ANALYSIS_MB, MAX_UPLOAD_MB
-from signatures import ZIP_BOMB_TYPE
-from zip_labels import format_zip_member_detail
+from scanners.documents.pdf_scan import PDF_SOURCE
+from scanners.documents.python_scan import PYTHON_SOURCE
+from scanners.windows.release_provenance import occt_purpose
+from core.scan_limits import MAX_CLAMAV_FILES, MAX_CLAMAV_SCAN_MB, MAX_PE_ANALYSIS_MB, MAX_UPLOAD_MB
+from database.signatures import ZIP_BOMB_TYPE
+from scanners.archives.zip_labels import format_zip_member_detail
 
 
 CHECK_LABELS = {

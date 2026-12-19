@@ -4,7 +4,7 @@ import unittest
 from unittest.mock import patch
 import zlib
 
-from upload_parts import UploadParts, decode_part, read_part
+from core.upload_parts import UploadParts, decode_part, read_part
 
 
 UPLOAD_ID = "a" * 32
@@ -21,7 +21,7 @@ class UploadPartsTests(unittest.TestCase):
         last = b"xyz"
         upload = UploadParts(UPLOAD_ID, 1027, "example.exe")
         self.addCleanup(upload.close)
-        with patch("upload_parts.UPLOAD_PART_BYTES", 1024):
+        with patch("core.upload_parts.UPLOAD_PART_BYTES", 1024):
             for packet in (part(0, first, encoding="deflate"), part(0, first, encoding="deflate"), part(1024, last)):
                 _, size, offset = read_part(packet)
                 upload.append(packet, size, offset)
@@ -35,7 +35,7 @@ class UploadPartsTests(unittest.TestCase):
     def test_rejects_out_of_order_and_wrong_length_parts(self):
         upload = UploadParts(UPLOAD_ID, 1027, "example.bin")
         self.addCleanup(upload.close)
-        with patch("upload_parts.UPLOAD_PART_BYTES", 1024):
+        with patch("core.upload_parts.UPLOAD_PART_BYTES", 1024):
             with self.assertRaises(ValueError):
                 upload.append(part(1024, b"xyz"), 1027, 1024)
             with self.assertRaises(ValueError):

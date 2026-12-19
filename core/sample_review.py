@@ -1,19 +1,19 @@
 from concurrent.futures import ThreadPoolExecutor
 import logging
-from pathlib import Path
 import platform
 from threading import Lock
 from time import monotonic
 
-from cloud_model import prepare_model
-from ghidra_runtime import find_runtime
-from scan_service import check_upload, start_clamav_preload
-from yara_forge import start_preload as start_forge_preload
+from ai.cloud_model import prepare_model
+from plugins.ghidra_runtime import find_runtime
+from core.paths import SAMPLES_DIR
+from core.scan_service import check_upload, start_clamav_preload
+from scanners.yara_forge import start_preload as start_forge_preload
 
 
 SAMPLE_NAME = "demo_can_kiem_tra.exe"
 WAIT_SECONDS = 75
-FILE = Path(__file__).resolve().parent / "samples" / SAMPLE_NAME
+FILE = SAMPLES_DIR / SAMPLE_NAME
 logger = logging.getLogger(__name__)
 executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="sample-review")
 runtime_executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="demo-runtime")

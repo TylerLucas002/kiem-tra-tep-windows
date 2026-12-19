@@ -3,8 +3,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 
-from android_vm_report import ANDROID_SAMPLE_SHA256, load_android_run
-from llm_review import evidence_context
+from scanners.android.android_vm_report import ANDROID_SAMPLE_SHA256, load_android_run
+from ai.llm_review import evidence_context
 
 
 class AndroidVmReportTests(TestCase):

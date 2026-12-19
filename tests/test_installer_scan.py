@@ -10,16 +10,17 @@ import pefile
 import yara
 import zstandard
 
-from behaviors import KEYBOARD_HTTP_RULE, YARA_SOURCE, installer_finding_context
-from installer_scan import EPIC_FOOTER, TarReader, scan_installer, scan_member
-from llm_review import evidence_context
-from scan_outcomes import detection_answer, review_evidence
-from scan_service import HERE, check_upload
-from yara_forge import ForgeScan
+from core.behaviors import KEYBOARD_HTTP_RULE, YARA_SOURCE, installer_finding_context
+from scanners.windows.installer_scan import EPIC_FOOTER, TarReader, scan_installer, scan_member
+from ai.llm_review import evidence_context
+from core.scan_outcomes import detection_answer, review_evidence
+from core.paths import SAMPLES_DIR
+from core.scan_service import check_upload
+from scanners.yara_forge import ForgeScan
 
 
 def make_installer(entries):
-    original = (HERE / "samples" / "hello.exe").read_bytes()
+    original = (SAMPLES_DIR / "hello.exe").read_bytes()
     with pefile.PE(data=original, fast_load=True) as pe:
         end = pe.get_overlay_data_start_offset() or len(original)
     buffer = BytesIO()
@@ -60,10 +61,10 @@ class InstallerScanTests(TestCase):
 
     def test_forge_allows_more_time_only_for_large_members_and_respects_the_deadline(self):
         with (
-            patch("installer_scan.monotonic", return_value=100),
-            patch("installer_scan.LARGE_FILE_SCAN_BYTES", 4),
-            patch("installer_scan.VERY_LARGE_FORGE_MEMBER_BYTES", 8),
-            patch("installer_scan.match_content", return_value=[]),
+            patch("scanners.windows.installer_scan.monotonic", return_value=100),
+            patch("scanners.windows.installer_scan.LARGE_FILE_SCAN_BYTES", 4),
+            patch("scanners.windows.installer_scan.VERY_LARGE_FORGE_MEMBER_BYTES", 8),
+            patch("scanners.windows.installer_scan.match_content", return_value=[]),
         ):
             for size, remaining, timeout in ((2, 28, 2), (7, 28, 8), (8, 28, 14), (8, 4, 4)):
                 with self.subTest(size=size, remaining=remaining):
@@ -84,12 +85,12 @@ class InstallerScanTests(TestCase):
         engine = {"engine": "ClamAV", "status": "clear", "signature": None}
         with (
             TemporaryDirectory() as directory,
-            patch("yara_scan.compiled_rules", return_value=local),
-            patch("installer_scan.start_scan", return_value=ForgeScan(forge)),
-            patch("scan_service.scan_antivirus", return_value=engine),
-            patch("scan_service.read_ghidra", return_value=(None, None)),
-            patch("scan_service.generate_report", return_value=(None, None)),
-            patch.dict("yara_scan.RULE_DETAILS", {"Installer_Test": "Dấu hiệu vô hại dùng cho bài kiểm thử."}),
+            patch("scanners.yara_scan.compiled_rules", return_value=local),
+            patch("scanners.windows.installer_scan.start_scan", return_value=ForgeScan(forge)),
+            patch("core.scan_service.scan_antivirus", return_value=engine),
+            patch("core.scan_service.read_ghidra", return_value=(None, None)),
+            patch("core.scan_service.generate_report", return_value=(None, None)),
+            patch.dict("scanners.yara_scan.RULE_DETAILS", {"Installer_Test": "Dấu hiệu vô hại dùng cho bài kiểm thử."}),
         ):
             result = check_upload(BytesIO(data), db_path=Path(directory) / "scan.sqlite3", verify_publisher=False)
         installer = result["installer"]
@@ -105,8 +106,8 @@ class InstallerScanTests(TestCase):
         data = make_installer([("first.txt", b"hello"), ("second.txt", b"world")])
         with (
             TemporaryDirectory() as directory,
-            patch("installer_scan.MAX_TAR_BYTES", 1024 + 512 + 1),
-            patch("installer_scan.lookup_signatures", return_value={}),
+            patch("scanners.windows.installer_scan.MAX_TAR_BYTES", 1024 + 512 + 1),
+            patch("scanners.windows.installer_scan.lookup_signatures", return_value={}),
         ):
             sample = Path(directory) / "installer.exe"
             sample.write_bytes(data)

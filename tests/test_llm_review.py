@@ -4,12 +4,12 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from antivirus import ENGINE_MESSAGES
-from behaviors import FORGE_SOURCE, SECTION_INDICATOR, ghidra_indicators, observations
-from llm_review import evidence_context, make_compact_review_request, make_review_request, validate_review
-from scan_service import generate_report
-from signatures import MALWARE_FAMILIES, TROJAN_DEMO_LABEL
-from storage import lookup_signatures, prepare_store
+from scanners.antivirus import ENGINE_MESSAGES
+from core.behaviors import FORGE_SOURCE, SECTION_INDICATOR, ghidra_indicators, observations
+from ai.llm_review import evidence_context, make_compact_review_request, make_review_request, validate_review
+from core.scan_service import generate_report
+from database.signatures import MALWARE_FAMILIES, TROJAN_DEMO_LABEL
+from database.storage import lookup_signatures, prepare_store
 
 
 def review_context(status="clear", alert=None, signature=None, indicator=False, ghidra=None):
@@ -169,7 +169,7 @@ class TestReviewGrounding(unittest.TestCase):
         context = evidence_context(result)
         _, schema = make_compact_review_request(context)
         self.assertEqual(schema["required"], ["verdict", "supporting_evidence"])
-        with patch("scan_service.request_review_model", return_value=(
+        with patch("core.scan_service.request_review_model", return_value=(
             {"verdict": "suspicious", "supporting_evidence": "FLAG1"}, "compact-test",
         )) as model:
             review, notice = generate_report(result, "")
@@ -180,7 +180,7 @@ class TestReviewGrounding(unittest.TestCase):
         self.assertIn("Khớp quy tắc thử EICAR", review["assessment"])
         self.assertIn("bị khóa", review["missing_information"])
 
-        with patch("scan_service.request_review_model", side_effect=[
+        with patch("core.scan_service.request_review_model", side_effect=[
             ({"verdict": "suspicious", "supporting_evidence": "FLAG99"}, "compact-test"),
             (proposed_review("suspicious", "FLAG1"), "main-test"),
         ]) as model:
@@ -202,7 +202,7 @@ class TestReviewGrounding(unittest.TestCase):
         response = {
             "verdict": "suspicious", "supporting_evidence": "FLAG1", "secondary_evidence": "GHIDRA",
         }
-        with patch("scan_service.request_review_model", return_value=(response, "main-test")) as model:
+        with patch("core.scan_service.request_review_model", return_value=(response, "main-test")) as model:
             review, notice = generate_report(result, "")
         self.assertIsNone(notice)
         self.assertFalse(model.call_args.kwargs["small_model"])

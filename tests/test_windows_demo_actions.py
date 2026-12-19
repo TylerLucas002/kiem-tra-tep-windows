@@ -4,9 +4,9 @@ from unittest import TestCase
 from unittest.mock import patch
 from zipfile import ZipFile
 
-from llm_review import evidence_context, make_review_request, validate_review
-from windows_demo_actions import ARTIFACT, REPORT_FILE, WindowsDemoActions, WindowsDemoError
-from windows_vm_report import REPORT_PATH
+from ai.llm_review import evidence_context, make_review_request, validate_review
+from plugins.windows_demo_actions import ARTIFACT, REPORT_FILE, WindowsDemoActions, WindowsDemoError
+from scanners.windows.windows_vm_report import REPORT_PATH
 
 
 class WindowsDemoTests(TestCase):

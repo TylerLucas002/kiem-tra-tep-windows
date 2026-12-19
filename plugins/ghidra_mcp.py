@@ -5,8 +5,8 @@ import sys
 
 from mcp.server.fastmcp import FastMCP
 
-from ghidra_runtime import GhidraImageLimit, analyze_pe, analyze_pe_batch
-from scan_limits import MAX_PE_ANALYSIS_BYTES, MAX_UPLOAD_BYTES, MAX_ZIP_PE_FILES
+from plugins.ghidra_runtime import GhidraImageLimit, analyze_pe, analyze_pe_batch
+from core.scan_limits import MAX_PE_ANALYSIS_BYTES, MAX_UPLOAD_BYTES, MAX_ZIP_PE_FILES
 
 server = FastMCP("Ghidra PE Evidence")
 

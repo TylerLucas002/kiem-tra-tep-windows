@@ -3,7 +3,7 @@ import re
 from struct import error as StructError, unpack_from
 from time import monotonic
 
-from dex_exec import (
+from scanners.android.dex_exec import (
     FOG_OWNER, INVOKES, FogLiteral, decoded_command, instructions, jump_targets, registers,
 )
 

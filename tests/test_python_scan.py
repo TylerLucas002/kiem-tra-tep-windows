@@ -3,12 +3,12 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
 
-from llm_review import evidence_context
-from python_password_flow import password_flow_note
-from python_scan import MAX_SOURCE_BYTES, scan_python, source_language
-from scan_outcomes import detection_answer, review_gap
-from scan_service import check_upload
-from yara_scan import match_content
+from ai.llm_review import evidence_context
+from scanners.documents.python_password_flow import password_flow_note
+from scanners.documents.python_scan import MAX_SOURCE_BYTES, scan_python, source_language
+from core.scan_outcomes import detection_answer, review_gap
+from core.scan_service import check_upload
+from scanners.yara_scan import match_content
 
 
 class PythonScanTests(TestCase):
@@ -76,8 +76,8 @@ requests.post('https://example.invalid', data=body['note'])
         data = b"from getpass import getpass as prompt\nfrom urllib.request import Request\nprompt()\nRequest('https://example.invalid')\n"
         with (
             TemporaryDirectory() as directory,
-            patch("scan_service.scan_with_clamav", return_value=({"status": "clear", "signature": None}, {})),
-            patch("scan_service.generate_report", return_value=(None, "")),
+            patch("core.scan_service.scan_with_clamav", return_value=({"status": "clear", "signature": None}, {})),
+            patch("core.scan_service.generate_report", return_value=(None, "")),
         ):
             result = check_upload(data, db_path=Path(directory) / "entries.sqlite3", filename="fixture.py")
         self.assertEqual(result["python"]["status"], "completed")

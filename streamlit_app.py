@@ -3,7 +3,6 @@ from html import escape
 import json
 import logging
 import os
-from pathlib import Path
 import re
 import secrets
 import sqlite3
@@ -12,25 +11,25 @@ from time import monotonic, time
 
 import streamlit as st
 
-from antivirus import fetch_eicar
-from behaviors import CANONICAL_NAMES, PLAIN_INDICATORS, import_call_sites
-from cape_sandbox import CapeConfig, POLL_SECONDS
-from llm_review import MALWARE_TYPE_LABELS, VERDICT_LABELS, signature_categories
-from python_password_flow import password_flow_note
-from release_provenance import OCCT_DOCS, occt_purpose
-from sample_review import SAMPLE_NAME, WAIT_SECONDS, prepare_demo_runtime, start_sample_review
-from sandbox_demo import DEMO_FILE
-from scan_limits import MAX_UPLOAD_BYTES, MAX_UPLOAD_MB, UPLOAD_PART_BYTES
-from scan_outcomes import CHECK_LABELS, coverage_notes, detection_answer, review_evidence, review_gap, scan_rows, scan_summary
-from scan_service import check_upload, finish_cape_scan, generate_report, known_zip_bomb_result, scan_staged_file
-from signatures import FAMILY_DEMOS, MALWARE_FAMILIES, TROJAN_DEMO_FILE, ZIP_BOMB_TYPE
-from storage import list_scans, load_scan, local_scan_record, lookup_signature, prepare_store, published_zip_bomb, save_cape_result, save_scan
-from upload_parts import UploadParts, read_part
-from windows_demo_actions import WindowsDemoActions, WindowsDemoError
-from windows_vm_report import WINDOWS_DEMO_FILE
-from zip_labels import format_zip_member_detail, zip_member_location
+from scanners.antivirus import fetch_eicar
+from core.paths import ASSETS_DIR, SAMPLES_DIR
+from core.behaviors import CANONICAL_NAMES, PLAIN_INDICATORS, import_call_sites
+from plugins.cape_sandbox import CapeConfig, POLL_SECONDS
+from ai.llm_review import MALWARE_TYPE_LABELS, VERDICT_LABELS, signature_categories
+from scanners.documents.python_password_flow import password_flow_note
+from scanners.windows.release_provenance import OCCT_DOCS, occt_purpose
+from core.sample_review import SAMPLE_NAME, WAIT_SECONDS, prepare_demo_runtime, start_sample_review
+from plugins.sandbox_demo import DEMO_FILE
+from core.scan_limits import MAX_UPLOAD_BYTES, MAX_UPLOAD_MB, UPLOAD_PART_BYTES
+from core.scan_outcomes import CHECK_LABELS, coverage_notes, detection_answer, review_evidence, review_gap, scan_rows, scan_summary
+from core.scan_service import check_upload, finish_cape_scan, generate_report, known_zip_bomb_result, scan_staged_file
+from database.signatures import FAMILY_DEMOS, MALWARE_FAMILIES, TROJAN_DEMO_FILE, ZIP_BOMB_TYPE
+from database.storage import list_scans, load_scan, local_scan_record, lookup_signature, prepare_store, published_zip_bomb, save_cape_result, save_scan
+from core.upload_parts import UploadParts, read_part
+from plugins.windows_demo_actions import WindowsDemoActions, WindowsDemoError
+from scanners.windows.windows_vm_report import WINDOWS_DEMO_FILE
+from scanners.archives.zip_labels import format_zip_member_detail, zip_member_location
 
-HERE = Path(__file__).resolve().parent
 logger = logging.getLogger(__name__)
 APP_TITLE = "Kiểm tra tệp virus"
 QUICK_SAMPLES = {
@@ -86,7 +85,7 @@ UPLOAD = st.components.v2.component(
         .limit { color: #4a6259; }
         p:empty { display: none; }
         [hidden] { display: none !important; }""",
-    js=(HERE / "large_upload.js").read_text(encoding="utf-8"),
+    js=(ASSETS_DIR / "large_upload.js").read_text(encoding="utf-8"),
 )
 
 
@@ -631,7 +630,7 @@ def choose_sample(samples, key, *, extras=False):
     selected = st.button("Quét mẫu", key=f"{key}_scan", type="secondary" if extras else "primary", width="stretch")
     if extras:
         st.download_button(
-            "Tải tệp mẫu", (HERE / "samples" / filename).read_bytes(),
+            "Tải tệp mẫu", (SAMPLES_DIR / filename).read_bytes(),
             file_name=filename, mime="application/octet-stream",
             on_click="ignore", key=f"{key}_download", width="stretch",
         )
@@ -786,7 +785,7 @@ def render_scan(visitor):
                 except (OSError, ValueError):
                     st.error("Chưa tải được mẫu kiểm thử. Hãy thử lại sau.")
             else:
-                run_scan((HERE / "samples" / filename).read_bytes(), filename, visitor)
+                run_scan((SAMPLES_DIR / filename).read_bytes(), filename, visitor)
         if notice := st.session_state.pop("recent_scan_notice", None):
             st.warning(notice)
         if notice := st.session_state.get("sample_review_notice"):
@@ -899,7 +898,7 @@ if "visitor" not in st.session_state:
     st.session_state["visitor"] = secrets.token_hex(24)
     options = scan_options()
     prepare_demo_runtime(use_cpu_model=not (options["api_key"] or options["ollama_url"]))
-st.html(HERE / "upload_ui.html", unsafe_allow_javascript=True)
+st.html(ASSETS_DIR / "upload_ui.html", unsafe_allow_javascript=True)
 visitor = st.session_state["visitor"]
 with st.container(key="page_intro"):
     with st.container(key="app_brand", gap="small"):

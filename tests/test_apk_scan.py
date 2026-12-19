@@ -7,13 +7,13 @@ from unittest import TestCase
 from unittest.mock import Mock, patch
 from zipfile import ZipFile
 
-from apk_scan import (
+from scanners.android.apk_scan import (
     APK_SOURCE, INSTALL_COMMIT, INSTALL_PERMISSION, PERMISSION_PREFIX, android_findings,
     apk_installation_context, dex_references, inspect_apk, native_features,
 )
-from llm_review import evidence_context, make_review_request, validate_review
-from scan_outcomes import detection_answer, review_evidence, scan_rows, scan_summary
-from scan_service import check_upload
+from ai.llm_review import evidence_context, make_review_request, validate_review
+from core.scan_outcomes import detection_answer, review_evidence, scan_rows, scan_summary
+from core.scan_service import check_upload
 
 
 def dex_with_reference(owner, name):
@@ -62,7 +62,7 @@ class ApkScanTests(TestCase):
         site = {"dex": "classes.dex", "class": "fixture.Installer", "method": "install", "offset": "0x4"}
         apk = {"package": "fixture.store", "permissions": [INSTALL_PERMISSION], "sensitive_calls": {INSTALL_COMMIT: [site]}}
         reference = {"a" * 64: ("fixture.store", "Fixture 1", "https://example.org/release")}
-        with patch("apk_scan.APP_STORE_RELEASES", reference):
+        with patch("scanners.android.apk_scan.APP_STORE_RELEASES", reference):
             self.assertFalse(list(android_findings(apk["permissions"], False, apk["sensitive_calls"])))
             self.assertIn("chức năng bình thường", apk_installation_context(apk, "a" * 64)["detail"])
             self.assertNotIn("source", apk_installation_context(apk, "b" * 64))
@@ -85,11 +85,11 @@ class ApkScanTests(TestCase):
         av = {"engine": "ClamAV", "status": "clear", "signature": None, "database_checked_at": None}
         with (
             TemporaryDirectory() as directory,
-            patch("apk_scan.APP_STORE_RELEASES", reference),
-            patch("scan_service.scan_antivirus", return_value=av),
-            patch("scan_service.scan_with_yara", return_value=yara),
-            patch("scan_service.generate_report", return_value=(None, None)),
-            patch("scan_service.read_apk", side_effect=[dict(apk), {**apk, "status": "suspicious", "warnings": ["Cảnh báo ELF độc lập."]}]),
+            patch("scanners.android.apk_scan.APP_STORE_RELEASES", reference),
+            patch("core.scan_service.scan_antivirus", return_value=av),
+            patch("core.scan_service.scan_with_yara", return_value=yara),
+            patch("core.scan_service.generate_report", return_value=(None, None)),
+            patch("core.scan_service.read_apk", side_effect=[dict(apk), {**apk, "status": "suspicious", "warnings": ["Cảnh báo ELF độc lập."]}]),
         ):
             db = Path(directory) / "scan.sqlite"
             allowed = check_upload(data, db_path=db)
@@ -147,13 +147,13 @@ class ApkScanTests(TestCase):
 
         with (
             TemporaryDirectory() as directory,
-            patch("apk_scan.APP_STORE_RELEASES", reference),
-            patch("scan_service.APP_STORE_RELEASES", reference),
-            patch("scan_service.clamav_preload", preload),
-            patch("scan_service.scan_antivirus", side_effect=scan),
-            patch("scan_service.scan_with_yara", return_value={"status": "clear"}),
-            patch("scan_service.read_apk", return_value=dict(apk)),
-            patch("scan_service.request_review_model", side_effect=model),
+            patch("scanners.android.apk_scan.APP_STORE_RELEASES", reference),
+            patch("core.scan_service.APP_STORE_RELEASES", reference),
+            patch("core.scan_service.clamav_preload", preload),
+            patch("core.scan_service.scan_antivirus", side_effect=scan),
+            patch("core.scan_service.scan_with_yara", return_value={"status": "clear"}),
+            patch("core.scan_service.read_apk", return_value=dict(apk)),
+            patch("core.scan_service.request_review_model", side_effect=model),
         ):
             result = check_upload(data, db_path=Path(directory) / "scan.sqlite")
         self.assertCountEqual(events, ["draft", "preload", "scan", "review"])
@@ -175,7 +175,7 @@ class ApkScanTests(TestCase):
                 apk.writestr("classes.dex", dex_with_reference(b"Llocal/Demo;", b"inspect"))
                 apk.writestr("lib/arm64-v8a/bad.so", b"ptrace\0process_vm_writev\0")
                 apk.writestr("lib/arm64-v8a/fixture.so", pair)
-            with patch("apk_scan.manifest_metadata", return_value=("test.fixture", [], False, None)):
+            with patch("scanners.android.apk_scan.manifest_metadata", return_value=("test.fixture", [], False, None)):
                 result = inspect_apk(path)
         self.assertEqual(result["status"], "suspicious")
         self.assertTrue(result["incomplete"])
@@ -202,17 +202,17 @@ class ApkScanTests(TestCase):
             path = folder / "sample.apk"
             path.write_bytes(archive.getvalue())
             example = {"SmsManager.sendTextMessage": [{"class": "test.fixture", "method": "fixture", "offset": "0x4"}]}
-            with patch("apk_scan.manifest_metadata", return_value=("test.fixture", [PERMISSION_PREFIX + "SEND_SMS"], False, None)):
+            with patch("scanners.android.apk_scan.manifest_metadata", return_value=("test.fixture", [PERMISSION_PREFIX + "SEND_SMS"], False, None)):
                 reference_only = inspect_apk(path)
-                with patch("apk_scan.scan_sensitive_calls", side_effect=[({}, False), (example, False)]):
+                with patch("scanners.android.apk_scan.scan_sensitive_calls", side_effect=[({}, False), (example, False)]):
                     android = inspect_apk(path)
-            with patch("apk_scan.manifest_metadata", return_value=("test.fixture", [PERMISSION_PREFIX + "INTERNET"], False, None)):
+            with patch("scanners.android.apk_scan.manifest_metadata", return_value=("test.fixture", [PERMISSION_PREFIX + "INTERNET"], False, None)):
                 no_match = inspect_apk(path)
             av = {"engine": "ClamAV", "status": "clear", "signature": None, "database_checked_at": None}
             with (
-                patch("scan_service.scan_antivirus", return_value=av),
-                patch("scan_service.read_apk", return_value=android) as scan,
-                patch("scan_service.generate_report", return_value=(None, None)),
+                patch("core.scan_service.scan_antivirus", return_value=av),
+                patch("core.scan_service.read_apk", return_value=android) as scan,
+                patch("core.scan_service.generate_report", return_value=(None, None)),
             ):
                 result = check_upload(archive.getvalue(), db_path=folder / "scan.sqlite", verify_publisher=False)
             scan.assert_called_once()
@@ -281,7 +281,7 @@ class ApkScanTests(TestCase):
                         apk.writestr("res/drawable/icon.png", b"fixture")
                         for name, content in additional.items():
                             apk.writestr(name, content)
-                    with patch("apk_scan.get_manifest", return_value=xml):
+                    with patch("scanners.android.apk_scan.get_manifest", return_value=xml):
                         result = inspect_apk(path)
                     self.assertEqual(result["status"], expected)
                     if expected == "completed":
@@ -298,7 +298,7 @@ class ApkScanTests(TestCase):
             with ZipFile(path, "w") as apk:
                 apk.writestr("AndroidManifest.xml", b"fixture")
                 apk.writestr("classes.dex", b"malformed")
-            with patch("apk_scan.manifest_metadata", return_value=("test.fixture", [], False, None)):
+            with patch("scanners.android.apk_scan.manifest_metadata", return_value=("test.fixture", [], False, None)):
                 android = inspect_apk(path)
         self.assertEqual(android["status"], "partial")
         self.assertIn("0/1", android["detail"])

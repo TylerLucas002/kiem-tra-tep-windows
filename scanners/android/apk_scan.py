@@ -14,13 +14,13 @@ from elftools.common.exceptions import ELFError
 from elftools.elf.elffile import ELFFile
 from elftools.elf.sections import SymbolTableSection
 
-from dex_click import clicked_label, reset_message, reverse_click
-from dex_exec import (
+from scanners.android.dex_click import clicked_label, reset_message, reverse_click
+from scanners.android.dex_exec import (
     DexIndex, FOG_BODY_HASH, FOG_OWNER, MAX_CALL_SITES, METHOD_ID, describe_exec_site, scan_exec_sites,
     scan_sensitive_calls,
 )
-from scan_limits import MIB
-from zip_profile import BoundedZipReader
+from core.scan_limits import MIB
+from scanners.archives.zip_profile import BoundedZipReader
 
 
 APK_SOURCE = "Phân tích APK Android"

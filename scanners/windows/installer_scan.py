@@ -12,13 +12,13 @@ import pefile
 import yara
 import zstandard
 
-from behaviors import KEYBOARD_HTTP_RULE
-from pe_scan import open_exe
-from release_provenance import verify_authenticode
-from scan_limits import MIB
-from storage import lookup_signatures, published_zip_bomb
-from yara_forge import start_scan
-from yara_scan import LARGE_FILE_SCAN_BYTES, RULE_DETAILS, match_content
+from core.behaviors import KEYBOARD_HTTP_RULE
+from scanners.windows.pe_scan import open_exe
+from scanners.windows.release_provenance import verify_authenticode
+from core.scan_limits import MIB
+from database.storage import lookup_signatures, published_zip_bomb
+from scanners.yara_forge import start_scan
+from scanners.yara_scan import LARGE_FILE_SCAN_BYTES, RULE_DETAILS, match_content
 
 ZSTD_MAGIC = b"\x28\xb5\x2f\xfd"
 EPIC_FOOTER = b"EPICPAYLOAD\x00"

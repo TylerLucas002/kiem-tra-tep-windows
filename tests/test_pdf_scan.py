@@ -6,7 +6,7 @@ import unittest
 from pypdf import PdfWriter
 from pypdf.generic import ArrayObject, DictionaryObject, NameObject, TextStringObject
 
-from pdf_scan import MAX_PDF_BYTES, inspect_pdf, read_pdf
+from scanners.documents.pdf_scan import MAX_PDF_BYTES, inspect_pdf, read_pdf
 
 
 def pdf_with_link(*, automatic):

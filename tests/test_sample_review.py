@@ -5,14 +5,14 @@ from threading import Event
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
-import sample_review
-from scan_service import check_upload, preload_clamav, runtime_slot
+from core import sample_review
+from core.scan_service import check_upload, preload_clamav, runtime_slot
 
 
 class SampleReviewTests(TestCase):
     def test_first_visitor_schedules_runtime_preparation_once(self):
-        with patch("sample_review.platform.system", return_value="Linux"), \
-                patch("sample_review.platform.machine", return_value="x86_64"), \
+        with patch("core.sample_review.platform.system", return_value="Linux"), \
+                patch("core.sample_review.platform.machine", return_value="x86_64"), \
                 patch.object(sample_review, "runtime_preparation_started", False), \
                 patch.object(sample_review, "start_clamav_preload") as start_clamav, \
                 patch.object(sample_review, "start_forge_preload") as start_forge, \
@@ -51,13 +51,13 @@ class SampleReviewTests(TestCase):
 
         preload.result.side_effect = await_preload
         with TemporaryDirectory() as directory, \
-                patch("scan_service.clamav_preload", preload), \
-                patch("scan_service.clamav_preload_profile", profile), \
-                patch("scan_service.lookup_winget_release") as lookup, \
-                patch("scan_service.verify_authenticode") as verify, \
-                patch("scan_service.scan_antivirus", side_effect=scan_antivirus) as scan, \
-                patch("scan_service.read_ghidra", side_effect=analyze) as read_ghidra, \
-                patch("scan_service.generate_report", return_value=(None, None)) as review:
+                patch("core.scan_service.clamav_preload", preload), \
+                patch("core.scan_service.clamav_preload_profile", profile), \
+                patch("core.scan_service.lookup_winget_release") as lookup, \
+                patch("core.scan_service.verify_authenticode") as verify, \
+                patch("core.scan_service.scan_antivirus", side_effect=scan_antivirus) as scan, \
+                patch("core.scan_service.read_ghidra", side_effect=analyze) as read_ghidra, \
+                patch("core.scan_service.generate_report", return_value=(None, None)) as review:
             result = check_upload(
                 sample_review.FILE.read_bytes(), db_path=Path(directory) / "scans.sqlite3", verify_publisher=False,
             )
@@ -77,8 +77,8 @@ class SampleReviewTests(TestCase):
         profile.set_result(True)
         database = Path("clamav-definitions")
         with (
-            patch("scan_service.select_database", return_value=(database, None)) as select_database,
-            patch("scan_service.prepare_clamav", return_value=True) as prepare_clamav,
+            patch("core.scan_service.select_database", return_value=(database, None)) as select_database,
+            patch("core.scan_service.prepare_clamav", return_value=True) as prepare_clamav,
         ):
             preload_clamav(profile)
         select_database.assert_called_once_with(loading_at_startup=True)
@@ -90,9 +90,9 @@ class SampleReviewTests(TestCase):
         calls.scan.return_value = {"status": "clear", "signature": None}
         calls.ghidra.return_value = ({"focus_basis": "main", "calls": [], "imports": []}, None)
         with TemporaryDirectory() as directory, \
-                patch("scan_service.scan_antivirus", calls.scan), \
-                patch("scan_service.read_ghidra", calls.ghidra), \
-                patch("scan_service.generate_report", return_value=(None, None)):
+                patch("core.scan_service.scan_antivirus", calls.scan), \
+                patch("core.scan_service.read_ghidra", calls.ghidra), \
+                patch("core.scan_service.generate_report", return_value=(None, None)):
             result = check_upload(data, db_path=Path(directory) / "scans.sqlite3", verify_publisher=False)
         self.assertEqual([call[0] for call in calls.mock_calls], ["scan", "ghidra"])
         self.assertNotIn("exe_demo_parallel", result)

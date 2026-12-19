@@ -9,12 +9,12 @@ from unittest import TestCase
 from unittest.mock import patch
 from zipfile import ZipFile, ZipInfo
 
-from llm_review import evidence_context, make_review_request, validate_review
-from scan_outcomes import scan_rows
-from scan_service import check_upload, recommended_action, scan_staged_file
-from signatures import MALWARE_FAMILIES
-from storage import lookup_signature
-from zip_profile import inspect_zip_profile
+from ai.llm_review import evidence_context, make_review_request, validate_review
+from core.scan_outcomes import scan_rows
+from core.scan_service import check_upload, recommended_action, scan_staged_file
+from database.signatures import MALWARE_FAMILIES
+from database.storage import lookup_signature
+from scanners.archives.zip_profile import inspect_zip_profile
 
 
 class ZipProfileTests(TestCase):
@@ -54,8 +54,8 @@ class ZipProfileTests(TestCase):
         fixture = replace(MALWARE_FAMILIES["Zip bomb"], hashes=(digest,))
 
         with TemporaryDirectory() as directory, patch.dict(MALWARE_FAMILIES, {"Zip bomb": fixture}), \
-            patch("scan_service.scan_antivirus") as antivirus, patch("scan_service.inspect_zip_profile") as archive_reader, \
-            patch("scan_service.generate_report", return_value=(None, None)) as model:
+            patch("core.scan_service.scan_antivirus") as antivirus, patch("core.scan_service.inspect_zip_profile") as archive_reader, \
+            patch("core.scan_service.generate_report", return_value=(None, None)) as model:
             result = check_upload(data, db_path=Path(directory) / "scans.sqlite3")
         antivirus.assert_not_called()
         archive_reader.assert_not_called()
@@ -83,9 +83,9 @@ class ZipProfileTests(TestCase):
 
     def test_shipped_zip_bomb_hash_skips_readers_even_when_sqlite_is_unavailable(self):
         digest = MALWARE_FAMILIES["Zip bomb"].hashes[0]
-        with patch("scan_service.prepare_store", side_effect=sqlite3.OperationalError("unavailable")), \
-            patch("scan_service.scan_antivirus") as antivirus, patch("scan_service.inspect_zip_profile") as archive_reader, \
-            patch("scan_service.generate_report", return_value=(None, None)), self.assertLogs("scan_service", level="ERROR"):
+        with patch("core.scan_service.prepare_store", side_effect=sqlite3.OperationalError("unavailable")), \
+            patch("core.scan_service.scan_antivirus") as antivirus, patch("core.scan_service.inspect_zip_profile") as archive_reader, \
+            patch("core.scan_service.generate_report", return_value=(None, None)), self.assertLogs("core.scan_service", level="ERROR"):
             result = scan_staged_file(Path("unused.bin"), 42838, digest, False)
         antivirus.assert_not_called()
         archive_reader.assert_not_called()
@@ -109,9 +109,9 @@ class ZipProfileTests(TestCase):
             calls.append("av")
             return {"status": "clear", "signature": None}
 
-        with TemporaryDirectory() as directory, patch("scan_service.lookup_signature", side_effect=track_lookup), \
-            patch("scan_service.scan_antivirus", side_effect=track_antivirus), \
-            patch("scan_service.generate_report", return_value=(None, None)):
+        with TemporaryDirectory() as directory, patch("core.scan_service.lookup_signature", side_effect=track_lookup), \
+            patch("core.scan_service.scan_antivirus", side_effect=track_antivirus), \
+            patch("core.scan_service.generate_report", return_value=(None, None)):
             result = check_upload(data, db_path=Path(directory) / "scans.sqlite3")
         self.assertEqual(calls, ["sha", "av"])
         self.assertIsNone(result["signature"])

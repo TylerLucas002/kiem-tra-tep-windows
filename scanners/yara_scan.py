@@ -9,10 +9,10 @@ import zlib
 
 import yara
 
-from apk_scan import DEX_FILENAME, MANIFEST
-from scan_limits import MAX_UPLOAD_MB, MIB
-from yara_forge import ForgeScan, start_scan
-from zip_profile import BoundedZipReader, ZIP_HEADERS, ZipMetadataLimit
+from scanners.android.apk_scan import DEX_FILENAME, MANIFEST
+from core.scan_limits import MAX_UPLOAD_MB, MIB
+from scanners.yara_forge import ForgeScan, start_scan
+from scanners.archives.zip_profile import BoundedZipReader, ZIP_HEADERS, ZipMetadataLimit
 
 
 MAX_YARA_MB = MAX_UPLOAD_MB

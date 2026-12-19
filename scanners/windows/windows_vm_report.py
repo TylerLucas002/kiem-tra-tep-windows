@@ -1,10 +1,11 @@
 import json
-from pathlib import Path
+
+from core.paths import SAMPLES_DIR
 
 
 WINDOWS_DEMO_FILE = "windows_vm_demo.exe"
 WINDOWS_DEMO_SHA256 = "685f9a2d41893a30e1ae7f0e81e9ddf396f32fafad6c35491b9767db7c762157"
-REPORT_PATH = Path(__file__).resolve().parent / "samples" / "windows_vm_demo_report.json"
+REPORT_PATH = SAMPLES_DIR / "windows_vm_demo_report.json"
 RUN_URL = "https://github.com/TylerLucas002/kiem-tra-tep-windows/actions/runs/"
 
 

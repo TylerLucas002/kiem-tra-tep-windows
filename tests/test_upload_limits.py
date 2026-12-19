@@ -9,20 +9,21 @@ from unittest.mock import patch
 
 import pefile
 
-from antivirus import scan_antivirus, select_database
-from clamd_runtime import daemon_config
-from ghidra_runtime import GhidraImageLimit, stage_pe_image
-from scan_limits import (
+from scanners.antivirus import scan_antivirus, select_database
+from scanners.clamd_runtime import daemon_config
+from plugins.ghidra_runtime import GhidraImageLimit, stage_pe_image
+from core.scan_limits import (
     CLAMAV_EXTENDED_FILES, CLAMAV_EXTENDED_SCAN_MB, CLAMAV_EXTENDED_SCAN_SECONDS,
     MAX_CLAMAV_FILES, MAX_CLAMAV_SCAN_MB, MAX_PE_ANALYSIS_BYTES, MAX_UPLOAD_MB,
 )
-from scan_outcomes import antivirus_detail, scan_rows
-from scan_service import HERE, check_upload, stage_upload
+from core.scan_outcomes import antivirus_detail, scan_rows
+from core.paths import SAMPLES_DIR
+from core.scan_service import check_upload, stage_upload
 
 
 class UploadLimitTests(TestCase):
     def test_stream_is_staged_up_to_the_limit_and_rejected_one_byte_over(self):
-        with TemporaryDirectory() as directory, patch("scan_service.MAX_UPLOAD_BYTES", 9), patch("scan_service.MIB", 4):
+        with TemporaryDirectory() as directory, patch("core.scan_service.MAX_UPLOAD_BYTES", 9), patch("core.scan_service.MIB", 4):
             sample = Path(directory) / "sample.bin"
             data = b"123456789"
             self.assertEqual(stage_upload(BytesIO(data), sample), (len(data), sha256(data).hexdigest()))
@@ -31,7 +32,7 @@ class UploadLimitTests(TestCase):
                 stage_upload(BytesIO(data + b"0"), sample)
 
     def test_large_pe_reaches_clamav_and_gets_focused_ghidra_evidence(self):
-        original = (HERE / "samples" / "hello.exe").read_bytes()
+        original = (SAMPLES_DIR / "hello.exe").read_bytes()
         data = original + bytes(MAX_PE_ANALYSIS_BYTES)
         engine = {"engine": "ClamAV", "status": "clear", "signature": None}
         staged_paths = []
@@ -52,11 +53,11 @@ class UploadLimitTests(TestCase):
                 "focused_functions": 1, "image_bytes": len(original), "overlay_bytes": len(data) - len(original),
             }, None
 
-        with TemporaryDirectory() as directory, patch("scan_service.scan_antivirus", side_effect=inspect_stage), \
-            patch("scan_service.read_ghidra", side_effect=inspect_ghidra) as ghidra, \
-            patch("scan_service.verify_authenticode", return_value={"status": "unsigned"}), \
-            patch("scan_service.lookup_winget_release", return_value={"status": "no_match", "package": "OCBase.OCCT.Personal"}), \
-            patch("scan_service.generate_report", return_value=(None, None)):
+        with TemporaryDirectory() as directory, patch("core.scan_service.scan_antivirus", side_effect=inspect_stage), \
+            patch("core.scan_service.read_ghidra", side_effect=inspect_ghidra) as ghidra, \
+            patch("core.scan_service.verify_authenticode", return_value={"status": "unsigned"}), \
+            patch("core.scan_service.lookup_winget_release", return_value={"status": "no_match", "package": "OCBase.OCCT.Personal"}), \
+            patch("core.scan_service.generate_report", return_value=(None, None)):
             result = check_upload(BytesIO(data), db_path=Path(directory) / "scans.sqlite3")
         ghidra.assert_called_once()
         self.assertEqual(result["antivirus"]["status"], "clear")
@@ -71,7 +72,7 @@ class UploadLimitTests(TestCase):
         self.assertFalse(staged_paths[0].exists())
 
     def test_ghidra_stages_only_the_file_backed_pe_and_enforces_image_budget(self):
-        original = (HERE / "samples" / "hello.exe").read_bytes()
+        original = (SAMPLES_DIR / "hello.exe").read_bytes()
         with pefile.PE(data=original, fast_load=True) as executable:
             end = max(section.PointerToRawData + section.SizeOfRawData for section in executable.sections)
         with TemporaryDirectory() as directory:
@@ -82,14 +83,14 @@ class UploadLimitTests(TestCase):
             self.assertEqual(stage_pe_image(sample, staged, size), (staged, end))
             self.assertEqual(staged.read_bytes(), original[:end])
             self.assertEqual(sample.stat().st_size, size)
-            with patch("ghidra_runtime.MAX_GHIDRA_IMAGE_BYTES", end - 1):
+            with patch("plugins.ghidra_runtime.MAX_GHIDRA_IMAGE_BYTES", end - 1):
                 with self.assertRaises(GhidraImageLimit):
                     stage_pe_image(sample, staged, size)
 
     def test_clamav_needs_a_scanned_file_to_report_no_detection(self):
-        with patch("antivirus.shutil.which", return_value="clamscan"), \
-            patch("antivirus.select_database", return_value=(Path("defs"), None)), \
-            patch("antivirus.subprocess.run") as run:
+        with patch("scanners.antivirus.shutil.which", return_value="clamscan"), \
+            patch("scanners.antivirus.select_database", return_value=(Path("defs"), None)), \
+            patch("scanners.antivirus.subprocess.run") as run:
             run.return_value = CompletedProcess([], 0, "Scanned files: 0\nData scanned: 0.00 MB\n", "")
             self.assertEqual(scan_antivirus(Path("sample.bin"), "digest")["status"], "partial")
             self.assertIn(f"--max-filesize={MAX_UPLOAD_MB}M", run.call_args.args[0])
@@ -102,17 +103,17 @@ class UploadLimitTests(TestCase):
             self.assertEqual(result["data_scanned"], "500.00 MB")
 
     def test_verified_origin_gets_the_extended_scan(self):
-        data = (HERE / "samples" / "hello.exe").read_bytes()
+        data = (SAMPLES_DIR / "hello.exe").read_bytes()
         release = {"status": "matched", "publisher": "Publisher", "package": "Demo.Release", "version": "1"}
         certificate = {"status": "valid", "publisher": "Different publisher"}
         engine = {"status": "clear", "signature": None}
 
-        with TemporaryDirectory() as directory, patch("scan_service.CLAMAV_EXTENDED_MIN_BYTES", 1), \
-            patch("scan_service.lookup_winget_release", return_value=release), \
-            patch("scan_service.verify_authenticode", return_value=certificate), \
-            patch("scan_service.scan_antivirus", return_value=engine) as scan, \
-            patch("scan_service.read_ghidra", return_value=(None, None)), \
-            patch("scan_service.generate_report", return_value=(None, None)):
+        with TemporaryDirectory() as directory, patch("core.scan_service.CLAMAV_EXTENDED_MIN_BYTES", 1), \
+            patch("core.scan_service.lookup_winget_release", return_value=release), \
+            patch("core.scan_service.verify_authenticode", return_value=certificate), \
+            patch("core.scan_service.scan_antivirus", return_value=engine) as scan, \
+            patch("core.scan_service.read_ghidra", return_value=(None, None)), \
+            patch("core.scan_service.generate_report", return_value=(None, None)):
             options = {"db_path": Path(directory) / "scans.sqlite3"}
             check_upload(data, **options)
             self.assertFalse(scan.call_args.kwargs["extended"])
@@ -126,9 +127,9 @@ class UploadLimitTests(TestCase):
         complete = CompletedProcess([], 0, "Scanned files: 1\nData scanned: 2.00 MiB\n", "")
         limited = CompletedProcess([], 1, "sample: Heuristics.Limits.Exceeded.MaxFiles FOUND\n", "")
         with (
-            patch("antivirus.shutil.which", return_value="clamscan"),
-            patch("antivirus.select_database", return_value=(Path("defs"), None)),
-            patch("antivirus.subprocess.run", side_effect=[complete, limited]) as run,
+            patch("scanners.antivirus.shutil.which", return_value="clamscan"),
+            patch("scanners.antivirus.select_database", return_value=(Path("defs"), None)),
+            patch("scanners.antivirus.subprocess.run", side_effect=[complete, limited]) as run,
         ):
             results = [scan_antivirus(Path("sample.apk"), "digest") for _ in range(2)]
         self.assertEqual(run.call_count, 2)
@@ -155,10 +156,10 @@ class UploadLimitTests(TestCase):
                     return CompletedProcess([], 0, "", "")
 
                 with (
-                    patch.dict("antivirus.os.environ", {"PE_CLAM_DB": ""}),
-                    patch("antivirus.Path.home", return_value=home),
-                    patch("antivirus.shutil.which", return_value="freshclam"),
-                    patch("antivirus.subprocess.run", side_effect=download_databases),
+                    patch.dict("scanners.antivirus.os.environ", {"PE_CLAM_DB": ""}),
+                    patch("scanners.antivirus.Path.home", return_value=home),
+                    patch("scanners.antivirus.shutil.which", return_value="freshclam"),
+                    patch("scanners.antivirus.subprocess.run", side_effect=download_databases),
                 ):
                     selected, _ = select_database(loading_at_startup=preload)
                 self.assertEqual(selected, database.resolve())
@@ -179,14 +180,14 @@ class UploadLimitTests(TestCase):
             self.assertIn("DetectPUA yes\n", daemon_config(database, root / "clamd.sock", detect_pua=True))
             self.assertIn(f"MaxFiles {MAX_CLAMAV_FILES}\n", configuration)
             with (
-                patch("antivirus.system", return_value="Linux"),
-                patch("antivirus.shutil.which", return_value=str(daemon)),
-                patch("antivirus.select_database", return_value=(database, None)),
-                patch("antivirus.clamd.scan", side_effect=[
+                patch("scanners.antivirus.system", return_value="Linux"),
+                patch("scanners.antivirus.shutil.which", return_value=str(daemon)),
+                patch("scanners.antivirus.select_database", return_value=(database, None)),
+                patch("scanners.antivirus.clamd.scan", side_effect=[
                     ("OK", False), ("OK", True), ("Heuristics.Encrypted.Zip FOUND", True),
                     ("PUA.Win.Tool.Test FOUND", False),
                 ]) as scans,
-                patch("antivirus.subprocess.run") as cli,
+                patch("scanners.antivirus.subprocess.run") as cli,
             ):
                 results = [
                     scan_antivirus(sample, "digest", prefer_resident=True)
@@ -202,9 +203,9 @@ class UploadLimitTests(TestCase):
             self.assertEqual(results[-1]["reason"], "encrypted")
 
     def test_extended_scan_passes_bounded_limits_and_preserves_limit_alerts(self):
-        with patch("antivirus.shutil.which", return_value="clamscan"), \
-            patch("antivirus.select_database", return_value=(Path("defs"), None)), \
-            patch("antivirus.subprocess.run", return_value=CompletedProcess([], 1, "sample: Heuristics.Limits.Exceeded.MaxScanSize FOUND\n", "")) as run:
+        with patch("scanners.antivirus.shutil.which", return_value="clamscan"), \
+            patch("scanners.antivirus.select_database", return_value=(Path("defs"), None)), \
+            patch("scanners.antivirus.subprocess.run", return_value=CompletedProcess([], 1, "sample: Heuristics.Limits.Exceeded.MaxScanSize FOUND\n", "")) as run:
             result = scan_antivirus(Path("sample.exe"), "digest", extended=True)
         self.assertIn(f"--max-scantime={CLAMAV_EXTENDED_SCAN_SECONDS * 1000}", run.call_args.args[0])
         self.assertIn(f"--max-scansize={CLAMAV_EXTENDED_SCAN_MB}M", run.call_args.args[0])
@@ -216,9 +217,9 @@ class UploadLimitTests(TestCase):
 
     def test_max_files_reports_an_incomplete_scan_and_the_configured_cap(self):
         result_text = "sample.bin: Heuristics.Limits.Exceeded.MaxFiles FOUND\n"
-        with patch("antivirus.shutil.which", return_value="clamscan"), \
-            patch("antivirus.select_database", return_value=(Path("defs"), None)), \
-            patch("antivirus.subprocess.run", return_value=CompletedProcess([], 1, result_text, "")):
+        with patch("scanners.antivirus.shutil.which", return_value="clamscan"), \
+            patch("scanners.antivirus.select_database", return_value=(Path("defs"), None)), \
+            patch("scanners.antivirus.subprocess.run", return_value=CompletedProcess([], 1, result_text, "")):
             result = scan_antivirus(Path("sample.bin"), "digest")
 
         self.assertEqual(result["status"], "partial")
@@ -232,9 +233,9 @@ class UploadLimitTests(TestCase):
         pua = "PUA.Win.Tool.Trojan-1"
         incomplete = "Heuristics.Limits.Exceeded.MaxFiles"
         archive = f"sample: {pua} FOUND\nsample: {incomplete} FOUND\n"
-        with patch("antivirus.shutil.which", return_value="clamscan"), \
-                patch("antivirus.select_database", return_value=(Path("defs"), None)), \
-                patch("antivirus.subprocess.run") as run:
+        with patch("scanners.antivirus.shutil.which", return_value="clamscan"), \
+                patch("scanners.antivirus.select_database", return_value=(Path("defs"), None)), \
+                patch("scanners.antivirus.subprocess.run") as run:
             run.return_value = CompletedProcess([], 1, archive, "")
             pua_result = scan_antivirus(Path("sample.exe"), "digest", detect_pua=True)
             self.assertIn("--detect-pua=yes", run.call_args.args[0])

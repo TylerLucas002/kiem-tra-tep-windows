@@ -7,7 +7,7 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 from zipfile import BadZipFile, ZipFile
 
-from windows_vm_report import observed_windows_behavior
+from scanners.windows.windows_vm_report import observed_windows_behavior
 
 
 API = "https://api.github.com/repos/TylerLucas002/kiem-tra-tep-windows/actions"

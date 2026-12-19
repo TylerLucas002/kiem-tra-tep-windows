@@ -1,12 +1,13 @@
 from datetime import datetime
 import json
-from pathlib import Path
+
+from core.paths import SAMPLES_DIR
 
 
 ANDROID_SAMPLE_SHA256 = "6e2dd11d231d4e13ad7150ef9af458477439bbe915e2cb8e9fb57b28498b4010"
 ANDROID_RUN_LABEL = "Lần chạy Android cách ly"
 ANDROID_RUN_LIMIT = "Kết quả chỉ phản ánh lượt thử này trên máy ảo ngắt mạng. Hành vi khi có Internet chưa được quan sát."
-REPORT_PATH = Path(__file__).resolve().parent / "samples" / "ryumoto_android_report.json"
+REPORT_PATH = SAMPLES_DIR / "ryumoto_android_report.json"
 
 
 def load_android_run(digest, path=REPORT_PATH):

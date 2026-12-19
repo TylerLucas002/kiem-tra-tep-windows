@@ -20,34 +20,34 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from mcp.types import TextContent
 
-from android_vm_report import ANDROID_RUN_LABEL, load_android_run
-from antivirus import prepare_clamav, scan_antivirus, select_database
-from apk_scan import APK_SCAN_SECONDS, APP_STORE_RELEASES, apk_installation_context
-from behaviors import ghidra_indicators, installer_signature_match, observations, warning_reasons, zip_known_signature
-from cape_sandbox import CAPE_SOURCE, poll_report, submit_exe
-from cloud_model import REVIEW_TOKENS, run_model
-from installer_scan import scan_installer
-from llm_review import (
+from scanners.android.android_vm_report import ANDROID_RUN_LABEL, load_android_run
+from scanners.antivirus import prepare_clamav, scan_antivirus, select_database
+from scanners.android.apk_scan import APK_SCAN_SECONDS, APP_STORE_RELEASES, apk_installation_context
+from core.paths import PROJECT_ROOT
+from core.behaviors import ghidra_indicators, installer_signature_match, observations, warning_reasons, zip_known_signature
+from plugins.cape_sandbox import CAPE_SOURCE, poll_report, submit_exe
+from ai.cloud_model import REVIEW_TOKENS, run_model
+from scanners.windows.installer_scan import scan_installer
+from ai.llm_review import (
     evidence_context, make_apk_release_request, make_compact_review_request, make_review_request, read_model_text,
     validate_review,
 )
-from pdf_scan import read_pdf
-from python_scan import MAX_SOURCE_BYTES, source_language
-from release_provenance import lookup_winget_release, verified_release, verify_authenticode
-from sandbox_demo import DEMO_SHA256, run_sandbox_demo
-from scan_limits import (
+from scanners.documents.pdf_scan import read_pdf
+from scanners.documents.python_scan import MAX_SOURCE_BYTES, source_language
+from scanners.windows.release_provenance import lookup_winget_release, verified_release, verify_authenticode
+from plugins.sandbox_demo import DEMO_SHA256, run_sandbox_demo
+from core.scan_limits import (
     CLAMAV_EXTENDED_MIN_BYTES, CLAMAV_EXTENDED_SCAN_SECONDS, MAX_GHIDRA_IMAGE_MB, MAX_PE_ANALYSIS_BYTES,
     MAX_UPLOAD_BYTES, MAX_UPLOAD_MB, MAX_ZIP_APK_CANDIDATE_BYTES, MAX_ZIP_APK_FILES,
     MAX_ZIP_PE_FILES, MIB, ZIP_APK_ANALYSIS_SECONDS,
 )
-from scan_outcomes import antivirus_detail, provenance_rows
-from signatures import EXE_REVIEW_DEMO_SHA256, ZIP_BOMB_TYPE
-from storage import DB_PATH, lookup_signature, lookup_signatures, prepare_store, published_zip_bomb
-from windows_vm_report import WINDOWS_DEMO_SHA256, load_windows_demo_report
-from yara_scan import scan_with_yara
-from zip_profile import inspect_zip_profile
+from core.scan_outcomes import antivirus_detail, provenance_rows
+from database.signatures import EXE_REVIEW_DEMO_SHA256, ZIP_BOMB_TYPE
+from database.storage import DB_PATH, lookup_signature, lookup_signatures, prepare_store, published_zip_bomb
+from scanners.windows.windows_vm_report import WINDOWS_DEMO_SHA256, load_windows_demo_report
+from scanners.yara_scan import scan_with_yara
+from scanners.archives.zip_profile import inspect_zip_profile
 
-HERE = Path(__file__).resolve().parent
 logger = logging.getLogger(__name__)
 runtime_slot = Lock()
 clamav_scan_slot = Lock()
@@ -116,16 +116,17 @@ def scan_with_clamav(sample, digest, *, extended=False, detect_pua=False, overla
 
 
 def inspect_file(sample, *, headers_only=False):
-    command = [sys.executable, str(HERE / "pe_scan.py")]
+    command = [sys.executable, "-m", "scanners.windows.pe_scan"]
     if headers_only:
         command.append("--headers-only")
     elif sample.stat().st_size > MAX_PE_ANALYSIS_BYTES:
         process = subprocess.run(
-            [*command, "--file", str(sample)], stdin=subprocess.DEVNULL, capture_output=True, timeout=10, check=True,
+            [*command, "--file", str(sample.resolve())], cwd=PROJECT_ROOT,
+            stdin=subprocess.DEVNULL, capture_output=True, timeout=10, check=True,
         )
         return json.loads(process.stdout)
     with sample.open("rb") as source:
-        process = subprocess.run(command, stdin=source, capture_output=True, timeout=10, check=True)
+        process = subprocess.run(command, cwd=PROJECT_ROOT, stdin=source, capture_output=True, timeout=10, check=True)
     return json.loads(process.stdout)
 
 
@@ -138,7 +139,7 @@ def read_apk(sample, *, deadline=None):
         if timeout <= 0:
             raise subprocess.TimeoutExpired("apk_scan.py", 0)
         process = subprocess.run(
-            [sys.executable, str(HERE / "apk_scan.py"), str(sample)],
+            [sys.executable, "-m", "scanners.android.apk_scan", str(sample.resolve())], cwd=PROJECT_ROOT,
             capture_output=True, timeout=timeout, check=True,
         )
         return json.loads(process.stdout)
@@ -180,8 +181,10 @@ def analyze_zip_apks(candidates, members):
 
 async def call_ghidra_mcp(sample, *, batch=False):
     env = {key: os.environ[key] for key in ("PE_GHIDRA_HOME", "PE_RUNTIME_ROOT", "JAVA_HOME") if os.environ.get(key)}
-    env.update(PE_MCP_INPUT=str(sample), PYTHONUTF8="1")
-    parameters = StdioServerParameters(command=sys.executable, args=[str(HERE / "ghidra_mcp.py")], env=env)
+    env.update(PE_MCP_INPUT=str(sample.resolve()), PYTHONUTF8="1")
+    parameters = StdioServerParameters(
+        command=sys.executable, args=["-m", "plugins.ghidra_mcp"], cwd=PROJECT_ROOT, env=env,
+    )
     async with stdio_client(parameters) as (reader, writer):
         async with ClientSession(reader, writer, read_timeout_seconds=timedelta(seconds=230)) as session:
             await session.initialize()
@@ -410,7 +413,7 @@ def read_script_source(sample, size, filename, result, progress):
                 progress("Đang đọc cú pháp Python…")
             source.seek(0)
             process = subprocess.run(
-                [sys.executable, "-I", str(HERE / "python_scan.py")], stdin=source,
+                [sys.executable, "-I", str(PROJECT_ROOT / "scanners" / "documents" / "python_scan.py")], stdin=source,
                 capture_output=True, timeout=5, check=True,
             )
             result["python"] = json.loads(process.stdout)

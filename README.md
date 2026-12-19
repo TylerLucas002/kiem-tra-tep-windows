@@ -2,11 +2,27 @@
 
 Chọn hoặc kéo thả một tệp tối đa 500 MB vào ô **Chọn tệp**. Web tự quét khi tải xong. Mở **Xem AI và bằng chứng** để đọc nhận định ngắn và **Chi tiết kỹ thuật** để xem kết quả từng bước.
 
+## Đọc code từ đâu?
+
+Nếu muốn biết vì sao web cảnh báo một tệp, bắt đầu với [detection_answer](core/scan_outcomes.py). Hàm này tổng hợp kết quả của bộ quét, mức độ kiểm tra và nhận định của AI để chọn thông báo trên màn hình. Khi AI không trả lời, web vẫn hiển thị kết quả từ các bộ quét.
+
+| Muốn tìm hiểu | Mở file |
+| --- | --- |
+| Chọn tệp, xem kết quả và lịch sử | [streamlit_app.py](streamlit_app.py) |
+| Điều phối từng bước quét và gọi mô hình | [core/scan_service.py](core/scan_service.py) · `scan_staged_file`, `generate_report` |
+| Quét bằng ClamAV, YARA và Forge Core | [scanners/antivirus.py](scanners/antivirus.py), [scanners/yara_scan.py](scanners/yara_scan.py), [scanners/yara_forge.py](scanners/yara_forge.py) |
+| Đọc sâu theo loại tệp | [Windows](scanners/windows/), [Android](scanners/android/), [ZIP](scanners/archives/), [PDF và mã nguồn](scanners/documents/) |
+| Kết nối Ghidra qua MCP và lấy bằng chứng | [plugins/ghidra_mcp.py](plugins/ghidra_mcp.py), [script Java](plugins/ghidra_scripts/) |
+| Dữ liệu đưa vào LLM và cách kiểm tra câu trả lời | [ai/llm_review.py](ai/llm_review.py) · `evidence_context`, `make_review_request`, `validate_review` |
+| Đối chiếu SHA-256 và lưu lịch sử | [database/signatures.py](database/signatures.py), [database/storage.py](database/storage.py) |
+
+[assets/](assets/) chứa giao diện tải tệp, [samples/](samples/) chứa mẫu minh họa và [tests/](tests/) chứa các bài kiểm thử. Sau khi cài các thư viện, chạy `python -m unittest discover -s tests` từ thư mục gốc.
+
 ## Luồng phân tích
 
 1. Web ghi từng phần vào một tệp tạm và tính SHA-256 trong cùng lượt đọc. Ở chế độ tải từng phần, trình duyệt gửi tiếp sau khi máy chủ xác nhận phần trước. Lượt gửi lại của cùng một phần được xử lý một lần. Streamlit chạy `clamscan` sau khi nhận đủ số byte. ClamAV nhận tệp tối đa 500 MB và giới hạn tổng dữ liệu đọc trong mỗi tệp chứa ở 750 MB. Tệp khóa hoặc vượt giới hạn có thể cho kết quả một phần. [Tài liệu ClamAV](https://docs.clamav.net/manual/Usage/Scanning.html)
 2. SQLite đối chiếu SHA-256 với danh sách tệp đã biết. Web đọc cấu trúc PE và gọi `analyze_uploaded_pe` qua MCP stdio cho chương trình Windows tải trực tiếp tối đa 500 MB. Ghidra Headless lấy điểm vào, chức năng được khai báo và các lời gọi xác định được trong phần mã đã đọc. Mỗi lượt dùng thư mục tạm và có giới hạn thời gian.
-3. YARA và Forge Core quét tệp tải lên tới 500 MB từ tệp tạm trên máy chủ. Với tệp trên 25 MB, web xử lý một lượt YARA và Forge Core lớn cùng lúc và đặt ngân sách tương ứng 4 và 12 giây để quét tệp tải lên. Quy tắc EXE kiểm tra tổ hợp import liên quan tới bộ nhớ tiến trình khác hoặc theo dõi phím kèm gửi HTTP. Với ZIP, web đọc mục trong bộ nhớ qua tối đa hai lớp lồng và đối chiếu SHA-256 theo lô 64 mục. Các lớp dùng chung giới hạn 2.048 mục, 8 MB mỗi mục, 25 MB dữ liệu nén đọc vào, 64 MB dữ liệu giải nén và khoảng 12 giây cho phần đọc ZIP. Bằng chứng cho biết đường dẫn qua các lớp ZIP. Trình đọc ZIP dừng ở thành viên trùng dấu vân tay ZIP bomb đã công bố. Ghidra qua MCP đọc tối đa bốn tệp Windows đủ điều kiện, mỗi tệp tối đa 10 giây và cả lô tối đa 50 giây. [Tài liệu YARA](https://yara.readthedocs.io/en/stable/yarapython.html)
+3. YARA và Forge Core quét tệp tải lên tới 500 MB từ tệp tạm trên máy chủ. Với tệp trên 25 MB, web xử lý một lượt YARA và Forge Core lớn cùng lúc và đặt ngân sách tương ứng 4 và 12 giây để quét tệp tải lên. Quy tắc EXE kiểm tra tổ hợp import liên quan tới bộ nhớ tiến trình khác hoặc theo dõi phím kèm gửi HTTP. Với ZIP, web đọc mục trong bộ nhớ qua tối đa hai lớp lồng và đối chiếu SHA-256 theo lô 64 mục. Các lớp dùng chung giới hạn 2.048 mục, 8 MB mỗi mục, 25 MB dữ liệu nén đọc vào, 64 MB dữ liệu giải nén và khoảng 12 giây cho phần đọc ZIP. Bằng chứng cho biết đường dẫn qua các lớp ZIP. Trình đọc ZIP dừng ở thành viên trùng dấu vân tay ZIP bomb đã công bố. Ghidra qua MCP đọc tối đa 8 tệp Windows có nội dung khác nhau trong một ZIP. Mỗi tệp có tối đa 10 giây phân tích. Cả lô có giới hạn từ 50 đến 90 giây tùy số tệp. [Tài liệu YARA](https://yara.readthedocs.io/en/stable/yarapython.html)
 4. LLM nhận kết quả ClamAV, các quy tắc YARA đã khớp, đối chiếu SHA-256 và các bằng chứng cấu trúc hoặc lời gọi từ Ghidra nếu có. LLM chọn mức nhận định, nêu loại nghi ngờ, dẫn mã bằng chứng và giải thích giới hạn. Loại cụ thể cần căn cứ từ chữ ký công khai hoặc nhãn rõ ràng của bộ quét. Một quyền trong cấu trúc hay một lời gọi đơn lẻ chỉ hỗ trợ đánh giá dấu hiệu. Web gửi thông tin có cấu trúc cho LLM và giữ tệp, tên tệp, dấu vân tay, chuỗi tùy ý và mã dịch ngược trong phạm vi xử lý nội bộ. Kết quả bộ quét vẫn hiển thị khi chưa có nhận định AI.
 5. SQLite lưu kết quả, thời gian và báo cáo để mở lại bằng mã lịch sử riêng. Lịch sử mặc định giữ 30 lượt gần nhất cho mỗi mã. Streamlit Community Cloud có thể đặt lại ổ lưu trữ. Nút tải JSON giữ một bản sao của kết quả. [Lưu trữ trên Streamlit Community Cloud](https://docs.streamlit.io/develop/concepts/connections/connecting-to-data)
 
@@ -48,7 +64,7 @@ Trong **Chi tiết kỹ thuật** của hai tệp Windows, có dòng `analyze_up
 
 - Mở **Thêm tùy chọn → Tải tệp mẫu** để tải tệp Trojan mô phỏng rồi thử lại bằng ô tải lên. **Tệp lành** dùng `hello.exe` để so sánh.
 - Trong **Tải tệp mẫu**, có thể thử mẫu đọc kích thước màn hình hoặc chọn mẫu minh họa cho Akira, LummaC2 hoặc AsyncRAT. Ba tệp mô phỏng theo họ được tạo từ `samples/demo_family.c`, mỗi tệp chỉ in một dòng nhãn và có SHA-256 riêng trong kho mô phỏng.
-- **Thêm tùy chọn → Tra mẫu đã biết** đối chiếu SHA-256 đã công bố. Kho có 29 dấu vân tay cho 11 họ hoặc bộ mẫu có tên, ngoài dấu vân tay riêng của ZIP bomb. Kho có ví dụ cho virus lây nhiễm tệp, worm, Trojan, ransomware, spyware, keylogger, adware, rootkit, backdoor và mã độc đưa thiết bị vào botnet. Một mẫu có thể thuộc nhiều nhóm, như Agent Tesla có chức năng gián điệp và ghi phím. Mỗi mục lưu nguồn công bố trong `signatures.py`.
+- **Thêm tùy chọn → Tra mẫu đã biết** đối chiếu SHA-256 đã công bố. Kho có 29 dấu vân tay cho 11 họ hoặc bộ mẫu có tên, ngoài dấu vân tay riêng của ZIP bomb. Kho có ví dụ cho virus lây nhiễm tệp, worm, Trojan, ransomware, spyware, keylogger, adware, rootkit, backdoor và mã độc đưa thiết bị vào botnet. Một mẫu có thể thuộc nhiều nhóm, như Agent Tesla có chức năng gián điệp và ghi phím. Mỗi mục lưu nguồn công bố trong [`database/signatures.py`](database/signatures.py).
 - Khi dấu vân tay trùng một mẫu đã công bố, web lấy các nhóm từ hồ sơ SHA-256. AI giải thích dựa trên hồ sơ đó và kết quả các bước quét. Tệp lạ có thể được cảnh báo dựa trên ClamAV, YARA hoặc phân tích tĩnh dù chưa xác định được nhóm. Một cảnh báo phần mềm quảng cáo thuộc nhóm PUA vẫn cần xác minh. [Tên chữ ký ClamAV](https://docs.clamav.net/manual/Signatures/SignatureNames.html) · [Cảnh báo PUA](https://docs.clamav.net/faq/faq-pua.html)
 - Có thể suy luận một số khả năng từ import và đường gọi đã đọc. Phân tích tĩnh trong luồng này không chứng minh một hành vi đã xảy ra và không phủ được mọi hàm hoặc biến thể.
 - **Xem AI và bằng chứng** tóm tắt chức năng có thể có, kết quả đã ghi nhận và dữ liệu còn thiếu. Với tệp khớp bản OCCT Personal có chữ ký hợp lệ của OCBASE, hệ thống đưa thông tin tạo tải theo tài liệu của nhà phát hành vào phần chức năng. **Chi tiết kỹ thuật** có bảng kết quả và nút tải bản sao. [Chức năng OCCT](https://ocbase.com/occt)

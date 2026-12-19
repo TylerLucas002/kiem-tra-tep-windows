@@ -6,9 +6,9 @@ import os
 from pathlib import Path
 import sqlite3
 
-from signatures import FAMILY_DEMOS, MALWARE_FAMILIES, TROJAN_DEMO_FILE, TROJAN_DEMO_LABEL
+from core.paths import SAMPLES_DIR
+from database.signatures import FAMILY_DEMOS, MALWARE_FAMILIES, TROJAN_DEMO_FILE, TROJAN_DEMO_LABEL
 
-HERE = Path(__file__).resolve().parent
 DB_PATH = Path(os.environ.get("PE_SCAN_DB", Path.home() / ".local/share/pe-review/scans.sqlite3"))
 DEMO_SIGNATURES = (
     ("entry_import_demo.exe", "DEMO-01", None, None, "SHA-256 khớp DEMO-01. Đây là chữ ký mô phỏng cho một tệp lành đọc kích thước màn hình."),
@@ -58,7 +58,7 @@ def prepare_store(path=DB_PATH):
         for digest in info.hashes
     ]
     demo_entries = [
-        (hashlib.sha256((HERE / "samples" / filename).read_bytes()).hexdigest(), label, family, malware_type, description, None, 1)
+        (hashlib.sha256((SAMPLES_DIR / filename).read_bytes()).hexdigest(), label, family, malware_type, description, None, 1)
         for filename, label, family, malware_type, description in DEMO_SIGNATURES
     ]
     with database(path) as db:

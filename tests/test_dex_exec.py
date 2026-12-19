@@ -4,7 +4,7 @@ from types import SimpleNamespace
 from time import monotonic
 from unittest import TestCase
 
-from dex_exec import FogLiteral, PACKAGE_NAME, call_arguments, describe_exec_site, scan_sensitive_calls
+from scanners.android.dex_exec import FogLiteral, PACKAGE_NAME, call_arguments, describe_exec_site, scan_sensitive_calls
 
 
 class DexExecTests(TestCase):

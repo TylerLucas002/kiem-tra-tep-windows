@@ -2,14 +2,14 @@ from dataclasses import dataclass, field
 import json
 import re
 
-from apk_scan import APK_SOURCE
-from behaviors import API_BEHAVIORS, FORGE_SOURCE, PLAIN_INDICATORS, YARA_SOURCE, installer_signature_match, zip_known_signature
-from cape_sandbox import CAPE_LIMIT
-from pdf_scan import PDF_SCOPE, PDF_SOURCE
-from python_scan import PYTHON_SOURCE
-from release_provenance import occt_purpose, verified_release
-from scan_outcomes import LIMITED_CHECKS, coverage_notes, script_review_limit, verified_apk_store, zip_apk_row, zip_ghidra_incomplete
-from signatures import MALWARE_FAMILIES, TROJAN_DEMO_LABEL, ZIP_BOMB_TYPE
+from scanners.android.apk_scan import APK_SOURCE
+from core.behaviors import API_BEHAVIORS, FORGE_SOURCE, PLAIN_INDICATORS, YARA_SOURCE, installer_signature_match, zip_known_signature
+from plugins.cape_sandbox import CAPE_LIMIT
+from scanners.documents.pdf_scan import PDF_SCOPE, PDF_SOURCE
+from scanners.documents.python_scan import PYTHON_SOURCE
+from scanners.windows.release_provenance import occt_purpose, verified_release
+from core.scan_outcomes import LIMITED_CHECKS, coverage_notes, script_review_limit, verified_apk_store, zip_apk_row, zip_ghidra_incomplete
+from database.signatures import MALWARE_FAMILIES, TROJAN_DEMO_LABEL, ZIP_BOMB_TYPE
 
 
 VERDICT_LABELS = {

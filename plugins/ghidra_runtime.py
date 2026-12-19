@@ -11,10 +11,10 @@ import signal
 import subprocess
 import tempfile
 
-from behaviors import CALL_SITE_APIS
+from core.behaviors import CALL_SITE_APIS
 from deploy.runtime.pe_review_runtime.install import GHIDRA_DIRECTORY, JAVA_RELEASE, install_headless_ghidra, install_runtime
-from pe_scan import open_exe
-from scan_limits import MAX_GHIDRA_IMAGE_BYTES, MAX_PE_ANALYSIS_BYTES, MAX_PE_HEADER_BYTES, MIB
+from scanners.windows.pe_scan import open_exe
+from core.scan_limits import MAX_GHIDRA_IMAGE_BYTES, MAX_PE_ANALYSIS_BYTES, MAX_PE_HEADER_BYTES, MIB
 
 HERE = Path(__file__).resolve().parent
 logger = logging.getLogger(__name__)

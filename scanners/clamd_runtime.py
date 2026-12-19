@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 from threading import Lock, Timer
 from time import monotonic, sleep
 
-from scan_limits import CLAMAV_SCAN_SECONDS, MAX_CLAMAV_FILES, MAX_CLAMAV_SCAN_MB, MAX_UPLOAD_MB
+from core.scan_limits import CLAMAV_SCAN_SECONDS, MAX_CLAMAV_FILES, MAX_CLAMAV_SCAN_MB, MAX_UPLOAD_MB
 
 
 logger = logging.getLogger(__name__)

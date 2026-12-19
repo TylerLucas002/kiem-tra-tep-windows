@@ -1,9 +1,9 @@
 from unittest import TestCase
 from unittest.mock import patch
 
-from llm_review import evidence_context, make_review_request, validate_review
-from release_provenance import WINGET_PACKAGES, lookup_winget_release, manifest_hashes, winget_catalog
-from scan_outcomes import provenance_rows, review_evidence, review_gap
+from ai.llm_review import evidence_context, make_review_request, validate_review
+from scanners.windows.release_provenance import WINGET_PACKAGES, lookup_winget_release, manifest_hashes, winget_catalog
+from core.scan_outcomes import provenance_rows, review_evidence, review_gap
 
 
 DIGEST = "d" * 64
@@ -14,7 +14,7 @@ VERSION = PACKAGE.reference_version
 class ReleaseProvenanceTests(TestCase):
     def test_reference_installer_can_be_verified_without_live_github_access(self):
         digest = "ce3267f5c4e7e42f847e00f4b20234da6150647203033cdde34a69593efc3152"
-        with patch("release_provenance.winget_catalog", return_value=({}, False)) as live:
+        with patch("scanners.windows.release_provenance.winget_catalog", return_value=({}, False)) as live:
             matched = lookup_winget_release(digest.upper())
             live.assert_not_called()
             self.assertEqual(matched["package"], "Notepad++.Notepad++")
@@ -30,9 +30,9 @@ Installers:
   - Architecture: x64
     InstallerSha256: {DIGEST.upper()}
 """
-        with patch("release_provenance.reference_bytes", return_value=manifest.encode()):
+        with patch("scanners.windows.release_provenance.reference_bytes", return_value=manifest.encode()):
             known = manifest_hashes(PACKAGE, VERSION)
-        with patch("release_provenance.winget_catalog", return_value=(known, True)):
+        with patch("scanners.windows.release_provenance.winget_catalog", return_value=(known, True)):
             self.assertEqual(lookup_winget_release(DIGEST)["version"], VERSION)
             missing = lookup_winget_release("c" + DIGEST[1:])
             self.assertEqual(missing["status"], "no_match")
@@ -47,13 +47,13 @@ Installers:
 
         winget_catalog.cache_clear()
         self.addCleanup(winget_catalog.cache_clear)
-        with patch("release_provenance.recent_versions", side_effect=lambda package: ([package.reference_version], True)), \
-            patch("release_provenance.manifest_hashes", side_effect=mock_reference):
+        with patch("scanners.windows.release_provenance.recent_versions", side_effect=lambda package: ([package.reference_version], True)), \
+            patch("scanners.windows.release_provenance.manifest_hashes", side_effect=mock_reference):
             catalog, complete = winget_catalog(0)
         self.assertFalse(complete)
         self.assertEqual(catalog[DIGEST]["package"], PACKAGE.identifier)
         self.assertNotEqual(catalog["e" * 64]["package"], PACKAGE.identifier)
-        with patch("release_provenance.winget_catalog", return_value=(catalog, complete)):
+        with patch("scanners.windows.release_provenance.winget_catalog", return_value=(catalog, complete)):
             self.assertEqual(lookup_winget_release(DIGEST)["status"], "matched")
             self.assertEqual(lookup_winget_release("c" * 64)["status"], "unavailable")
 

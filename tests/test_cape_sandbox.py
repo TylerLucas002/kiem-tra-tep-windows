@@ -8,11 +8,12 @@ from unittest.mock import patch
 
 import httpx
 
-from cape_sandbox import CapeConfig, MAX_WAIT_SECONDS, PROBE_TIMEOUT, poll_report, submit_exe, summarize_report
-from llm_review import evidence_context
-from scan_outcomes import coverage_notes, detection_answer, review_evidence, review_gap
-from scan_service import HERE, check_upload, finish_cape_scan
-from storage import load_scan, save_cape_result, save_scan
+from plugins.cape_sandbox import CapeConfig, MAX_WAIT_SECONDS, PROBE_TIMEOUT, poll_report, submit_exe, summarize_report
+from ai.llm_review import evidence_context
+from core.scan_outcomes import coverage_notes, detection_answer, review_evidence, review_gap
+from core.paths import SAMPLES_DIR
+from core.scan_service import check_upload, finish_cape_scan
+from database.storage import load_scan, save_cape_result, save_scan
 
 
 WINDOWS = {"platform": "windows", "locked": False, "status": "poweroff", "reserved": False}
@@ -36,7 +37,7 @@ class CapeTests(TestCase):
         folder = TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.db = Path(folder.name) / "scans.sqlite3"
-        self.sample = HERE / "samples" / "hello.exe"
+        self.sample = SAMPLES_DIR / "hello.exe"
         self.contents = self.sample.read_bytes() + b"harmless fixture"
         self.digest = sha256(self.contents).hexdigest()
         self.config = CapeConfig("https://lab.invalid", "testtoken")
@@ -44,18 +45,18 @@ class CapeTests(TestCase):
     def scan(self, config):
         engine = {"status": "clear", "signature": None, "database_checked_at": None}
         ghidra = {"focus_basis": "main", "calls": [], "imports": []}
-        with patch("scan_service.scan_with_clamav", return_value=(engine, {})), \
-                patch("scan_service.read_ghidra", return_value=(ghidra, None)), \
-                patch("scan_service.scan_with_yara", return_value={"status": "undetected", "detail": "Đã đọc."}), \
-                patch("scan_service.verify_authenticode", return_value={"status": "unsigned"}), \
-                patch("scan_service.lookup_winget_release", return_value={"status": "no_match"}), \
-                patch("scan_service.generate_report", return_value=(STATIC, None)) as review:
+        with patch("core.scan_service.scan_with_clamav", return_value=(engine, {})), \
+                patch("core.scan_service.read_ghidra", return_value=(ghidra, None)), \
+                patch("core.scan_service.scan_with_yara", return_value={"status": "undetected", "detail": "Đã đọc."}), \
+                patch("core.scan_service.verify_authenticode", return_value={"status": "unsigned"}), \
+                patch("core.scan_service.lookup_winget_release", return_value={"status": "no_match"}), \
+                patch("core.scan_service.generate_report", return_value=(STATIC, None)) as review:
             result = check_upload(self.contents, db_path=self.db, filename="private-name.EXE", cape_config=config)
             review.assert_called_once()
             return result
 
     def test_default_is_static_and_submission_requires_approved_server(self):
-        with patch("scan_service.submit_exe") as post:
+        with patch("core.scan_service.submit_exe") as post:
             self.assertEqual(self.scan(None)["cape"]["status"], "skipped")
             post.assert_not_called()
         values = {"CAPE_URL": self.config.url, "CAPE_TOKEN": "testtoken"}
@@ -101,7 +102,7 @@ class CapeTests(TestCase):
         baseline = detection_answer(result)
         result["cape"] = {"submitted": time() - 23, "task_id": 23, "status": "pending", "detail": "Đợi"}
         client = httpx.Client(base_url="https://lab.invalid/apiv2/", transport=httpx.MockTransport(offline))
-        with patch.object(CapeConfig, "client", return_value=client), patch("scan_service.generate_report") as ai:
+        with patch.object(CapeConfig, "client", return_value=client), patch("core.scan_service.generate_report") as ai:
             for config in (self.config, None):
                 finished = finish_cape_scan(result, config)
                 self.assertEqual(finished["cape"]["status"], "failure")
@@ -149,7 +150,7 @@ class CapeTests(TestCase):
         def client(**kwargs):
             return original(transport=httpx.MockTransport(respond), **kwargs)
 
-        with patch("cape_sandbox.httpx.Client", side_effect=client), patch("scan_service.request_review_model", side_effect=model):
+        with patch("plugins.cape_sandbox.httpx.Client", side_effect=client), patch("core.scan_service.request_review_model", side_effect=model):
             pending = self.scan(self.config)
             self.assertEqual(pending["cape"]["status"], "pending")
             self.assertEqual(pending["report"], STATIC)

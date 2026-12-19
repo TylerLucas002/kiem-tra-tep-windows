@@ -3,8 +3,8 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
 
-from scan_service import generate_report
-from storage import load_scan, prepare_store, save_scan
+from core.scan_service import generate_report
+from database.storage import load_scan, prepare_store, save_scan
 
 
 class ScanHistoryTests(TestCase):
@@ -43,7 +43,7 @@ class ScanHistoryTests(TestCase):
                 "secondary_evidence": "none", "explanation": "Bộ quét đã hết thời gian nên chưa đủ dữ liệu.",
             }, "Model test"
 
-        with patch("scan_service.request_provider", side_effect=model):
+        with patch("core.scan_service.request_provider", side_effect=model):
             report, notice = generate_report(result, "test-model-key")
         self.assertIsNone(notice)
         self.assertEqual(report["evidence_ids"], ["AV"])

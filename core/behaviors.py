@@ -1,10 +1,10 @@
 import re
 
-from apk_scan import APK_SOURCE
-from pdf_scan import PDF_SOURCE
-from python_scan import PYTHON_SOURCE
-from scan_limits import MIB
-from zip_labels import zip_member_location
+from scanners.android.apk_scan import APK_SOURCE
+from scanners.documents.pdf_scan import PDF_SOURCE
+from scanners.documents.python_scan import PYTHON_SOURCE
+from core.scan_limits import MIB
+from scanners.archives.zip_labels import zip_member_location
 
 YARA_SOURCE = "YARA"
 FORGE_SOURCE = "YARA Forge Core"

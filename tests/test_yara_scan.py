@@ -9,15 +9,15 @@ from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile
 
 import yara
 
-from llm_review import evidence_context
-from scan_limits import MAX_ZIP_APK_FILES, MAX_ZIP_PE_FILES, MIB
-from scan_outcomes import coverage_notes, detection_answer, review_evidence, scan_rows, scan_summary
-from scan_service import check_upload
-from storage import lookup_signatures
-from yara_forge import ForgeScan
-from yara_scan import LARGE_FILE_SCAN_BYTES, LARGE_FORGE_SECONDS, LARGE_YARA_SECONDS, MAX_YARA_MB, scan_with_yara
-from zip_labels import zip_member_location
-from zip_profile import ZIP_SIZE_WARNING
+from ai.llm_review import evidence_context
+from core.scan_limits import MAX_ZIP_APK_FILES, MAX_ZIP_PE_FILES, MIB
+from core.scan_outcomes import coverage_notes, detection_answer, review_evidence, scan_rows, scan_summary
+from core.scan_service import check_upload
+from database.storage import lookup_signatures
+from scanners.yara_forge import ForgeScan
+from scanners.yara_scan import LARGE_FILE_SCAN_BYTES, LARGE_FORGE_SECONDS, LARGE_YARA_SECONDS, MAX_YARA_MB, scan_with_yara
+from scanners.archives.zip_labels import zip_member_location
+from scanners.archives.zip_profile import ZIP_SIZE_WARNING
 
 
 PDF_WITH_MARKERS = b"%PDF-1.4\n<< /OpenAction 2 0 R /S /JavaScript /JS () >>"
@@ -60,9 +60,9 @@ class YaraScanTests(TestCase):
 
         with (
             TemporaryDirectory() as directory,
-            patch("scan_service.scan_antivirus", return_value=av),
-            patch("scan_service.read_apk", side_effect=read) as scan,
-            patch("scan_service.request_provider", side_effect=model),
+            patch("core.scan_service.scan_antivirus", return_value=av),
+            patch("core.scan_service.read_apk", side_effect=read) as scan,
+            patch("core.scan_service.request_provider", side_effect=model),
         ):
             result = check_upload(data, api_key="fixture", db_path=Path(directory) / "scan.sqlite", verify_publisher=False)
         self.assertEqual(scan.call_count, 3)
@@ -86,9 +86,9 @@ class YaraScanTests(TestCase):
         android = {"status": "completed", "incomplete": False, "detail": "Đã đọc quyền và mã DEX."}
         with (
             TemporaryDirectory() as directory,
-            patch("scan_service.scan_antivirus", return_value=av),
-            patch("scan_service.read_apk", return_value=android) as scan,
-            patch("scan_service.generate_report", return_value=(None, None)),
+            patch("core.scan_service.scan_antivirus", return_value=av),
+            patch("core.scan_service.read_apk", return_value=android) as scan,
+            patch("core.scan_service.generate_report", return_value=(None, None)),
         ):
             result = check_upload(data, db_path=Path(directory) / "scan.sqlite", verify_publisher=False)
         self.assertEqual(scan.call_count, MAX_ZIP_APK_FILES)
@@ -104,10 +104,10 @@ class YaraScanTests(TestCase):
         android = {"status": "completed", "incomplete": False, "detail": "Đã đọc quyền và mã DEX."}
         with (
             TemporaryDirectory() as directory,
-            patch("scan_service.MAX_ZIP_APK_CANDIDATE_BYTES", len(small_apk)),
-            patch("scan_service.scan_antivirus", return_value=av),
-            patch("scan_service.read_apk", return_value=android) as scan,
-            patch("scan_service.generate_report", return_value=(None, None)),
+            patch("core.scan_service.MAX_ZIP_APK_CANDIDATE_BYTES", len(small_apk)),
+            patch("core.scan_service.scan_antivirus", return_value=av),
+            patch("core.scan_service.read_apk", return_value=android) as scan,
+            patch("core.scan_service.generate_report", return_value=(None, None)),
         ):
             result = check_upload(data, db_path=Path(directory) / "scan.sqlite", verify_publisher=False)
         scan.assert_called_once()
@@ -123,16 +123,16 @@ class YaraScanTests(TestCase):
         android = {"status": "completed", "incomplete": False, "detail": "Đã đọc quyền và mã DEX."}
         with (
             TemporaryDirectory() as directory,
-            patch("yara_scan.MAX_ZIP_ENTRY_BYTES", 512),
-            patch("yara_scan.MAX_APK_DEX_YARA_BYTES", 640),
-            patch("scan_service.scan_antivirus", return_value=av),
-            patch("scan_service.read_apk", return_value=android),
-            patch("scan_service.generate_report", return_value=(None, None)),
+            patch("scanners.yara_scan.MAX_ZIP_ENTRY_BYTES", 512),
+            patch("scanners.yara_scan.MAX_APK_DEX_YARA_BYTES", 640),
+            patch("core.scan_service.scan_antivirus", return_value=av),
+            patch("core.scan_service.read_apk", return_value=android),
+            patch("core.scan_service.generate_report", return_value=(None, None)),
         ):
             database = Path(directory) / "scan.sqlite"
-            with patch("yara_scan.MAX_ZIP_APK_ENTRY_BYTES", len(large_apk)):
+            with patch("scanners.yara_scan.MAX_ZIP_APK_ENTRY_BYTES", len(large_apk)):
                 complete = check_upload(data, db_path=database, verify_publisher=False)
-            with patch("yara_scan.MAX_ZIP_APK_ENTRY_BYTES", len(large_apk) - 1):
+            with patch("scanners.yara_scan.MAX_ZIP_APK_ENTRY_BYTES", len(large_apk) - 1):
                 partial = check_upload(data, db_path=database, verify_publisher=False)
 
         self.assertEqual(complete["zip_apk"]["total"], 2)
@@ -187,8 +187,8 @@ class YaraScanTests(TestCase):
         forge.match.return_value = []
         with (
             TemporaryDirectory() as directory,
-            patch("yara_scan.match_content", return_value=[]) as local,
-            patch("yara_scan.start_scan", return_value=ForgeScan(forge)),
+            patch("scanners.yara_scan.match_content", return_value=[]) as local,
+            patch("scanners.yara_scan.start_scan", return_value=ForgeScan(forge)),
         ):
             sample = Path(directory) / "sample.bin"
             sample.write_bytes(b"fixture")
@@ -203,8 +203,8 @@ class YaraScanTests(TestCase):
         forge.match.return_value = []
         with (
             TemporaryDirectory() as directory,
-            patch("yara_scan.match_content", side_effect=yara.TimeoutError),
-            patch("yara_scan.start_scan", return_value=ForgeScan(forge)),
+            patch("scanners.yara_scan.match_content", side_effect=yara.TimeoutError),
+            patch("scanners.yara_scan.start_scan", return_value=ForgeScan(forge)),
         ):
             sample = Path(directory) / "sample.bin"
             sample.write_bytes(b"fixture")
@@ -216,8 +216,8 @@ class YaraScanTests(TestCase):
         antivirus = {"engine": "ClamAV", "status": "clear", "signature": None, "database_checked_at": None}
         document = zip_contents({"sample.pdf": PDF_WITH_MARKERS}, compression=ZIP_DEFLATED)
         with TemporaryDirectory() as directory:
-            with patch("scan_service.scan_antivirus", return_value=antivirus):
-                with patch("scan_service.generate_report", return_value=(None, None)) as report:
+            with patch("core.scan_service.scan_antivirus", return_value=antivirus):
+                with patch("core.scan_service.generate_report", return_value=(None, None)) as report:
                     result = check_upload(document, db_path=Path(directory) / "scan.sqlite", verify_publisher=False)
                     report.assert_called_once()
         self.assertEqual(scan_summary(result)[:2], ("warning", "Cần kiểm tra thêm"))
@@ -246,9 +246,9 @@ class YaraScanTests(TestCase):
 
         with (
             TemporaryDirectory() as directory,
-            patch("yara_scan.start_scan", return_value=ForgeScan(rules)),
-            patch("scan_service.scan_antivirus", return_value=antivirus),
-            patch("scan_service.request_provider", side_effect=model) as provider,
+            patch("scanners.yara_scan.start_scan", return_value=ForgeScan(rules)),
+            patch("core.scan_service.scan_antivirus", return_value=antivirus),
+            patch("core.scan_service.request_provider", side_effect=model) as provider,
         ):
             result = check_upload(archive, api_key="fixture-key", db_path=Path(directory) / "scan.sqlite", verify_publisher=False)
         provider.assert_called_once()
@@ -263,8 +263,8 @@ class YaraScanTests(TestCase):
 
     def test_forge_budget_does_not_stop_the_original_zip_checks(self):
         archive = zip_contents({"sample.pdf": PDF_WITH_MARKERS})
-        with TemporaryDirectory() as directory, patch("yara_scan.start_scan", return_value=ForgeScan(object())), \
-                patch("yara_forge.SCAN_SECONDS", 0):
+        with TemporaryDirectory() as directory, patch("scanners.yara_scan.start_scan", return_value=ForgeScan(object())), \
+                patch("scanners.yara_forge.SCAN_SECONDS", 0):
             sample = Path(directory) / "sample.zip"
             sample.write_bytes(archive)
             result = scan_with_yara(sample, len(archive))
@@ -280,7 +280,7 @@ class YaraScanTests(TestCase):
         with TemporaryDirectory() as directory:
             sample = Path(directory) / "sample.zip"
             sample.write_bytes(payload)
-            with patch("yara_scan.MAX_ZIP_ENTRY_BYTES", len(PDF_WITH_MARKERS)):
+            with patch("scanners.yara_scan.MAX_ZIP_ENTRY_BYTES", len(PDF_WITH_MARKERS)):
                 result = scan_with_yara(sample, len(payload))
         self.assertEqual(result["status"], "suspicious")
         self.assertTrue(result["archive_incomplete"])
@@ -299,8 +299,8 @@ class YaraScanTests(TestCase):
         nested = zip_contents({"test.apk": apk}, compression=ZIP_DEFLATED)
         with (
             TemporaryDirectory() as directory,
-            patch("yara_scan.MAX_ZIP_ENTRY_BYTES", 512),
-            patch("yara_scan.MAX_APK_DEX_YARA_BYTES", 640),
+            patch("scanners.yara_scan.MAX_ZIP_ENTRY_BYTES", 512),
+            patch("scanners.yara_scan.MAX_APK_DEX_YARA_BYTES", 640),
         ):
             path = Path(directory) / "sample.bin"
             uploaded_members = []
@@ -313,7 +313,7 @@ class YaraScanTests(TestCase):
             result = scan_with_yara(path, len(apk), on_member=collect)
             self.assertEqual((result["archive_members_checked"], result["archive_members_total"]), (2, 3))
             self.assertIn((("classes2.dex",), dex), uploaded_members)
-            with patch("yara_scan.MAX_ZIP_CONTENT_BYTES", 600):
+            with patch("scanners.yara_scan.MAX_ZIP_CONTENT_BYTES", 600):
                 result = scan_with_yara(path, len(apk))
                 self.assertEqual(result["archive_members_checked"], 1)
             path.write_bytes(standalone)
@@ -330,9 +330,9 @@ class YaraScanTests(TestCase):
             sample = Path(directory) / "sample.zip"
             sample.write_bytes(payload)
             nested = scan_with_yara(sample, len(payload))
-            with patch("yara_scan.MAX_ZIP_NESTING", 0):
+            with patch("scanners.yara_scan.MAX_ZIP_NESTING", 0):
                 too_deep = scan_with_yara(sample, len(payload))
-            with patch("zip_profile.MAX_ZIP_METADATA_BYTES", 30):
+            with patch("scanners.archives.zip_profile.MAX_ZIP_METADATA_BYTES", 30):
                 limited = scan_with_yara(sample, len(payload))
         self.assertEqual(nested["status"], "suspicious")
         self.assertEqual(nested["archive_members_checked"], 2)
@@ -347,8 +347,8 @@ class YaraScanTests(TestCase):
         payload = zip_contents({"nested.zip": zip_contents({"docs/example.pdf": PDF_WITH_MARKERS})})
         with (
             TemporaryDirectory() as directory,
-            patch("scan_service.scan_antivirus", return_value=av),
-            patch("scan_service.generate_report", return_value=(None, None)),
+            patch("core.scan_service.scan_antivirus", return_value=av),
+            patch("core.scan_service.generate_report", return_value=(None, None)),
         ):
             result = check_upload(payload, db_path=Path(directory) / "scan.sqlite", verify_publisher=False)
         path = "nested.zip › docs/example.pdf"
@@ -365,9 +365,9 @@ class YaraScanTests(TestCase):
                      "type": "ZIP bomb", "simulated": False, "description": "Dấu vân tay kiểm thử."}
         with (
             TemporaryDirectory() as directory,
-            patch("scan_service.scan_antivirus", return_value=av),
-            patch("scan_service.published_zip_bomb", side_effect=lambda digest: signature if digest == signature["sha256"] else None),
-            patch("scan_service.generate_report", return_value=(None, None)),
+            patch("core.scan_service.scan_antivirus", return_value=av),
+            patch("core.scan_service.published_zip_bomb", side_effect=lambda digest: signature if digest == signature["sha256"] else None),
+            patch("core.scan_service.generate_report", return_value=(None, None)),
         ):
             result = check_upload(zip_contents({"inner.zip": inner}), db_path=Path(directory) / "scan.sqlite", verify_publisher=False)
         self.assertEqual([member["name"] for member in result["zip_members"]], ["inner.zip"])
@@ -390,10 +390,10 @@ class YaraScanTests(TestCase):
 
         with (
             TemporaryDirectory() as directory,
-            patch("scan_service.scan_antivirus", return_value=av),
-            patch("scan_service.lookup_signatures", side_effect=track_lookup),
-            patch("scan_service.read_ghidra", return_value=(None, None)),
-            patch("scan_service.generate_report", return_value=(None, None)),
+            patch("core.scan_service.scan_antivirus", return_value=av),
+            patch("core.scan_service.lookup_signatures", side_effect=track_lookup),
+            patch("core.scan_service.read_ghidra", return_value=(None, None)),
+            patch("core.scan_service.generate_report", return_value=(None, None)),
         ):
             result = check_upload(zip_contents(entries), db_path=Path(directory) / "scan.sqlite", verify_publisher=False)
         self.assertEqual(batches, [64, 64, 2])
@@ -411,10 +411,10 @@ class YaraScanTests(TestCase):
         archive = zip_contents({"sample.pdf": PDF_WITH_MARKERS}, compression=ZIP_DEFLATED)
         with TemporaryDirectory() as directory:
             with (
-                patch("scan_service.scan_antivirus", return_value=antivirus),
-                patch("scan_service.generate_report", return_value=(None, None)),
-                patch("scan_service.inspect_zip_profile", return_value={"status": "suspicious", "detail": ZIP_SIZE_WARNING}),
-                patch("scan_service.scan_with_yara") as yara,
+                patch("core.scan_service.scan_antivirus", return_value=antivirus),
+                patch("core.scan_service.generate_report", return_value=(None, None)),
+                patch("core.scan_service.inspect_zip_profile", return_value={"status": "suspicious", "detail": ZIP_SIZE_WARNING}),
+                patch("core.scan_service.scan_with_yara") as yara,
             ):
                 result = check_upload(archive, db_path=Path(directory) / "scan.sqlite", verify_publisher=False)
                 yara.assert_not_called()
@@ -458,9 +458,9 @@ class YaraScanTests(TestCase):
 
         with (
             TemporaryDirectory() as directory,
-            patch("scan_service.scan_antivirus", return_value=av),
-            patch("scan_service.read_ghidra", side_effect=analyze),
-            patch("scan_service.request_provider", side_effect=model),
+            patch("core.scan_service.scan_antivirus", return_value=av),
+            patch("core.scan_service.read_ghidra", side_effect=analyze),
+            patch("core.scan_service.request_provider", side_effect=model),
         ):
             result = check_upload(data, api_key="fixture-key", db_path=Path(directory) / "scan.sqlite", verify_publisher=False)
         self.assertEqual([row["sha256"] for row in result["zip_members"]], [sha256(payload).hexdigest() for payload in (exe, second, simulated)])
@@ -498,9 +498,9 @@ class YaraScanTests(TestCase):
 
         with (
             TemporaryDirectory() as directory,
-            patch("scan_service.scan_antivirus", return_value=av),
-            patch("scan_service.read_ghidra", side_effect=analyze),
-            patch("scan_service.generate_report", return_value=(None, None)),
+            patch("core.scan_service.scan_antivirus", return_value=av),
+            patch("core.scan_service.read_ghidra", side_effect=analyze),
+            patch("core.scan_service.generate_report", return_value=(None, None)),
         ):
             result = check_upload(data, db_path=Path(directory) / "scan.sqlite", verify_publisher=False)
         self.assertEqual(result["zip_pe_count"], MAX_ZIP_PE_FILES + 1)
@@ -525,10 +525,10 @@ class YaraScanTests(TestCase):
 
         with (
             TemporaryDirectory() as directory,
-            patch("yara_scan.start_scan", return_value=ForgeScan(forge)),
-            patch("scan_service.scan_antivirus", return_value=av),
-            patch("scan_service.read_ghidra", side_effect=analyze),
-            patch("scan_service.generate_report", return_value=(None, None)),
+            patch("scanners.yara_scan.start_scan", return_value=ForgeScan(forge)),
+            patch("core.scan_service.scan_antivirus", return_value=av),
+            patch("core.scan_service.read_ghidra", side_effect=analyze),
+            patch("core.scan_service.generate_report", return_value=(None, None)),
         ):
             data = zip_contents(members, compression=ZIP_DEFLATED)
             result = check_upload(data, db_path=Path(directory) / "scan.sqlite", verify_publisher=False)
@@ -546,9 +546,9 @@ class YaraScanTests(TestCase):
         for status in ("completed", "timeout"):
             with (
                 self.subTest(status=status), TemporaryDirectory() as directory,
-                patch("scan_service.scan_antivirus", return_value=av),
-                patch("scan_service.generate_report", return_value=(None, None)),
-                patch("scan_service.read_ghidra") as ghidra,
+                patch("core.scan_service.scan_antivirus", return_value=av),
+                patch("core.scan_service.generate_report", return_value=(None, None)),
+                patch("core.scan_service.read_ghidra") as ghidra,
             ):
                 def analyze(folder, *, batch):
                     self.assertTrue(batch)
@@ -578,9 +578,9 @@ class YaraScanTests(TestCase):
         av = {"engine": "ClamAV", "status": "clear", "signature": None, "database_checked_at": None}
         with (
             TemporaryDirectory() as directory,
-            patch("scan_service.scan_antivirus", return_value=av),
-            patch("scan_service.lookup_signatures", return_value={signature["sha256"]: signature}),
-            patch("scan_service.generate_report", return_value=(None, None)),
+            patch("core.scan_service.scan_antivirus", return_value=av),
+            patch("core.scan_service.lookup_signatures", return_value={signature["sha256"]: signature}),
+            patch("core.scan_service.generate_report", return_value=(None, None)),
         ):
             result = check_upload(
                 zip_contents({"sample.txt": payload}), db_path=Path(directory) / "scan.sqlite", verify_publisher=False,
